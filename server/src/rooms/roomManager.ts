@@ -1,0 +1,835 @@
+import crypto from 'node:crypto';
+import { Server as SocketIOServer, Socket } from 'socket.io';
+import type { AttributeKey, DieType, ExplorationRoundState, ThemeVoteState } from '@rpg/shared';
+import { GameDatabase } from '../db/database.js';
+import { WorldManager } from '../world/worldManager.js';
+import { AIOrchestrator } from '../ai/orchestrator.js';
+import { generateCampaignPremise } from '../ai/premiseGenerator.js';
+import { analyzeIntent } from '../ai/intentAnalyzer.js';
+import { createCharacterFromInput } from '../engine/rules.js';
+import { checkCharacterCanAct } from '../engine/transactions.js';
+import { isAdminRequestAuthorized, resolveAdminToken } from '../auth/adminAuth.js';
+import type { ImageGenerator } from '../media/imageGenerator.js';
+import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
+
+interface SocketAuth {
+  campaignId?: string;
+  playerToken?: string;
+  admin?: boolean;
+  adminToken?: string;
+}
+
+export class RoomManager {
+  /** Cenas em andamento por campanha; uma nova cena só começa quando a anterior termina. */
+  private scenes = new Map<string, Promise<void>>();
+  /** Turno de combate já jogado que só espera uma rolagem pedida pelo Mestre para avançar. */
+  private playedTurns = new Map<string, string>();
+  private themeVotes = new Map<string, ThemeVoteState>();
+  private explorationActed = new Map<string, Set<string>>();
+  private explorationRoundNum = new Map<string, number>();
+  private processedActionIds = new Set<string>();
+  private adminToken: string;
+  private requireLocalAdminAuth: boolean;
+
+  constructor(
+    private io: SocketIOServer,
+    private db: GameDatabase,
+    private world: WorldManager,
+    private ai: AIOrchestrator,
+    private imageGen?: ImageGenerator,
+    authOptions?: { adminToken?: string; requireLocalAdminAuth?: boolean }
+  ) {
+    this.adminToken = resolveAdminToken(authOptions?.adminToken);
+    this.requireLocalAdminAuth = Boolean(authOptions?.requireLocalAdminAuth);
+    this.setupListeners();
+  }
+
+  /** Motivo pelo qual o jogador não pode agir ou passar a vez agora, se houver. */
+  private combatTurnBlock(campaignId: string, playerId: string): string | undefined {
+    const combat = this.db.getCombat(campaignId);
+    if (!combat?.active) return undefined;
+    const current = combat.initiativeOrder[combat.currentTurnIndex];
+    if (current?.kind === 'enemy') return `Aguarde o turno do inimigo (${current.name}).`;
+    if (current?.kind === 'player' && current.playerId && current.playerId !== playerId) {
+      return `Aguarde sua vez! Turno atual: ${current.name}.`;
+    }
+    const waiting = this.awaitedRolls(campaignId);
+    if (waiting.length > 0 && this.playedTurns.get(campaignId) === this.turnKey(campaignId)) {
+      return `Sua ação deste turno já foi feita. Aguardando a rolagem de ${waiting.map((r) => r.targetCharacterName).join(', ')}.`;
+    }
+    return undefined;
+  }
+
+  private setupListeners(): void {
+    this.io.on('connection', (socket: Socket) => {
+      const auth = (socket.handshake.auth || {}) as SocketAuth;
+      const campaignId = auth.campaignId;
+
+      if (!campaignId) {
+        socket.emit('error:message', 'ID da campanha não informado.');
+        return;
+      }
+
+      if (auth.admin) {
+        const forwardedHeader = socket.handshake.headers['x-forwarded-for'];
+        const forwardedFor = typeof forwardedHeader === 'string' ? forwardedHeader : undefined;
+        if (
+          !isAdminRequestAuthorized({
+            ip: socket.handshake.address,
+            headerToken: auth.adminToken,
+            forwardedFor,
+            expectedToken: this.adminToken,
+            requireLocalAuth: this.requireLocalAdminAuth,
+          })
+        ) {
+          socket.emit('error:message', 'Acesso administrativo negado. Informe o PIN do anfitrião.');
+          socket.disconnect(true);
+          return;
+        }
+        socket.join(`admin:${campaignId}`);
+        socket.join(`room:${campaignId}`);
+        const cfg = this.db.getInternalAIConfig();
+        const adminView = this.world.getPublicStateForPlayer(campaignId, '');
+        if (adminView) {
+          socket.emit('state:sync', {
+            ...adminView,
+            activeAIProvider: cfg.defaultProvider,
+            showSuggestedActions: cfg.showSuggestedActions,
+            themeVote: this.themeVotes.get(campaignId),
+            explorationRound: this.getExplorationRoundState(campaignId),
+          });
+        }
+        this.emitAdminXRay(campaignId);
+      }
+
+      let playerId = '';
+      if (auth.playerToken) {
+        const player = this.db.getPlayerByToken(campaignId, auth.playerToken);
+        if (!player) {
+          socket.emit('error:message', 'Sessão inválida ou expirada.');
+          return;
+        }
+        playerId = player.id;
+        this.db.setPlayerOnline(playerId, true);
+        socket.join(`room:${campaignId}`);
+        socket.join(`player:${playerId}`);
+        this.broadcastStateSync(campaignId);
+      }
+
+      socket.on('player:action', async (payload: { text: string; actionId?: string }) => {
+        if (!playerId || !payload?.text?.trim()) return;
+        if (payload.actionId) {
+          const scopedActionKey = `${campaignId}:${playerId}:${payload.actionId}`;
+          if (this.processedActionIds.has(scopedActionKey)) return;
+          this.processedActionIds.add(scopedActionKey);
+          if (this.processedActionIds.size > 2000) {
+            const first = this.processedActionIds.values().next().value;
+            if (first) this.processedActionIds.delete(first);
+          }
+        }
+
+        if (this.scenes.has(campaignId)) {
+          socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
+          return;
+        }
+        const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
+        const char = this.db.getCharacterByPlayerId(campaignId, playerId);
+        const actorName = char?.name || player?.name || 'Jogador';
+        const campaign = this.db.getCampaignById(campaignId);
+
+        if (char) {
+          const actCheck = checkCharacterCanAct(char);
+          if (!actCheck.ok) {
+            socket.emit('error:message', actCheck.reason);
+            return;
+          }
+        }
+
+        const turnBlock = this.combatTurnBlock(campaignId, playerId);
+        if (turnBlock) {
+          socket.emit('error:message', turnBlock);
+          return;
+        }
+
+        const pendingForPlayer = this.db
+          .listPendingDiceRequests(campaignId)
+          .find((r) => !r.resolved && r.targetPlayerId === playerId);
+        if (pendingForPlayer) {
+          socket.emit(
+            'error:message',
+            `Você possui uma rolagem obrigatória pendente (${pendingForPlayer.die} · ${pendingForPlayer.reason}). Role o dado antes de declarar outra ação.`
+          );
+          return;
+        }
+
+        const intent = analyzeIntent(payload.text.trim(), campaign?.currentScene || '');
+        const visibility = intent.isPrivateAction ? 'private' : 'public';
+        const combat = this.db.getCombat(campaignId);
+
+        if (combat?.active) {
+          const blocked = this.combatTurnBlock(campaignId, playerId);
+          if (blocked) {
+            socket.emit('error:message', blocked);
+            return;
+          }
+
+          const ev = this.db.addEvent({
+            campaignId,
+            type: 'player_action',
+            visibility,
+            targetPlayerId: visibility === 'private' ? playerId : undefined,
+            actorName,
+            content: payload.text.trim(),
+          });
+          if (visibility === 'private') {
+            this.io.to(`player:${playerId}`).emit('event:new', ev);
+          } else {
+            this.io.to(`room:${campaignId}`).emit('event:new', ev);
+          }
+
+          if (campaign && campaign.phase !== 'paused') {
+            await this.runScene(campaignId, async () => {
+              const played = this.turnKey(campaignId);
+              await this.narrate(
+                campaignId,
+                `Turno de combate de ${actorName} (Rodada ${combat.round}): resolva a ação de acordo com as regras D20 Simplificado.`
+              );
+              await this.settleCombat(campaignId, played);
+            });
+          }
+          return;
+        }
+
+        // Fora de combate: Rodada em Grupo
+        const onlinePlayers = this.db.listPlayers(campaignId).filter((p) => p.online);
+        if (!this.explorationActed.has(campaignId)) {
+          this.explorationActed.set(campaignId, new Set());
+        }
+        const actedSet = this.explorationActed.get(campaignId)!;
+        if (onlinePlayers.length > 1 && actedSet.has(playerId)) {
+          socket.emit(
+            'error:message',
+            'Sua ação desta rodada já foi registrada! Aguarde os demais ou clique em Resolver Rodada.'
+          );
+          return;
+        }
+
+        const ev = this.db.addEvent({
+          campaignId,
+          type: 'player_action',
+          visibility,
+          targetPlayerId: visibility === 'private' ? playerId : undefined,
+          actorName,
+          content: payload.text.trim(),
+        });
+        if (visibility === 'private') {
+          this.io.to(`player:${playerId}`).emit('event:new', ev);
+        } else {
+          this.io.to(`room:${campaignId}`).emit('event:new', ev);
+        }
+
+        actedSet.add(playerId);
+
+        const everyoneActed =
+          onlinePlayers.length <= 1 || onlinePlayers.every((p) => actedSet.has(p.id));
+
+        if (everyoneActed) {
+          actedSet.clear();
+          this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+          this.broadcastStateSync(campaignId);
+          if (campaign && campaign.phase !== 'paused') {
+            await this.triggerGM(
+              campaignId,
+              'Todos os jogadores declararam suas ações nesta rodada. Resolva o conjunto de ações de forma integrada e avance a cena.'
+            );
+          }
+        } else {
+          this.broadcastStateSync(campaignId);
+        }
+      });
+
+      socket.on('player:pass_turn', async () => {
+        if (!playerId) return;
+        if (this.scenes.has(campaignId)) {
+          socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
+          return;
+        }
+        const pendingForPlayer = this.db
+          .listPendingDiceRequests(campaignId)
+          .find((r) => !r.resolved && r.targetPlayerId === playerId);
+        if (pendingForPlayer) {
+          socket.emit(
+            'error:message',
+            `Você possui uma rolagem obrigatória pendente (${pendingForPlayer.die} · ${pendingForPlayer.reason}). Role o dado antes de passar a vez.`
+          );
+          return;
+        }
+        const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
+        const char = this.db.getCharacterByPlayerId(campaignId, playerId);
+        const actorName = char?.name || player?.name || 'Jogador';
+        const campaign = this.db.getCampaignById(campaignId);
+        const combat = this.db.getCombat(campaignId);
+
+        if (combat?.active) {
+          const blocked = this.combatTurnBlock(campaignId, playerId);
+          if (blocked) {
+            socket.emit('error:message', blocked);
+            return;
+          }
+          const ev = this.db.addEvent({
+            campaignId,
+            type: 'player_action',
+            visibility: 'public',
+            actorName,
+            content: 'Manteve guarda / passou o turno.',
+          });
+          this.io.to(`room:${campaignId}`).emit('event:new', ev);
+          await this.runScene(campaignId, () => this.settleCombat(campaignId, this.turnKey(campaignId)));
+          return;
+        }
+
+        const ev = this.db.addEvent({
+          campaignId,
+          type: 'player_action',
+          visibility: 'public',
+          actorName,
+          content: 'Observa atentamente / passa a vez nesta rodada.',
+        });
+        this.io.to(`room:${campaignId}`).emit('event:new', ev);
+
+        if (!this.explorationActed.has(campaignId)) {
+          this.explorationActed.set(campaignId, new Set());
+        }
+        const actedSet = this.explorationActed.get(campaignId)!;
+        actedSet.add(playerId);
+
+        const onlinePlayers = this.db.listPlayers(campaignId).filter((p) => p.online);
+        const everyoneActed =
+          onlinePlayers.length <= 1 || onlinePlayers.every((p) => actedSet.has(p.id));
+
+        if (everyoneActed) {
+          actedSet.clear();
+          this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+          this.broadcastStateSync(campaignId);
+          if (campaign && campaign.phase !== 'paused') {
+            await this.triggerGM(
+              campaignId,
+              'Todos os jogadores agiram ou passaram a vez nesta rodada. Resolva o conjunto de ações e avance a cena.'
+            );
+          }
+        } else {
+          this.broadcastStateSync(campaignId);
+        }
+      });
+
+      socket.on('player:resolve_round', async () => {
+        if (!playerId) return;
+        if (this.scenes.has(campaignId)) {
+          socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
+          return;
+        }
+        const combat = this.db.getCombat(campaignId);
+        if (combat?.active) return;
+        this.explorationActed.get(campaignId)?.clear();
+        this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+        this.broadcastStateSync(campaignId);
+        const campaign = this.db.getCampaignById(campaignId);
+        if (campaign && campaign.phase !== 'paused') {
+          await this.triggerGM(
+            campaignId,
+            'Resolva a rodada com as ações já declaradas pelos jogadores e avance a cena.'
+          );
+        }
+      });
+
+      socket.on(
+        'player:roll_dice',
+        async (payload: { requestId?: string; die?: DieType; attribute?: AttributeKey; skill?: string; reason?: string }) => {
+          if (!playerId) return;
+          let rollOutcome: ReturnType<WorldManager['executePlayerRoll']>;
+          try {
+            rollOutcome = this.world.executePlayerRoll({
+              campaignId,
+              playerId,
+              requestId: payload.requestId,
+              die: payload.die,
+              attribute: payload.attribute,
+              skill: payload.skill,
+              reason: payload.reason,
+            });
+          } catch (err) {
+            socket.emit('error:message', (err as Error).message || 'Não foi possível validar a rolagem.');
+            return;
+          }
+          const { result, event } = rollOutcome;
+          this.io.to(`room:${campaignId}`).emit('roll:resolved', result);
+          this.io.to(`room:${campaignId}`).emit('event:new', event);
+          this.broadcastStateSync(campaignId);
+
+          if (payload.requestId) {
+            await this.runScene(campaignId, async () => {
+              await this.narrate(
+                campaignId,
+                `O jogador ${result.characterName} rolou ${result.die} para "${result.reason}": total ${result.total} (natural ${result.natural}, grau: ${result.degree}). Continue a narrativa reagindo ao resultado.`
+              );
+              await this.settleCombat(campaignId);
+            });
+          }
+        }
+      );
+
+      socket.on(
+        'player:create_character',
+        (payload: {
+          name: string;
+          archetypeId: string;
+          race: string;
+          appearance?: string;
+          backstory?: string;
+          personality?: string;
+          attributeScores?: Record<AttributeKey, number>;
+          attributes?: Record<AttributeKey, number>;
+          proficientSkills?: string[];
+          portraitUrl?: string;
+        }) => {
+          if (!playerId || !payload?.name?.trim()) return;
+          const char = createCharacterFromInput({
+            campaignId,
+            playerId,
+            ...payload,
+          });
+          if (payload.portraitUrl) {
+            char.portraitUrl = payload.portraitUrl;
+          }
+          this.db.saveCharacter(char);
+          this.db.setPlayerReady(playerId, true);
+          this.db.addEvent({
+            campaignId,
+            type: 'system',
+            visibility: 'public',
+            actorName: char.name,
+            content: `${char.name} (${char.archetype}) confirmou a ficha e está pronto para a aventura!`,
+          });
+          this.broadcastStateSync(campaignId);
+          this.emitAdminXRay(campaignId);
+
+          if (!payload.portraitUrl && this.imageGen) {
+            const cfg = this.db.getInternalAIConfig();
+            if (cfg.imageProvider !== 'off') {
+              buildFaithfulPortraitPrompt(
+                {
+                  name: char.name,
+                  race: char.race,
+                  archetype: char.archetype,
+                  appearance: char.appearance,
+                },
+                this.ai,
+                cfg
+              )
+                .then((prompt) =>
+                  this.imageGen!.generateCharacterPortrait(prompt, {
+                    imageProvider: cfg.imageProvider,
+                    comfyuiUrl: cfg.comfyuiUrl,
+                    comfyuiCheckpoint: cfg.comfyuiCheckpoint,
+                  })
+                )
+                .then((url) => {
+                  if (url) {
+                    const latest = this.db.getCharacterById(char.id);
+                    if (latest) {
+                      this.db.saveCharacter({ ...latest, portraitUrl: url });
+                      this.broadcastStateSync(campaignId);
+                    }
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      );
+
+      socket.on('player:move_token', (payload: { x: number; y: number }) => {
+        if (!playerId) return;
+        const combat = this.db.getCombat(campaignId);
+        if (combat?.active) {
+          const currentEntry = combat.initiativeOrder[combat.currentTurnIndex];
+          if (currentEntry?.playerId && currentEntry.playerId !== playerId) {
+            socket.emit('error:message', `Você só pode mover seu token no seu turno! Vez atual: ${currentEntry.name}.`);
+            return;
+          }
+          if (currentEntry?.kind === 'enemy') {
+            socket.emit('error:message', `Aguarde o turno do inimigo (${currentEntry.name}).`);
+            return;
+          }
+        }
+        const res = this.world.movePlayerToken(campaignId, playerId, payload.x, payload.y);
+        if (!res.ok) {
+          socket.emit('error:message', res.reason || 'Movimento inválido.');
+          return;
+        }
+        this.broadcastStateSync(campaignId);
+      });
+
+      socket.on('player:set_stance', (payload: { stance: 'normal' | 'defensive' | 'total_defense' }) => {
+        if (!playerId || !payload?.stance) return;
+        const char = this.db.getCharacterByPlayerId(campaignId, playerId);
+        if (!char) return;
+        this.world.updateCharacterState({
+          campaignId,
+          characterName: char.name,
+          stance: payload.stance,
+        });
+        this.broadcastStateSync(campaignId);
+      });
+
+      socket.on('player:set_ready', (payload: { ready: boolean }) => {
+        if (!playerId) return;
+        this.db.setPlayerReady(playerId, Boolean(payload?.ready));
+        this.broadcastStateSync(campaignId);
+      });
+
+      socket.on('player:start_theme_vote', () => {
+        if (!playerId) return;
+        const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
+        if (!player) return;
+        const onlinePlayers = this.db.listPlayers(campaignId).filter((p) => p.online);
+        const autoApprove = onlinePlayers.length <= 1;
+
+        const vote: ThemeVoteState = {
+          id: crypto.randomUUID(),
+          initiatedByPlayerId: playerId,
+          initiatedByName: player.name,
+          approvals: [playerId],
+          rejections: [],
+          status: autoApprove ? 'approved_pending_input' : 'voting',
+        };
+        this.themeVotes.set(campaignId, vote);
+        this.db.addEvent({
+          campaignId,
+          type: 'system',
+          visibility: 'public',
+          actorName: player.name,
+          content: autoApprove
+            ? `${player.name} iniciou a mudança de narrativa (aprovada automaticamente).`
+            : `${player.name} propôs mudar a narrativa da campanha! Todos os jogadores devem votar.`,
+        });
+        this.broadcastStateSync(campaignId);
+      });
+
+      socket.on('player:vote_theme', (payload: { approve: boolean }) => {
+        if (!playerId) return;
+        const vote = this.themeVotes.get(campaignId);
+        if (!vote || vote.status !== 'voting') return;
+
+        if (!payload?.approve) {
+          this.themeVotes.delete(campaignId);
+          const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
+          this.db.addEvent({
+            campaignId,
+            type: 'system',
+            visibility: 'public',
+            content: `${player?.name || 'Um jogador'} recusou a mudança de tema. A narrativa atual continua.`,
+          });
+          this.broadcastStateSync(campaignId);
+          return;
+        }
+
+        if (!vote.approvals.includes(playerId)) {
+          vote.approvals.push(playerId);
+        }
+
+        const onlinePlayers = this.db.listPlayers(campaignId).filter((p) => p.online);
+        const allApproved = onlinePlayers.every((p) => vote.approvals.includes(p.id));
+        if (allApproved) {
+          vote.status = 'approved_pending_input';
+          this.db.addEvent({
+            campaignId,
+            type: 'system',
+            visibility: 'public',
+            content: `Todos aprovaram! Aguardando ${vote.initiatedByName} definir a nova temática.`,
+          });
+        }
+        this.broadcastStateSync(campaignId);
+      });
+
+      socket.on(
+        'player:submit_new_theme',
+        async (payload: { mode: 'develop' | 'surprise'; baseIdea?: string; theme?: string }) => {
+          if (!playerId) return;
+          const vote = this.themeVotes.get(campaignId);
+          if (!vote || vote.status !== 'approved_pending_input' || vote.initiatedByPlayerId !== playerId) {
+            return;
+          }
+
+          this.io.to(`room:${campaignId}`).emit('gm:typing', true);
+          try {
+            const premise = await generateCampaignPremise(this.db, this.ai, {
+              mode: payload.mode || 'surprise',
+              baseIdea: payload.baseIdea,
+              theme: payload.theme,
+            });
+
+            this.db.updateCampaignMeta(campaignId, {
+              title: premise.title,
+              theme: premise.theme,
+              publicBriefing: premise.publicBriefing,
+              currentScene: premise.openingScene,
+              suggestedActions: premise.suggestedActions,
+              sceneImagePrompt: premise.imagePrompt,
+              phase: 'active',
+            });
+            this.db.updateCampaignSecrets(campaignId, {
+              worldBible: premise.worldBible,
+            });
+            this.world.updateWorldMap({
+              campaignId,
+              title: `Mapa de ${premise.title}`,
+              addOrUpdateNodes: premise.mapNodes,
+              partyNodeId: premise.mapNodes[0]?.id,
+            });
+            this.db.addEvent({
+              campaignId,
+              type: 'narration',
+              visibility: 'public',
+              actorName: 'Mestre',
+              content: `✨ Nova Narrativa Iniciada: **${premise.title}**\n\n${premise.openingNarration}`,
+            });
+
+            this.themeVotes.delete(campaignId);
+            this.broadcastStateSync(campaignId);
+            this.emitAdminXRay(campaignId);
+
+            if (this.imageGen && premise.imagePrompt) {
+              const cfg = this.db.getInternalAIConfig();
+              if (cfg.imageProvider !== 'off') {
+                this.imageGen
+                  .generateSceneImage(premise.imagePrompt, cfg)
+                  .then((url) => {
+                    if (url) {
+                      this.db.updateCampaignMeta(campaignId, { sceneImageUrl: url });
+                      this.broadcastStateSync(campaignId);
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
+          } finally {
+            this.io.to(`room:${campaignId}`).emit('gm:typing', false);
+          }
+        }
+      );
+
+      socket.on('admin:trigger_gm', async (payload?: { hint?: string }) => {
+        if (!auth.admin) return;
+        await this.triggerGM(campaignId, payload?.hint);
+      });
+
+      socket.on('admin:resolve_round', async () => {
+        if (!auth.admin) return;
+        if (this.scenes.has(campaignId)) {
+          socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
+          return;
+        }
+        const combat = this.db.getCombat(campaignId);
+        if (combat?.active) return;
+        this.explorationActed.get(campaignId)?.clear();
+        this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+        this.broadcastStateSync(campaignId);
+        await this.triggerGM(
+          campaignId,
+          'O Anfitrião resolveu a rodada. Narre o desfecho das ações declaradas e avance a cena.'
+        );
+      });
+
+      socket.on('admin:next_turn', async () => {
+        if (!auth.admin) return;
+        if (this.scenes.has(campaignId)) {
+          socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
+          return;
+        }
+        this.forceNextTurn(campaignId);
+      });
+
+      socket.on('admin:manual_narration', (payload: { text: string }) => {
+        if (!auth.admin || !payload?.text?.trim()) return;
+        const ev = this.db.addEvent({
+          campaignId,
+          type: 'narration',
+          visibility: 'public',
+          actorName: 'Mestre',
+          content: payload.text.trim(),
+        });
+        this.io.to(`room:${campaignId}`).emit('event:new', ev);
+        this.broadcastStateSync(campaignId);
+      });
+
+      socket.on('disconnect', () => {
+        if (playerId) {
+          this.db.setPlayerOnline(playerId, false);
+          this.broadcastStateSync(campaignId);
+          // Se o turno só esperava a rolagem de quem saiu, a mesa segue sem travar.
+          if (this.playedTurns.has(campaignId) && this.awaitedRolls(campaignId).length === 0) {
+            this.runInBackground(campaignId, () => this.settleCombat(campaignId));
+          }
+        }
+      });
+    });
+  }
+
+  /** Narra uma cena avulsa e, se ela abriu ou destravou um combate, joga os turnos dos inimigos. */
+  public async triggerGM(campaignId: string, promptHint?: string): Promise<void> {
+    if (this.scenes.has(campaignId)) return;
+    await this.runScene(campaignId, async () => {
+      await this.narrate(campaignId, promptHint);
+      await this.settleCombat(campaignId);
+    });
+  }
+
+  /** O Anfitrião força o próximo turno, mesmo com rolagem em aberto. Indefinido se não há combate ou o Mestre está narrando. */
+  public forceNextTurn(campaignId: string) {
+    if (this.scenes.has(campaignId)) return undefined;
+    const next = this.world.nextCombatTurn(campaignId);
+    if (!next) return undefined;
+    this.playedTurns.delete(campaignId);
+    this.broadcastStateSync(campaignId);
+    this.runInBackground(campaignId, () => this.settleCombat(campaignId));
+    return next;
+  }
+
+  private runInBackground(campaignId: string, job: () => Promise<void>): void {
+    this.runScene(campaignId, job).catch((err) => {
+      console.error('[RoomManager] Falha ao resolver o combate:', err);
+      this.io.to(`admin:${campaignId}`).emit('admin:error', (err as Error).message);
+    });
+  }
+
+  /** Enfileira a cena: duas nunca correm juntas na mesma campanha e nenhuma é perdida. */
+  private async runScene(campaignId: string, job: () => Promise<void>): Promise<void> {
+    const previous = this.scenes.get(campaignId) ?? Promise.resolve();
+    const scene = previous.catch(() => {}).then(job);
+    this.scenes.set(campaignId, scene);
+    try {
+      await scene;
+    } finally {
+      if (this.scenes.get(campaignId) === scene) this.scenes.delete(campaignId);
+    }
+  }
+
+  /** Uma chamada ao Mestre. Só deve ser usada dentro de runScene. */
+  private async narrate(campaignId: string, promptHint?: string): Promise<void> {
+    // Limpa as opções antigas imediatamente para que sumam em todos os celulares enquanto o Mestre pensa
+    this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
+    this.broadcastStateSync(campaignId);
+    this.io.to(`room:${campaignId}`).emit('gm:typing', true);
+
+    try {
+      const res = await this.ai.runGMTurn(campaignId, promptHint);
+      if (res.error) {
+        this.io.to(`admin:${campaignId}`).emit('admin:error', res.error);
+        this.io.to(`room:${campaignId}`).emit('error:message', 'O Mestre teve um contratempo de conexão. O Anfitrião pode verificar o painel ou tentar novamente.');
+      }
+      this.broadcastStateSync(campaignId);
+      this.emitAdminXRay(campaignId);
+    } finally {
+      this.io.to(`room:${campaignId}`).emit('gm:typing', false);
+    }
+  }
+
+  private turnKey(campaignId: string): string | undefined {
+    const combat = this.db.getCombat(campaignId);
+    return combat?.active ? `${combat.id}:${combat.round}:${combat.currentTurnIndex}` : undefined;
+  }
+
+  /** Rolagens em aberto de jogadores conectados; quem caiu não segura a mesa. */
+  private awaitedRolls(campaignId: string) {
+    const online = new Set(this.db.listPlayers(campaignId).filter((p) => p.online).map((p) => p.id));
+    return this.db.listPendingDiceRequests(campaignId).filter((r) => !r.resolved && online.has(r.targetPlayerId));
+  }
+
+  /**
+   * Leva o combate até a próxima decisão de um jogador. Um turno jogado só avança depois das rolagens que o Mestre
+   * pediu, e apenas uma vez: se o próprio Mestre já o avançou, a chave do turno mudou. Só usar dentro de runScene.
+   */
+  private async settleCombat(campaignId: string, playedTurn?: string): Promise<void> {
+    let played = playedTurn ?? this.playedTurns.get(campaignId);
+    let enemyTurns = this.db.getCombat(campaignId)?.initiativeOrder.length ?? 0;
+    for (;;) {
+      const key = this.turnKey(campaignId);
+      if (key && key === played) {
+        if (this.awaitedRolls(campaignId).length > 0) {
+          this.playedTurns.set(campaignId, key);
+          return;
+        }
+        this.world.nextCombatTurn(campaignId);
+        this.broadcastStateSync(campaignId);
+      }
+      this.playedTurns.delete(campaignId);
+
+      const combat = this.db.getCombat(campaignId);
+      const current = combat?.active ? combat.initiativeOrder[combat.currentTurnIndex] : undefined;
+      if (!combat || current?.kind !== 'enemy') return;
+      if (this.db.getCampaignById(campaignId)?.phase === 'paused' || enemyTurns-- <= 0) return;
+
+      played = this.turnKey(campaignId);
+      await this.narrate(
+        campaignId,
+        `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`
+      );
+    }
+  }
+
+  private getExplorationRoundState(campaignId: string): ExplorationRoundState | undefined {
+    const combat = this.db.getCombat(campaignId);
+    if (combat?.active) return undefined;
+    const onlinePlayers = this.db.listPlayers(campaignId).filter((p) => p.online);
+    const actedSet = this.explorationActed.get(campaignId) ?? new Set<string>();
+    const actedPlayerIds = onlinePlayers.filter((p) => actedSet.has(p.id)).map((p) => p.id);
+    const waitingForPlayerIds = onlinePlayers.filter((p) => !actedSet.has(p.id)).map((p) => p.id);
+    return {
+      roundNumber: this.explorationRoundNum.get(campaignId) ?? 1,
+      actedPlayerIds,
+      waitingForPlayerIds,
+      totalOnlinePlayers: onlinePlayers.length,
+    };
+  }
+
+  public broadcastStateSync(campaignId: string): void {
+    const players = this.db.listPlayers(campaignId);
+    const cfg = this.db.getInternalAIConfig();
+    const activeAIProvider = cfg.defaultProvider;
+    const showSuggestedActions = cfg.showSuggestedActions;
+    const themeVote = this.themeVotes.get(campaignId);
+    const explorationRound = this.getExplorationRoundState(campaignId);
+
+    for (const p of players) {
+      const state = this.world.getPublicStateForPlayer(campaignId, p.id);
+      if (state) {
+        this.io.to(`player:${p.id}`).emit('state:sync', {
+          ...state,
+          activeAIProvider,
+          showSuggestedActions,
+          themeVote,
+          explorationRound,
+        });
+      }
+    }
+    // Also send public view to admin room
+    const adminView = this.world.getPublicStateForPlayer(campaignId, '');
+    if (adminView) {
+      this.io.to(`admin:${campaignId}`).emit('state:sync', {
+        ...adminView,
+        activeAIProvider,
+        showSuggestedActions,
+        themeVote,
+        explorationRound,
+      });
+    }
+  }
+
+  public emitAdminXRay(campaignId: string): void {
+    const xray = this.world.getAdminXRay(campaignId);
+    if (xray) {
+      this.io.to(`admin:${campaignId}`).emit('xray:updated', xray);
+    }
+  }
+}

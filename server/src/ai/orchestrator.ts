@@ -1,0 +1,556 @@
+import type { AIProviderName, GameEvent } from '@rpg/shared';
+import { GameDatabase } from '../db/database.js';
+import { WorldManager } from '../world/worldManager.js';
+import { buildStructuredGMContext } from './memory.js';
+import { analyzeTurnDirectives } from './intentAnalyzer.js';
+import { evaluateGMResponse, type EvaluationResult } from './responseEvaluator.js';
+import { SUMMARIZER_SYSTEM_PROMPT } from './prompts.js';
+import { AnthropicProvider } from './providers/anthropic.js';
+import { GeminiProvider } from './providers/gemini.js';
+import { MockGMProvider } from './providers/mock.js';
+import { RotatingNvidiaProvider } from './providers/nvidia.js';
+import { OpenAIProvider } from './providers/openai.js';
+import { GM_TOOLS, executeGMTool } from './tools.js';
+import type { AIMessage, AIProvider } from './types.js';
+import type { ImageGenerator } from '../media/imageGenerator.js';
+import { VoiceGenerator } from '../media/voiceGenerator.js';
+import type { WikiEngine } from '../wiki/wikiEngine.js';
+
+export function extractSuggestedActionsFromText(text: string): string[] {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const candidates: string[] = [];
+  for (const line of lines.slice(-8)) {
+    const m = line.match(/^(?:\d+[.)]|[-•*])\s+(.+)$/);
+    if (m) {
+      const cleaned = m[1].replace(/\*\*/g, '').replace(/^["']|["']$/g, '').trim();
+      if (cleaned.length >= 6 && cleaned.length <= 95) {
+        candidates.push(cleaned);
+      }
+    }
+  }
+  return candidates.slice(0, 3);
+}
+
+export class AIOrchestrator {
+  private customProviders = new Map<string, AIProvider>();
+  private nvidiaProvider: RotatingNvidiaProvider;
+  private voiceGen: VoiceGenerator;
+  private lastConsistencyReports = new Map<string, EvaluationResult>();
+
+  constructor(
+    private db: GameDatabase,
+    private world: WorldManager,
+    private imageGen?: ImageGenerator,
+    private onMediaReady?: (campaignId: string) => void,
+    private wiki?: WikiEngine
+  ) {
+    this.nvidiaProvider = new RotatingNvidiaProvider(db);
+    this.voiceGen = new VoiceGenerator(imageGen?.getMediaDir());
+  }
+
+  public getLastConsistencyReport(campaignId: string): EvaluationResult | undefined {
+    return this.lastConsistencyReports.get(campaignId);
+  }
+
+  public async warmup(): Promise<{ ok: boolean; latencyMs: number; provider: string; error?: string }> {
+    const started = Date.now();
+    try {
+      const cfg = this.db.getInternalAIConfig();
+      const { provider, providerName } = this.resolveProvider();
+      await this.generateWithTimeout(
+        provider,
+        {
+          model: cfg.fastModel || cfg.masterModel || 'gemini-3.5-flash-lite',
+          messages: [{ role: 'user', content: 'Responda apenas OK.' }],
+          temperature: 0,
+        },
+        15000
+      );
+      return { ok: true, latencyMs: Date.now() - started, provider: providerName };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        provider: 'unknown',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private async generateWithTimeout(
+    provider: AIProvider,
+    req: Parameters<AIProvider['generate']>[0],
+    timeoutMs = 25000
+  ): Promise<ReturnType<AIProvider['generate']>> {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await Promise.race([
+          provider.generate(req),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Timeout da IA após ${timeoutMs}ms`)), timeoutMs)
+          ),
+        ]);
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransient = /timeout|429|503|econnreset|fetch failed/i.test(msg);
+        if (!isTransient || attempt === 1) throw err;
+      }
+    }
+    throw lastErr;
+  }
+
+  public registerCustomProvider(name: string, provider: AIProvider): void {
+    this.customProviders.set(name, provider);
+  }
+
+  public resolveProvider(providerOverride?: AIProviderName): { provider: AIProvider; providerName: string } {
+    const cfg = this.db.getInternalAIConfig();
+    const chosen = providerOverride ?? cfg.defaultProvider;
+
+    if (this.customProviders.has(chosen)) {
+      return { provider: this.customProviders.get(chosen)!, providerName: chosen };
+    }
+
+    switch (chosen) {
+      case 'nvidia':
+        return { provider: this.nvidiaProvider, providerName: 'nvidia' };
+      case 'openai':
+        if (!cfg.openaiKey && cfg.openaiBaseUrl.includes('api.openai.com')) {
+          throw new Error('Chave de API da OpenAI não configurada. Cole sua chave em /admin → Provedores & Custos.');
+        }
+        return { provider: new OpenAIProvider(cfg.openaiKey || 'local', cfg.openaiBaseUrl), providerName: 'openai' };
+      case 'gemini':
+        if (!cfg.geminiKey) {
+          throw new Error('Chave de API do Google Gemini não configurada. Cole sua chave em /admin → Provedores & Custos (ou no arquivo .env).');
+        }
+        return { provider: new GeminiProvider(cfg.geminiKey), providerName: 'gemini' };
+      case 'anthropic':
+        if (!cfg.anthropicKey) {
+          throw new Error('Chave de API do Claude (Anthropic) não configurada. Cole sua chave em /admin → Provedores & Custos.');
+        }
+        return { provider: new AnthropicProvider(cfg.anthropicKey), providerName: 'anthropic' };
+      case 'mock':
+      default:
+        return { provider: new MockGMProvider(), providerName: 'mock' };
+    }
+  }
+
+  public async runGMTurn(campaignId: string, promptHint?: string): Promise<{
+    narrationEvent?: GameEvent;
+    toolsExecuted: string[];
+    error?: string;
+  }> {
+    const cfg = this.db.getInternalAIConfig();
+    let provider: AIProvider;
+    let providerName: string;
+    try {
+      const resolved = this.resolveProvider();
+      provider = resolved.provider;
+      providerName = resolved.providerName;
+    } catch (err) {
+      return {
+        toolsExecuted: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const model = cfg.masterModel || 'gemini-3.5-flash-lite';
+    const messages: AIMessage[] = buildStructuredGMContext(this.db, campaignId, this.wiki);
+
+    const camp = this.db.getCampaignById(campaignId);
+    const directives = analyzeTurnDirectives({
+      recentActions: this.db.listEvents(campaignId, 6),
+      characters: this.db.listCharacters(campaignId),
+      currentScene: camp?.currentScene || '',
+    });
+    if (directives.length > 0) {
+      messages.push({
+        role: 'user',
+        content: `[DIRETRIZES DO VERIFICADOR DE COERÊNCIA & REGRAS]:\n${directives.join('\n')}`,
+      });
+    }
+
+    if (promptHint) {
+      messages.push({ role: 'user', content: promptHint });
+    }
+
+    const toolsExecuted: string[] = [];
+    const toolOutputs: string[] = [];
+    const failedTools: Array<{ tool: string; output: string }> = [];
+    let updatedSuggestionsInTurn = false;
+    let generatedSceneImageInTurn = false;
+    let finalNarration = '';
+
+    for (let step = 0; step < 4; step++) {
+      const started = Date.now();
+      try {
+        const res = await this.generateWithTimeout(
+          provider,
+          {
+            model,
+            messages,
+            tools: GM_TOOLS,
+            temperature: 0.85,
+          },
+          25000
+        );
+
+        this.db.logAIUsage({
+          campaignId,
+          provider: providerName,
+          model,
+          role: 'master',
+          inputTokens: res.inputTokens,
+          outputTokens: res.outputTokens,
+          latencyMs: Date.now() - started,
+        });
+
+        if (res.toolCalls.length > 0) {
+          messages.push({
+            role: 'assistant',
+            content: res.text || '',
+            toolCalls: res.toolCalls,
+          });
+
+          for (const tc of res.toolCalls) {
+            const execResult = await executeGMTool(this.db, this.world, campaignId, tc.name, tc.arguments, {
+              imageGen: this.imageGen,
+              onMediaReady: () => this.onMediaReady?.(campaignId),
+            });
+            if (
+              tc.name === 'update_scene' &&
+              Array.isArray(tc.arguments?.suggestedActions) &&
+              tc.arguments.suggestedActions.length > 0
+            ) {
+              updatedSuggestionsInTurn = true;
+            }
+            if (tc.name === 'update_scene' && tc.arguments?.imagePrompt) {
+              generatedSceneImageInTurn = true;
+            }
+            toolsExecuted.push(tc.name);
+            toolOutputs.push(execResult.output);
+            if (execResult.failed) {
+              failedTools.push({ tool: tc.name, output: execResult.output });
+            }
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: execResult.output,
+            });
+          }
+
+          if (res.text && step === 3) {
+            finalNarration = res.text;
+          }
+          continue;
+        }
+
+        finalNarration = res.text;
+        break;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.db.logAIUsage({
+          campaignId,
+          provider: providerName,
+          model,
+          role: 'master',
+          inputTokens: 0,
+          outputTokens: 0,
+          latencyMs: Date.now() - started,
+          error: message,
+        });
+        return {
+          toolsExecuted,
+          error: message,
+        };
+      }
+    }
+
+    // Avaliador determinístico independente (Narrative-State Consistency) antes de publicar
+    if (finalNarration.trim() && (providerName !== 'mock' || this.customProviders.has(providerName))) {
+      const secrets = this.db.getCampaignSecrets(campaignId);
+      const npcs = this.db.listNPCs(campaignId);
+      const combat = this.db.getCombat(campaignId);
+      const secretStrings = [
+        ...(secrets.narrativePlan?.hiddenThreats ?? []),
+        ...(secrets.narrativePlan?.npcLies ?? []),
+        ...(secrets.worldBible ? [secrets.worldBible] : []),
+        ...npcs.map((n) => n.hiddenAgenda).filter(Boolean),
+      ];
+
+      let evalResult = evaluateGMResponse({
+        narrationText: finalNarration,
+        toolsExecuted,
+        failedTools,
+        directives,
+        characters: this.db.listCharacters(campaignId),
+        npcs,
+        secretStrings,
+        combatActive: Boolean(combat?.active),
+      });
+
+      if (!evalResult.passed) {
+        try {
+          messages.push({ role: 'assistant', content: finalNarration });
+          messages.push({
+            role: 'user',
+            content: `[AVALIADOR AUTOMÁTICO BLOQUEOU A RESPOSTA]:\n- ${evalResult.violations.join('\n- ')}\nReescreva apenas a narração respeitando rigorosamente o estado oficial do servidor e as falhas/sucessos das ferramentas já executadas. NÃO invente rolagens, itens, dano ou sucessos.`,
+          });
+          // Regeneração corretiva SEM tools para impedir mutações duplicadas (Etapa 6)
+          const retryRes = await this.generateWithTimeout(
+            provider,
+            {
+              model,
+              messages,
+              temperature: 0.4,
+            },
+            20000
+          );
+          if (retryRes.text.trim()) {
+            finalNarration = retryRes.text;
+            evalResult = evaluateGMResponse({
+              narrationText: finalNarration,
+              toolsExecuted,
+              failedTools,
+              directives,
+              characters: this.db.listCharacters(campaignId),
+              npcs,
+              secretStrings,
+              combatActive: Boolean(combat?.active),
+            });
+          }
+        } catch {
+          // Keep evaluation report logged
+        }
+      }
+      if (!evalResult.passed && evalResult.criticalFailure) {
+        const officialSummary = toolOutputs.filter(Boolean).slice(-3).join(' ');
+        finalNarration = officialSummary
+          ? `${officialSummary}\n\nO mundo reage exatamente ao que foi validado pela cena. O que vocês fazem agora?`
+          : `A cena em ${camp?.currentScene || 'sua jornada'} permanece sob tensão enquanto o grupo avalia o próximo passo. O que vocês fazem agora?`;
+        evalResult = { ...evalResult, blockedAndReplaced: true };
+      }
+      this.lastConsistencyReports.set(campaignId, evalResult);
+    }
+
+    const cleanNarration = finalNarration.trim();
+    let preloadedAudioUrl: string | undefined;
+
+    if (cleanNarration) {
+      const parallelTasks: Array<Promise<unknown>> = [];
+
+      // 1. Sugestões (limpa se houver rolagem pendente obrigatória ou se desativadas)
+      const hasPendingRolls = this.db.listPendingDiceRequests(campaignId).some((r) => !r.resolved);
+      if (!cfg.showSuggestedActions || hasPendingRolls) {
+        this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
+      } else if (!updatedSuggestionsInTurn) {
+        const extracted = extractSuggestedActionsFromText(cleanNarration);
+        if (extracted.length >= 2) {
+          this.db.updateCampaignMeta(campaignId, { suggestedActions: extracted });
+        } else if (providerName !== 'mock') {
+          parallelTasks.push(
+            (async () => {
+              try {
+                const fastModel = cfg.fastModel || model;
+                const sugRes = await provider.generate({
+                  model: fastModel,
+                  temperature: 0.4,
+                  messages: [
+                    {
+                      role: 'system',
+                      content:
+                        'Gere exatamente 3 opções curtas (máximo 65 caracteres cada) do que os jogadores podem fazer AGORA com base na narração abaixo. Responda APENAS com um array JSON de 3 strings em português.',
+                    },
+                    { role: 'user', content: cleanNarration.slice(-900) },
+                  ],
+                });
+                const match = sugRes.text.match(/\[[\s\S]*\]/);
+                if (match) {
+                  const parsed = JSON.parse(match[0]);
+                  if (Array.isArray(parsed) && parsed.length > 0) {
+                    this.db.updateCampaignMeta(campaignId, {
+                      suggestedActions: parsed.map(String).slice(0, 3),
+                    });
+                  }
+                }
+              } catch {
+                // Non-fatal
+              }
+            })()
+          );
+        }
+      }
+
+      // 2. Imagem fiel da cena em paralelo (chega junto com o texto!)
+      if (
+        !generatedSceneImageInTurn &&
+        this.imageGen &&
+        cfg.imageProvider !== 'off' &&
+        providerName !== 'mock'
+      ) {
+        parallelTasks.push(
+          this.generateSceneImageForNarration(campaignId, cleanNarration, provider, cfg).catch(
+            () => {}
+          )
+        );
+      }
+
+      // 3. Pré-síntese de voz em paralelo (chega pronta no metadata.audioUrl!)
+      if (
+        providerName !== 'mock' &&
+        !this.customProviders.has(providerName) &&
+        (cfg.voiceProvider === 'gemini' || cfg.voiceProvider === 'edge')
+      ) {
+        parallelTasks.push(
+          (async () => {
+            try {
+              if (cfg.voiceProvider === 'gemini' && cfg.geminiKey) {
+                const r = await this.voiceGen.synthesizeGemini({
+                  text: cleanNarration,
+                  apiKey: cfg.geminiKey,
+                  voiceName: cfg.voiceName,
+                  style: cfg.voiceStyle,
+                });
+                preloadedAudioUrl = r.audioUrl;
+              } else {
+                const r = await this.voiceGen.synthesize({
+                  text: cleanNarration,
+                  voiceName: cfg.voiceName,
+                  rate: cfg.voiceRate,
+                  style: cfg.voiceStyle,
+                });
+                preloadedAudioUrl = r.audioUrl;
+              }
+            } catch {
+              // Non-fatal: client falls back to /api/tts/speak
+            }
+          })()
+        );
+      }
+
+      if (parallelTasks.length > 0) {
+        await Promise.race([
+          Promise.allSettled(parallelTasks),
+          new Promise<void>((resolve) => setTimeout(resolve, 7500)),
+        ]);
+      }
+    }
+
+    let narrationEvent: GameEvent | undefined;
+    if (cleanNarration) {
+      narrationEvent = this.db.addEvent({
+        campaignId,
+        type: 'narration',
+        visibility: 'public',
+        actorName: 'Mestre',
+        content: cleanNarration,
+        metadata: preloadedAudioUrl ? { audioUrl: preloadedAudioUrl } : undefined,
+      });
+    }
+
+    if (this.wiki) {
+      try {
+        this.wiki.syncCampaign(this.db, campaignId);
+      } catch {
+        // Non-fatal: SQLite already persisted official state
+      }
+    }
+
+    // Trigger periodic background summarization every 12 public events
+    const count = this.db.countPublicEvents(campaignId);
+    if (count > 0 && count % 12 === 0) {
+      this.summarizeRecentEvents(campaignId).catch(() => {});
+    }
+
+    return { narrationEvent, toolsExecuted };
+  }
+
+  private async generateSceneImageForNarration(
+    campaignId: string,
+    narrationText: string,
+    provider: AIProvider,
+    cfg: ReturnType<GameDatabase['getInternalAIConfig']>
+  ): Promise<void> {
+    if (!this.imageGen) return;
+    const camp = this.db.getCampaignById(campaignId);
+    const fastModel = cfg.fastModel || cfg.masterModel;
+    let scenePrompt = `${camp?.theme || 'dark fantasy'} RPG scene, dramatic atmospheric lighting, detailed environment`;
+
+    try {
+      const res = await provider.generate({
+        model: fastModel,
+        temperature: 0.2,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Extract the EXACT concrete visual scene from this RPG narration in 25-40 English words: specific location, lighting, objects, weather, and creatures/characters actually described in the text. Do NOT invent unrelated generic castles or characters. No text, no watermark, no UI. Return ONLY the English prompt on one line.',
+          },
+          {
+            role: 'user',
+            content: `Theme: ${camp?.theme || 'Fantasia Sombria'}\nNarration: ${narrationText.slice(-900)}`,
+          },
+        ],
+      });
+      const cleaned = (res.text || '').replace(/^["'`]+|["'`]+$/g, '').replace(/\s+/g, ' ').trim();
+      if (cleaned.length >= 15) scenePrompt = cleaned.slice(0, 320);
+    } catch {
+      // keep fallback scenePrompt
+    }
+
+    const url = await this.imageGen.generateSceneImage(scenePrompt, {
+      imageProvider: cfg.imageProvider,
+      comfyuiUrl: cfg.comfyuiUrl,
+      comfyuiCheckpoint: cfg.comfyuiCheckpoint,
+    });
+    if (url) {
+      this.db.updateCampaignMeta(campaignId, { sceneImageUrl: url, sceneImagePrompt: scenePrompt });
+      this.onMediaReady?.(campaignId);
+    }
+  }
+
+  public async summarizeRecentEvents(campaignId: string): Promise<void> {
+    const cfg = this.db.getInternalAIConfig();
+    const { provider, providerName } = this.resolveProvider();
+    const model = cfg.fastModel || cfg.masterModel || 'gemini-3.5-flash-lite';
+    const recent = this.db.listEvents(campaignId, 16).filter((e) => e.visibility === 'public');
+    if (recent.length < 4) return;
+
+    const started = Date.now();
+    try {
+      const res = await provider.generate({
+        model,
+        messages: [
+          { role: 'system', content: SUMMARIZER_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: recent.map((e) => `[${e.actorName || e.type}]: ${e.content}`).join('\n'),
+          },
+        ],
+        temperature: 0.3,
+      });
+
+      this.db.logAIUsage({
+        campaignId,
+        provider: providerName,
+        model,
+        role: 'fast',
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+        latencyMs: Date.now() - started,
+      });
+
+      if (res.text.trim()) {
+        this.db.addMemorySummary(campaignId, res.text.trim(), recent[recent.length - 1]?.id);
+      }
+    } catch {
+      // Non-critical background task
+    }
+  }
+}

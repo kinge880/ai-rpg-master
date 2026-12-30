@@ -1,0 +1,25 @@
+{
+  "name": "ai-rpg-master",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plataforma de RPG de mesa multiplayer presencial com Mestre de IA autônomo (Crônicas d20 Lite)",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build": "npm.cmd run build -w shared && npm.cmd run build -w server && npm.cmd run build -w client",
+    "build:shared": "npm.cmd run build -w shared",
+    "build:server": "npm.cmd run build -w server",
+    "build:client": "npm.cmd run build -w client",
+    "start": "node server/dist/index.js",
+    "dev:server": "npm.cmd run dev -w server",
+    "dev:client": "npm.cmd run dev -w client",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,465 @@
+import { Ability, AttributeKey, InventoryItem, NPCAttitude } from './types.js';
+
+export const ATTRIBUTE_KEYS: AttributeKey[] = ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'];
+
+export const POINT_BUY_TOTAL = 84;
+export const ATTR_SCORE_MIN = 3;
+export const ATTR_SCORE_MAX = 18;
+
+export function scoreToModifier(score: number): number {
+  return Math.floor((score - 10) / 2);
+}
+
+export const ATTRIBUTE_LABELS: Record<AttributeKey, { name: string; short: string; desc: string }> = {
+  FOR: {
+    name: 'Força',
+    short: 'FOR',
+    desc: 'Ataques corpo a corpo, dano físico, escalar, nadar e carregar peso.',
+  },
+  DES: {
+    name: 'Destreza',
+    short: 'DES',
+    desc: 'Defesa de Reflexos, ataques à distância, iniciativa, furtividade e acrobacia.',
+  },
+  CON: {
+    name: 'Constituição',
+    short: 'CON',
+    desc: 'Pontos de Vida (PV), Defesa de Fortitude, resistência a venenos e fôlego.',
+  },
+  INT: {
+    name: 'Inteligência',
+    short: 'INT',
+    desc: 'Perícias extras, conhecimento, mecanismos, investigação e tecnologia.',
+  },
+  SAB: {
+    name: 'Sabedoria',
+    short: 'SAB',
+    desc: 'Defesa de Vontade, percepção, tratar ferimentos, concentração e sobrevivência.',
+  },
+  CAR: {
+    name: 'Carisma',
+    short: 'CAR',
+    desc: 'Persuasão, intimidação, dissimulação e obter informações.',
+  },
+};
+
+export const PROFICIENCY_BONUS = 2;
+
+export const DIFFICULTY_CLASSES = {
+  easy: { label: 'Fácil', dc: 10 },
+  normal: { label: 'Normal', dc: 13 },
+  hard: { label: 'Difícil', dc: 16 },
+  heroic: { label: 'Heroico', dc: 19 },
+} as const;
+
+export interface ConditionRule {
+  name: string;
+  effect: string;
+  attackPenalty: number;
+  defensePenalty: number;
+  passiveBaseOverride?: number;
+  losesDexToReflex?: boolean;
+  cannotAttack?: boolean;
+}
+
+export const CONDITION_RULES: Record<string, ConditionRule> = {
+  Abalado: {
+    name: 'Abalado',
+    effect: '-2 no acerto e em todas as defesas',
+    attackPenalty: -2,
+    defensePenalty: -2,
+  },
+  Amedrontado: {
+    name: 'Amedrontado',
+    effect: 'Foge por 1d6 rodadas (-2 acerto/defesas)',
+    attackPenalty: -2,
+    defensePenalty: -2,
+  },
+  Caído: {
+    name: 'Caído',
+    effect: 'Defesa passiva 5, sem bônus de DES, -2 no acerto',
+    attackPenalty: -2,
+    defensePenalty: 0,
+    passiveBaseOverride: 5,
+    losesDexToReflex: true,
+  },
+  Atordoado: {
+    name: 'Atordoado',
+    effect: 'Defesa passiva 5, sem DES, não pode atacar',
+    attackPenalty: 0,
+    defensePenalty: 0,
+    passiveBaseOverride: 5,
+    losesDexToReflex: true,
+    cannotAttack: true,
+  },
+  Pânico: {
+    name: 'Pânico',
+    effect: 'Foge por 1d6 minutos ou fica em defesa total',
+    attackPenalty: -4,
+    defensePenalty: -2,
+    cannotAttack: true,
+  },
+  Paralisado: {
+    name: 'Paralisado',
+    effect: 'Defesa passiva 0, sem ações, sem DES',
+    attackPenalty: 0,
+    defensePenalty: 0,
+    passiveBaseOverride: 0,
+    losesDexToReflex: true,
+    cannotAttack: true,
+  },
+  Inconsciente: {
+    name: 'Inconsciente',
+    effect: '0 PV ou menos: Defesa passiva 5, sem DES, sem ações',
+    attackPenalty: 0,
+    defensePenalty: 0,
+    passiveBaseOverride: 5,
+    losesDexToReflex: true,
+    cannotAttack: true,
+  },
+  Sangrando: {
+    name: 'Sangrando',
+    effect: 'Perde 1 PV/rodada até Tratar Ferimentos (CD 15)',
+    attackPenalty: 0,
+    defensePenalty: 0,
+  },
+  Morto: {
+    name: 'Morto',
+    effect: 'Abaixo do limite negativo de Constituição',
+    attackPenalty: 0,
+    defensePenalty: 0,
+    passiveBaseOverride: 0,
+    losesDexToReflex: true,
+    cannotAttack: true,
+  },
+};
+
+export const NPC_ATTITUDE_SCALE: Record<
+  NPCAttitude,
+  { label: string; persuasionMod: number; desc: string }
+> = {
+  hostil: { label: 'Hostil', persuasionMod: -10, desc: 'Assume riscos para ferir ou atacar.' },
+  inamavel: { label: 'Inamável', persuasionMod: -5, desc: 'Deseja mal, mas não desvia de seus afazeres.' },
+  indiferente: { label: 'Indiferente', persuasionMod: -2, desc: 'Não considera ameaça nem aliado.' },
+  amigavel: { label: 'Amigável', persuasionMod: 0, desc: 'Deseja bem, mas não arrisca a vida.' },
+  prestativo: { label: 'Prestativo', persuasionMod: 2, desc: 'Assume riscos para ajudar o grupo.' },
+};
+
+export interface SkillDefinition {
+  id: string;
+  name: string;
+  attribute: AttributeKey;
+  desc: string;
+}
+
+export const SKILLS: SkillDefinition[] = [
+  { id: 'acrobacia', name: 'Acrobacia', attribute: 'DES', desc: 'Equilíbrio, cambalhotas e reduzir dano de queda.' },
+  { id: 'concentracao', name: 'Concentração', attribute: 'SAB', desc: 'Manter foco sob pressão e canalizar poderes/magias.' },
+  { id: 'conhecimento', name: 'Conhecimento', attribute: 'INT', desc: 'História, arcanismo, táticas e ciência.' },
+  { id: 'dissimulacao', name: 'Dissimulação', attribute: 'CAR', desc: 'Mentir, disfarçar, falsificar e fintar em combate.' },
+  { id: 'escalar', name: 'Escalar', attribute: 'FOR', desc: 'Subir muros, penhascos e superfícies íngremes.' },
+  { id: 'furtividade', name: 'Furtividade', attribute: 'DES', desc: 'Esconder-se, mover sem barulho e furtar.' },
+  { id: 'iniciativa', name: 'Iniciativa', attribute: 'DES', desc: 'Agir primeiro no combate e evitar fintas.' },
+  { id: 'mecanismos', name: 'Mecanismos', attribute: 'INT', desc: 'Abrir fechaduras, desarmar armadilhas e reparos.' },
+  { id: 'montar', name: 'Montar', attribute: 'DES', desc: 'Cavalgar, controlar montarias e lutar montado.' },
+  { id: 'nadar', name: 'Nadar', attribute: 'FOR', desc: 'Atravessar rios, águas agitadas e mergulhar.' },
+  { id: 'obter_informacoes', name: 'Obter Informações', attribute: 'CAR', desc: 'Descobrir rumores, contatos e segredos locais.' },
+  { id: 'percepcao', name: 'Percepção', attribute: 'SAB', desc: 'Notar emboscadas, armadilhas, pistas e mentiras.' },
+  { id: 'persuasao', name: 'Persuasão', attribute: 'CAR', desc: 'Convencer, pechinchar, mudar atitude e intimidar.' },
+  { id: 'resistencia', name: 'Resistência', attribute: 'CON', desc: 'Suportar marchas, prender fôlego e clima extremo.' },
+  { id: 'saltar', name: 'Saltar', attribute: 'FOR', desc: 'Pular obstáculos, fendas e amortecer saltos.' },
+  { id: 'sobrevivencia', name: 'Sobrevivência', attribute: 'SAB', desc: 'Rastrear, caçar, orientar-se e acampar.' },
+  { id: 'tratar_ferimentos', name: 'Tratar Ferimentos', attribute: 'SAB', desc: 'Primeiros socorros (CD 15 estanca sangramento) e cura.' },
+  { id: 'investigacao', name: 'Investigação', attribute: 'INT', desc: 'Analisar cenas de crime, documentos e enigmas.' },
+  { id: 'briga', name: 'Briga & Armas', attribute: 'FOR', desc: 'Combate corpo a corpo, agarrar e armas pesadas.' },
+];
+
+export interface ArchetypeTemplate {
+  id: string;
+  name: string;
+  tagline: string;
+  baseHp: number;
+  basePe: number;
+  armorBonus: number;
+  suggestedScores: Record<AttributeKey, number>; // Soma exata = 84
+  suggestedAttributes: Record<AttributeKey, number>;
+  defaultSkills: string[];
+  abilities: Ability[];
+  startingInventory: InventoryItem[];
+  color: string;
+}
+
+export const ARCHETYPES: ArchetypeTemplate[] = [
+  {
+    id: 'vanguard',
+    name: 'Guerreiro de Vanguarda',
+    tagline: 'Linha de frente implacável, mestre em combate e proteção.',
+    baseHp: 14,
+    basePe: 6,
+    armorBonus: 4,
+    // 17 + 14 + 16 + 10 + 13 + 14 = 84
+    suggestedScores: { FOR: 17, DES: 14, CON: 16, INT: 10, SAB: 13, CAR: 14 },
+    suggestedAttributes: { FOR: 3, DES: 2, CON: 3, INT: 0, SAB: 1, CAR: 2 },
+    defaultSkills: ['briga', 'escalar', 'resistencia', 'iniciativa'],
+    color: '#c94a4a',
+    abilities: [
+      {
+        id: 'ab-golpe-brutal',
+        name: 'Golpe Devastador',
+        costPE: 2,
+        attribute: 'FOR',
+        damageDice: '1d10',
+        description: 'Ataque poderoso que causa +1d6 de dano extra e pode derrubar o alvo.',
+      },
+      {
+        id: 'ab-postura-defensiva',
+        name: 'Muralha de Aço',
+        costPE: 2,
+        attribute: 'CON',
+        description: 'Ganha +3 em Reflexos e Fortitude até o próximo turno ou intercepta golpe em aliado.',
+      },
+      {
+        id: 'ab-grito-guerra',
+        name: 'Grito de Guerra',
+        costPE: 3,
+        attribute: 'CAR',
+        description: 'Inimigos próximos testam Vontade ou ficam Abalados/Amedrontados por 1d4 rodadas.',
+      },
+    ],
+    startingInventory: [
+      {
+        id: 'it-espada',
+        name: 'Espada Longa',
+        type: 'weapon',
+        quantity: 1,
+        equipped: true,
+        damageDice: '1d8+1',
+        critRange: 19,
+        critMultiplier: 2,
+        damageType: 'C',
+        range: '1,5m',
+        description: 'Lâmina equilibrada de aço temperado (19-20/x2).',
+      },
+      {
+        id: 'it-cota',
+        name: 'Armadura de Anéis',
+        type: 'armor',
+        quantity: 1,
+        equipped: true,
+        defenseBonus: 4,
+        description: 'Anéis metálicos sobre couro macio (+4 Reflexos).',
+      },
+      {
+        id: 'it-pocao-1',
+        name: 'Poção de Cura Menor',
+        type: 'consumable',
+        quantity: 1,
+        description: 'Recupera 25% a 50% dos PV ou 1d8+2 pontos de vida.',
+      },
+    ],
+  },
+  {
+    id: 'infiltrator',
+    name: 'Ladino Infiltrador',
+    tagline: 'Ágil, furtivo e letal nos pontos fracos do inimigo.',
+    baseHp: 12,
+    basePe: 8,
+    armorBonus: 3,
+    // 10 + 18 + 12 + 14 + 14 + 16 = 84
+    suggestedScores: { FOR: 10, DES: 18, CON: 12, INT: 14, SAB: 14, CAR: 16 },
+    suggestedAttributes: { FOR: 0, DES: 4, CON: 1, INT: 2, SAB: 2, CAR: 3 },
+    defaultSkills: ['furtividade', 'acrobacia', 'mecanismos', 'percepcao'],
+    color: '#34a87a',
+    abilities: [
+      {
+        id: 'ab-ataque-furtivo',
+        name: 'Audácia em Combate',
+        costPE: 2,
+        attribute: 'DES',
+        damageDice: '1d8',
+        description: 'Contra alvo surpreendido, caído ou flanqueado, causa +1d6 de dano extra.',
+      },
+      {
+        id: 'ab-passos-sombra',
+        name: 'Passo Fantasma',
+        costPE: 2,
+        attribute: 'DES',
+        description: 'Move-se silenciosamente sem provocar ataques de oportunidade.',
+      },
+      {
+        id: 'ab-olho-clinico',
+        name: 'Olho Clínico',
+        costPE: 1,
+        attribute: 'INT',
+        description: 'Identifica armadilhas, fechaduras ou pontos fracos de um inimigo.',
+      },
+    ],
+    startingInventory: [
+      {
+        id: 'it-adagas',
+        name: 'Adagas Gêmeas',
+        type: 'weapon',
+        quantity: 2,
+        equipped: true,
+        damageDice: '1d4',
+        critRange: 19,
+        critMultiplier: 2,
+        damageType: 'P',
+        range: '1,5m / 9m',
+        description: 'Leves e arremessáveis (19-20/x2).',
+      },
+      {
+        id: 'it-couro',
+        name: 'Couro Trabalhado',
+        type: 'armor',
+        quantity: 1,
+        equipped: true,
+        defenseBonus: 3,
+        description: 'Silenciosa e flexível (+3 Reflexos).',
+      },
+      {
+        id: 'it-gazua',
+        name: 'Ferramentas de Segurança',
+        type: 'misc',
+        quantity: 1,
+        description: 'Necessárias para Mecanismos: abrir fechaduras e armadilhas.',
+      },
+    ],
+  },
+  {
+    id: 'mystic',
+    name: 'Arcanista Místico',
+    tagline: 'Manipulador de energias arcanas, segredos e poder elemental.',
+    baseHp: 10,
+    basePe: 12,
+    armorBonus: 1,
+    // 8 + 14 + 12 + 18 + 16 + 16 = 84
+    suggestedScores: { FOR: 8, DES: 14, CON: 12, INT: 18, SAB: 16, CAR: 16 },
+    suggestedAttributes: { FOR: -1, DES: 2, CON: 1, INT: 4, SAB: 3, CAR: 3 },
+    defaultSkills: ['concentracao', 'conhecimento', 'investigacao', 'percepcao'],
+    color: '#6d7df2',
+    abilities: [
+      {
+        id: 'ab-raio-arcano',
+        name: 'Mísseis Mágicos',
+        costPE: 2,
+        attribute: 'INT',
+        damageDice: '1d6+1',
+        description: 'Projétil de energia pura que ignora a Defesa de Reflexos do alvo.',
+      },
+      {
+        id: 'ab-escudo-etereo',
+        name: 'Escudo Mágico',
+        costPE: 2,
+        attribute: 'SAB',
+        description: 'Disco arcano que concede +4 na Defesa de Reflexos por 1d6 rodadas.',
+      },
+      {
+        id: 'ab-leitura-aura',
+        name: 'Premonição & Telepatia',
+        costPE: 1,
+        attribute: 'SAB',
+        description: 'Usa Concentração para sentir perigos imediatos ou auras mágicas.',
+      },
+    ],
+    startingInventory: [
+      {
+        id: 'it-cajado',
+        name: 'Cajado Foco',
+        type: 'weapon',
+        quantity: 1,
+        equipped: true,
+        damageDice: '1d6',
+        critRange: 20,
+        critMultiplier: 2,
+        damageType: 'E',
+        range: '1,5m',
+        description: 'Canaliza energia arcana (20/x2).',
+      },
+      {
+        id: 'it-manto',
+        name: 'Manto Rúnico',
+        type: 'armor',
+        quantity: 1,
+        equipped: true,
+        defenseBonus: 1,
+        description: 'Tecido leve com runas protetoras (+1 Reflexos).',
+      },
+      {
+        id: 'it-grimorio',
+        name: 'Grimório de Talentos',
+        type: 'misc',
+        quantity: 1,
+        description: 'Anotações de magias e fórmulas místicas.',
+      },
+    ],
+  },
+  {
+    id: 'guardian',
+    name: 'Guardião & Médico',
+    tagline: 'Elo espiritual do grupo: estanca sangramentos, cura e guia aliados.',
+    baseHp: 13,
+    basePe: 10,
+    armorBonus: 3,
+    // 13 + 12 + 15 + 12 + 17 + 15 = 84
+    suggestedScores: { FOR: 13, DES: 12, CON: 15, INT: 12, SAB: 17, CAR: 15 },
+    suggestedAttributes: { FOR: 1, DES: 1, CON: 2, INT: 1, SAB: 3, CAR: 2 },
+    defaultSkills: ['tratar_ferimentos', 'persuasao', 'percepcao', 'concentracao'],
+    color: '#d4a853',
+    abilities: [
+      {
+        id: 'ab-toque-restaurador',
+        name: 'Curar Ferimentos Leves',
+        costPE: 2,
+        attribute: 'SAB',
+        description: 'Restaura 25% dos PV do alvo (ou 1d8 + SAB) e estabiliza aliados sangrando.',
+      },
+      {
+        id: 'ab-bencao-guia',
+        name: 'Áurea de Defesa',
+        costPE: 2,
+        attribute: 'CAR',
+        description: 'Concede +5 em todas as Defesas (Fortitude, Reflexos, Vontade) por 1d6 rodadas.',
+      },
+      {
+        id: 'ab-chama-verdade',
+        name: 'Chama da Verdade',
+        costPE: 2,
+        attribute: 'SAB',
+        damageDice: '1d8',
+        description: 'Energia radiante que fere inimigos e ilumina áreas sombrias.',
+      },
+    ],
+    startingInventory: [
+      {
+        id: 'it-maca',
+        name: 'Maça Cerimonial',
+        type: 'weapon',
+        quantity: 1,
+        equipped: true,
+        damageDice: '1d8',
+        critRange: 20,
+        critMultiplier: 2,
+        damageType: 'E',
+        range: '1,5m',
+        description: 'Arma robusta de esmagamento (20/x2).',
+      },
+      {
+        id: 'it-brigandina',
+        name: 'Couro Trabalhado Reforçado',
+        type: 'armor',
+        quantity: 1,
+        equipped: true,
+        defenseBonus: 3,
+        description: 'Couro resistente (+3 Reflexos).',
+      },
+      {
+        id: 'it-kit-socorro',
+        name: 'Kit de Primeiros Socorros',
+        type: 'misc',
+        quantity: 1,
+        description: 'Concede +2 em Tratar Ferimentos para estancar sangramento (CD 15).',
+      },
+    ],
+  },
+];

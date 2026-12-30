@@ -1,0 +1,242 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
+import { Server as SocketIOServer } from 'socket.io';
+import { GameDatabase } from './db/database.js';
+import { WorldManager } from './world/worldManager.js';
+import { AIOrchestrator } from './ai/orchestrator.js';
+import { RoomManager } from './rooms/roomManager.js';
+import { getLanIp, registerApiRoutes } from './routes/api.js';
+import { ImageGenerator } from './media/imageGenerator.js';
+import { resolveAdminToken } from './auth/adminAuth.js';
+import { WikiEngine } from './wiki/wikiEngine.js';
+
+export interface AppServerInstance {
+  fastify: ReturnType<typeof Fastify>;
+  io: SocketIOServer;
+  db: GameDatabase;
+  world: WorldManager;
+  ai: AIOrchestrator;
+  rooms: RoomManager;
+  wiki?: WikiEngine;
+  adminToken: string;
+  close: () => Promise<void>;
+}
+
+export async function createAppServer(options?: {
+  dbPath?: string;
+  port?: number;
+  serveStatic?: boolean;
+  adminToken?: string;
+  requireLocalAdminAuth?: boolean;
+  wikiDir?: string;
+}): Promise<AppServerInstance> {
+  const port = options?.port ?? Number(process.env.PORT || 3000);
+  const adminToken = resolveAdminToken(options?.adminToken);
+  const fastify = Fastify({ logger: false });
+  await fastify.register(cors, { origin: true });
+
+  const db = new GameDatabase(options?.dbPath);
+  const world = new WorldManager(db);
+  const imageGen = new ImageGenerator();
+  const wikiBaseDir =
+    options?.wikiDir ??
+    (options?.dbPath === ':memory:' ? undefined : path.resolve(process.cwd(), 'mundo'));
+  const wiki = wikiBaseDir ? new WikiEngine(wikiBaseDir) : undefined;
+  wiki?.ensureBaseRules();
+
+  const io = new SocketIOServer(fastify.server, {
+    cors: { origin: '*' },
+  });
+
+  let rooms: RoomManager;
+  const ai = new AIOrchestrator(
+    db,
+    world,
+    imageGen,
+    (campaignId) => {
+      rooms?.broadcastStateSync(campaignId);
+    },
+    wiki
+  );
+
+  rooms = new RoomManager(io, db, world, ai, imageGen, {
+    adminToken,
+    requireLocalAdminAuth: options?.requireLocalAdminAuth,
+  });
+  registerApiRoutes(fastify, db, world, rooms, port, imageGen, ai, {
+    adminToken,
+    requireLocalAdminAuth: options?.requireLocalAdminAuth,
+    wiki,
+  });
+
+  await fastify.register(fastifyStatic, {
+    root: imageGen.getMediaDir(),
+    prefix: '/media/',
+    decorateReply: false,
+  });
+
+  if (options?.serveStatic !== false) {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const clientDist = path.resolve(__dirname, '../../client/dist');
+    if (fs.existsSync(clientDist)) {
+      await fastify.register(fastifyStatic, {
+        root: clientDist,
+        prefix: '/',
+      });
+
+      fastify.setNotFoundHandler((req, reply) => {
+        if (req.url.startsWith('/api/')) {
+          return reply.code(404).send({ error: 'Rota não encontrada' });
+        }
+        return reply.sendFile('index.html');
+      });
+    }
+  }
+
+  return {
+    fastify,
+    io,
+    db,
+    world,
+    ai,
+    rooms,
+    wiki,
+    adminToken,
+    close: async () => {
+      await io.close();
+      await fastify.close();
+      db.close();
+    },
+  };
+}
+
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+function loadDotEnv(): Record<string, string> {
+  const envPath = path.resolve(process.cwd(), '.env');
+  const loaded: Record<string, string> = {};
+  if (!fs.existsSync(envPath)) return loaded;
+  const raw = fs.readFileSync(envPath, 'utf-8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (key && val) {
+      loaded[key] = val;
+      if (!process.env[key]) process.env[key] = val;
+    }
+  }
+  return loaded;
+}
+
+if (isDirectRun) {
+  const envVars = loadDotEnv();
+  const port = Number(process.env.PORT || 3000);
+  createAppServer({ port }).then(async (app) => {
+    // Sync .env AI & image settings into SQLite config if provided
+    const cfgUpdates: Record<string, string> = {};
+    if (envVars.DEFAULT_AI_PROVIDER) cfgUpdates.defaultProvider = envVars.DEFAULT_AI_PROVIDER;
+    if (envVars.MASTER_MODEL) cfgUpdates.masterModel = envVars.MASTER_MODEL;
+    if (envVars.FAST_MODEL) cfgUpdates.fastModel = envVars.FAST_MODEL;
+    if (envVars.GEMINI_API_KEY) cfgUpdates.geminiKey = envVars.GEMINI_API_KEY;
+    if (envVars.ANTHROPIC_API_KEY) cfgUpdates.anthropicKey = envVars.ANTHROPIC_API_KEY;
+    if (envVars.OPENAI_API_KEY) cfgUpdates.openaiKey = envVars.OPENAI_API_KEY;
+    if (envVars.OPENAI_BASE_URL) cfgUpdates.openaiBaseUrl = envVars.OPENAI_BASE_URL;
+    if (envVars.NVIDIA_BASE_URL) cfgUpdates.nvidiaBaseUrl = envVars.NVIDIA_BASE_URL;
+    if (envVars.IMAGE_PROVIDER) cfgUpdates.imageProvider = envVars.IMAGE_PROVIDER;
+    if (envVars.COMFYUI_URL) cfgUpdates.comfyuiUrl = envVars.COMFYUI_URL;
+    if (envVars.COMFYUI_CHECKPOINT) cfgUpdates.comfyuiCheckpoint = envVars.COMFYUI_CHECKPOINT;
+    if (Object.keys(cfgUpdates).length > 0) {
+      app.db.updateAIConfig(cfgUpdates);
+    }
+
+    // Load NVIDIA NIM rotation key pool from .env (NVIDIA_API_KEY, NVIDIA_API_KEYS or NVIDIA_API_KEY_1..6)
+    const nimKeysRaw: string[] = [];
+    if (envVars.NVIDIA_API_KEY) {
+      nimKeysRaw.push(envVars.NVIDIA_API_KEY);
+    }
+    if (envVars.NVIDIA_API_KEYS) {
+      nimKeysRaw.push(...envVars.NVIDIA_API_KEYS.split(/[,\n;]+/));
+    }
+    for (let i = 1; i <= 6; i++) {
+      const k = envVars[`NVIDIA_API_KEY_${i}`];
+      if (k) nimKeysRaw.push(k);
+    }
+    nimKeysRaw.forEach((rawKey, idx) => {
+      const clean = rawKey.trim();
+      if (clean) {
+        app.db.addKeyToPool('nvidia', `NIM Chave ${idx + 1} (.env)`, clean);
+      }
+    });
+
+    // Auto-start ComfyUI in background if COMFYUI_START_CMD is set and ComfyUI is offline
+    const comfyCmd = envVars.COMFYUI_START_CMD || process.env.COMFYUI_START_CMD;
+    if (comfyCmd) {
+      const comfyUrl = app.db.getInternalAIConfig().comfyuiUrl;
+      const imgGen = new ImageGenerator();
+      const status = await imgGen.listComfyCheckpoints(comfyUrl);
+      if (!status.online) {
+        console.log(`[Boot] Iniciando ComfyUI em background: ${comfyCmd}`);
+        const child = spawn(comfyCmd, [], { detached: true, stdio: 'ignore', shell: true });
+        child.unref();
+      }
+    }
+
+    if (app.db.listCampaigns().length === 0) {
+      const starter = app.db.createCampaign({
+        title: 'Crônicas de Valenmoor — Teste',
+        theme: 'Fantasia Sombria e Mistério',
+        publicBriefing:
+          'Uma vila fronteiriça cercada por neblina eterna guarda segredos sob sua antiga capela. Vocês chegam ao cair da noite buscando respostas — e sobrevivência.',
+      });
+      app.db.updateCampaignMeta(starter.id, {
+        currentScene: 'Capítulo I · A Vila de Cinza-Bruma',
+        suggestedActions: [
+          'Explorar a praça central e examinar o poço antigo',
+          'Bater na porta iluminada da Taverna da Brasa Fria',
+          'Procurar pistas ou pegadas recentes na neblina',
+        ],
+      });
+      app.db.addEvent({
+        campaignId: starter.id,
+        type: 'narration',
+        visibility: 'public',
+        actorName: 'Mestre',
+        content:
+          'A neblina envolve a praça de Cinza-Bruma enquanto o sino da capela badala uma única vez ao longe. As janelas estão trancadas, exceto a da taverna ao norte.\n\nO que vocês fazem?',
+      });
+    }
+
+    if (app.wiki) {
+      for (const camp of app.db.listCampaigns()) {
+        try {
+          app.wiki.syncCampaign(app.db, camp.id);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    await app.fastify.listen({ host: '0.0.0.0', port });
+    const lanIp = getLanIp();
+    const activeCfg = app.db.getPublicAIConfig();
+    console.log('\n==================================================');
+    console.log('  AI RPG MASTER — Servidor Iniciado!');
+    console.log(`  IA Ativa: ${activeCfg.defaultProvider.toUpperCase()} (${activeCfg.masterModel})`);
+    console.log(`  Imagens:  ${activeCfg.imageProvider.toUpperCase()}`);
+    console.log(`  Painel do Anfitrião (PC):  http://localhost:${port}/admin`);
+    console.log(`  Protótipo Visual:          http://localhost:${port}/preview`);
+    console.log(`  Acesso Celulares (Wi-Fi):  http://${lanIp}:${port}`);
+    console.log('==================================================\n');
+  });
+}

@@ -1,0 +1,611 @@
+import type {
+  AttributeKey,
+  CampaignPhase,
+  DieType,
+  MapNode,
+  MapRoute,
+  NPCEntity,
+  NarrativePlan,
+} from '@rpg/shared';
+import type { AIToolDefinition } from './types.js';
+import { GameDatabase } from '../db/database.js';
+import { WorldManager } from '../world/worldManager.js';
+import { resolveHazardDamage } from '../engine/rules.js';
+import type { ImageGenerator } from '../media/imageGenerator.js';
+
+export const GM_TOOLS: AIToolDefinition[] = [
+  {
+    name: 'request_roll',
+    description:
+      'Solicita uma rolagem de dado (d20 ou outro) para um jogador quando uma ação tem risco ou incerteza. Nunca invente resultados de dados.',
+    parameters: {
+      type: 'object',
+      properties: {
+        targetCharacterName: { type: 'string', description: 'Nome exato do personagem que deve rolar.' },
+        reason: { type: 'string', description: 'Motivo do teste (ex: Perceber armadilha, Persuadir guarda).' },
+        attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'] },
+        skill: { type: 'string', description: 'ID da perícia se aplicável (ex: percepcao, furtividade).' },
+        dc: { type: 'number', description: 'Classe de Dificuldade: 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico.' },
+        die: { type: 'string', enum: ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'] },
+        advantage: { type: 'boolean' },
+        disadvantage: { type: 'boolean' },
+      },
+      required: ['targetCharacterName', 'reason', 'dc'],
+    },
+  },
+  {
+    name: 'update_character',
+    description:
+      'Atualiza HP, PE, XP, ouro, inventário ou condições de um personagem de forma validada pelo servidor.',
+    parameters: {
+      type: 'object',
+      properties: {
+        characterName: { type: 'string' },
+        hpDelta: { type: 'number', description: 'Negativo para dano, positivo para cura.' },
+        peDelta: { type: 'number', description: 'Negativo para gasto de energia, positivo para recuperação.' },
+        xpDelta: { type: 'number' },
+        goldDelta: { type: 'number' },
+        addItem: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            type: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
+            description: { type: 'string' },
+            quantity: { type: 'number' },
+          },
+          required: ['name'],
+        },
+        removeItemName: { type: 'string' },
+        addCondition: {
+          type: 'string',
+          description: 'Ex: Abalado, Amedrontado, Caído, Atordoado, Pânico, Paralisado, Sangrando',
+        },
+        removeCondition: { type: 'string' },
+        tickBleeding: { type: 'boolean', description: 'Aplica -1 PV por sangramento na rodada.' },
+        firstAidRoll: { type: 'number', description: 'Total do teste de Tratar Ferimentos (CD 15 estanca sangramento).' },
+      },
+      required: ['characterName'],
+    },
+  },
+  {
+    name: 'resolve_hazard',
+    description:
+      'Calcula e aplica dano determinístico de queda (1d6 a cada 3m), armadilha, fogo ou veneno usando o motor D20 Lite, atualizando HP e aplicando Caído/Sangrando automaticamente.',
+    parameters: {
+      type: 'object',
+      properties: {
+        characterName: { type: 'string', description: 'Nome exato do personagem afetado.' },
+        hazardType: { type: 'string', enum: ['fall', 'trap', 'fire', 'poison', 'other'] },
+        heightMeters: { type: 'number', description: 'Altura em metros (para quedas, ex: 10 para 10m).' },
+        severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
+        savingThrowPassed: { type: 'boolean', description: 'Se true, o jogador passou no teste de reação e sofre metade do dano.' },
+        damageReduction: { type: 'number', description: 'Redução de dano por armadura, habilidade ou característica racial.' },
+        avoidProne: { type: 'boolean', description: 'Se true, evita ficar Caído após a queda.' },
+        reason: { type: 'string', description: 'Motivo (ex: Queda de 10m no Poço das Três Luas).' },
+      },
+      required: ['characterName', 'hazardType', 'reason'],
+    },
+  },
+  {
+    name: 'consume_item',
+    description:
+      'Consome atomicamente 1 ou mais unidades de um item do inventário do personagem. Falha se o personagem não possuir o item.',
+    parameters: {
+      type: 'object',
+      properties: {
+        characterName: { type: 'string' },
+        itemName: { type: 'string' },
+        quantity: { type: 'number' },
+      },
+      required: ['characterName', 'itemName'],
+    },
+  },
+  {
+    name: 'use_ability',
+    description:
+      'Ativa uma habilidade ou magia da ficha do personagem debitando PE atomicamente. Falha se a habilidade não existir ou se faltar PE.',
+    parameters: {
+      type: 'object',
+      properties: {
+        characterName: { type: 'string' },
+        abilityName: { type: 'string' },
+      },
+      required: ['characterName', 'abilityName'],
+    },
+  },
+  {
+    name: 'resolve_attack',
+    description:
+      'Resolve um ataque determinístico no motor D20. Se não houver combate ativo, inicia automaticamente o combate e iniciativa.',
+    parameters: {
+      type: 'object',
+      properties: {
+        attackerName: { type: 'string' },
+        targetName: { type: 'string' },
+        enemyMaxHp: { type: 'number' },
+        enemyDefense: { type: 'number' },
+      },
+      required: ['attackerName', 'targetName'],
+    },
+  },
+  {
+    name: 'start_combat',
+    description: 'Inicia um combate tático criando um grid de batalha com inimigos e rolando iniciativa.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mapTitle: { type: 'string' },
+        enemies: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              hp: { type: 'number' },
+              defense: { type: 'number' },
+              attackBonus: { type: 'number' },
+              damageDice: { type: 'string' },
+            },
+            required: ['name', 'hp', 'defense'],
+          },
+        },
+      },
+      required: ['mapTitle', 'enemies'],
+    },
+  },
+  {
+    name: 'update_tactical_map',
+    description: 'Move um token ou altera HP de um inimigo no mapa tático, ou avança o turno de combate.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tokenName: { type: 'string' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        hpDelta: { type: 'number' },
+        advanceTurn: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'end_combat',
+    description: 'Encerra o combate tático atual quando todos os inimigos forem derrotados ou fugirem.',
+    parameters: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'upsert_npc',
+    description:
+      'Registra ou atualiza um NPC na memória estruturada (o que ele sabe, o que deseja, agenda oculta e resumo público).',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        role: { type: 'string' },
+        publicSummary: { type: 'string' },
+        knows: { type: 'array', items: { type: 'string' } },
+        wants: { type: 'array', items: { type: 'string' } },
+        hiddenAgenda: { type: 'string' },
+        relationshipDelta: { type: 'number' },
+        location: { type: 'string' },
+        status: { type: 'string', enum: ['alive', 'dead', 'missing', 'unknown'] },
+      },
+      required: ['name', 'role', 'publicSummary'],
+    },
+  },
+  {
+    name: 'update_world_map',
+    description:
+      'Adiciona ou revela locais no mapa da campanha, cria rotas e atualiza a localização atual do grupo.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        addOrUpdateNodes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              name: { type: 'string' },
+              type: {
+                type: 'string',
+                enum: ['city', 'village', 'dungeon', 'forest', 'mountain', 'ruins', 'camp', 'landmark'],
+              },
+              x: { type: 'number', description: 'Coordenada horizontal entre 80 e 920' },
+              y: { type: 'number', description: 'Coordenada vertical entre 80 e 620' },
+              discovered: { type: 'boolean' },
+              description: { type: 'string' },
+            },
+            required: ['id', 'name', 'type', 'x', 'y', 'discovered', 'description'],
+          },
+        },
+        addRoutes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              from: { type: 'string' },
+              to: { type: 'string' },
+              dangerLevel: { type: 'string', enum: ['safe', 'moderate', 'deadly'] },
+            },
+            required: ['from', 'to'],
+          },
+        },
+        partyNodeId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'update_narrative_plan',
+    description:
+      'INICIATIVA NARRATIVA SECRETA: Planeja e atualiza ameaças ocultas, mentiras de NPCs, relógios de perigo, mistérios e consequências. Nunca visível aos jogadores.',
+    parameters: {
+      type: 'object',
+      properties: {
+        worldBible: { type: 'string' },
+        sceneLocation: { type: 'string' },
+        hiddenThreats: { type: 'array', items: { type: 'string' } },
+        npcLies: { type: 'array', items: { type: 'string' } },
+        approachingDanger: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+            progress: { type: 'number' },
+            maxProgress: { type: 'number' },
+            preventionClues: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        pendingConsequences: { type: 'array', items: { type: 'string' } },
+        openMysteries: { type: 'array', items: { type: 'string' } },
+        discoveredClues: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'send_whisper',
+    description:
+      'Envia uma mensagem secreta (sussurro) apenas para um jogador específico (segredos, visões, percepções únicas).',
+    parameters: {
+      type: 'object',
+      properties: {
+        targetCharacterName: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['targetCharacterName', 'message'],
+    },
+  },
+  {
+    name: 'update_scene',
+    description:
+      'Atualiza a cena atual, atmosfera, objetivos visíveis, tensão (1 a 5), prompt visual em inglês para gerar a ilustração de topo e até 3 sugestões curtas de ação.',
+    parameters: {
+      type: 'object',
+      properties: {
+        currentScene: { type: 'string' },
+        atmosphere: { type: 'string' },
+        objectives: { type: 'array', items: { type: 'string' } },
+        tensionLevel: { type: 'number' },
+        imagePrompt: {
+          type: 'string',
+          description: 'Descrição visual em inglês da cena atual para gerar a ilustração cinemática.',
+        },
+        suggestedActions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Até 3 sugestões curtas de ação para os jogadores.',
+        },
+      },
+    },
+  },
+  {
+    name: 'log_journal',
+    description: 'Registra um marco importante no Diário da Campanha visível a todos os jogadores.',
+    parameters: {
+      type: 'object',
+      properties: {
+        entry: { type: 'string' },
+      },
+      required: ['entry'],
+    },
+  },
+  {
+    name: 'advance_campaign_phase',
+    description: 'Avança a fase da campanha: session_zero -> char_creation -> active.',
+    parameters: {
+      type: 'object',
+      properties: {
+        phase: { type: 'string', enum: ['session_zero', 'char_creation', 'active', 'paused'] },
+      },
+      required: ['phase'],
+    },
+  },
+];
+
+function unknownCharacter(db: GameDatabase, campaignId: string, name: unknown): string {
+  const names = db.listCharacters(campaignId).map((c) => c.name).join(', ');
+  return `Operação rejeitada: personagem "${String(name || '')}" não encontrado ou ambíguo. Personagens da mesa: ${names || 'nenhum'}.`;
+}
+
+export async function executeGMTool(
+  db: GameDatabase,
+  world: WorldManager,
+  campaignId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  media?: { imageGen?: ImageGenerator; onMediaReady?: () => void }
+): Promise<{ output: string; stateChanged: boolean; failed?: boolean }> {
+  switch (toolName) {
+    case 'request_roll': {
+      const req = world.createRollRequest({
+        campaignId,
+        targetCharacterName: String(args.targetCharacterName || ''),
+        reason: String(args.reason || 'Teste de habilidade'),
+        attribute: args.attribute as AttributeKey | undefined,
+        skill: args.skill ? String(args.skill) : undefined,
+        dc: Number(args.dc ?? 13),
+        die: (args.die as DieType) || 'd20',
+        advantage: Boolean(args.advantage),
+        disadvantage: Boolean(args.disadvantage),
+      });
+      if (!req) {
+        return { output: unknownCharacter(db, campaignId, args.targetCharacterName), stateChanged: false, failed: true };
+      }
+      return {
+        output: `Solicitação de rolagem enviada para ${req.targetCharacterName} (${req.die}, CD ${req.dc}). Aguarde o jogador rolar.`,
+        stateChanged: true,
+      };
+    }
+
+    case 'update_character': {
+      const res = world.updateCharacterState({
+        campaignId,
+        characterName: String(args.characterName || ''),
+        hpDelta: typeof args.hpDelta === 'number' ? args.hpDelta : undefined,
+        peDelta: typeof args.peDelta === 'number' ? args.peDelta : undefined,
+        xpDelta: typeof args.xpDelta === 'number' ? args.xpDelta : undefined,
+        goldDelta: typeof args.goldDelta === 'number' ? args.goldDelta : undefined,
+        addItem: args.addItem as
+          | { name: string; type?: 'weapon' | 'armor' | 'consumable' | 'quest' | 'misc'; description?: string; quantity?: number }
+          | undefined,
+        removeItemName: args.removeItemName ? String(args.removeItemName) : undefined,
+        addCondition: args.addCondition ? String(args.addCondition) : undefined,
+        removeCondition: args.removeCondition ? String(args.removeCondition) : undefined,
+        tickBleeding: Boolean(args.tickBleeding),
+        firstAidRoll: typeof args.firstAidRoll === 'number' ? args.firstAidRoll : undefined,
+      });
+      return { output: res.summary, stateChanged: Boolean(res.updated), failed: Boolean(res.failed) };
+    }
+
+    case 'consume_item': {
+      const res = world.consumeCharacterItem({
+        campaignId,
+        characterName: String(args.characterName || ''),
+        itemName: String(args.itemName || ''),
+        quantity: typeof args.quantity === 'number' ? args.quantity : 1,
+      });
+      return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
+    }
+
+    case 'use_ability': {
+      const res = world.useAbilityForCharacter({
+        campaignId,
+        characterName: String(args.characterName || ''),
+        abilityName: String(args.abilityName || ''),
+      });
+      return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
+    }
+
+    case 'resolve_attack': {
+      const res = world.resolveCombatAttack({
+        campaignId,
+        attackerName: String(args.attackerName || ''),
+        targetName: String(args.targetName || ''),
+        enemyMaxHp: typeof args.enemyMaxHp === 'number' ? args.enemyMaxHp : undefined,
+        enemyDefense: typeof args.enemyDefense === 'number' ? args.enemyDefense : undefined,
+      });
+      return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
+    }
+
+    case 'resolve_hazard': {
+      const hazardType = (args.hazardType as 'fall' | 'trap' | 'fire' | 'poison' | 'other') || 'other';
+      const heightMeters = typeof args.heightMeters === 'number' ? args.heightMeters : undefined;
+      const severity = (args.severity as 'minor' | 'moderate' | 'severe') || undefined;
+      const savingThrowPassed = Boolean(args.savingThrowPassed);
+      const damageReduction = typeof args.damageReduction === 'number' ? args.damageReduction : undefined;
+      const avoidProne = Boolean(args.avoidProne);
+      const reason = String(args.reason || 'Perigo ambiental');
+
+      const calc = resolveHazardDamage({
+        hazardType,
+        heightMeters,
+        severity,
+        savingThrowPassed,
+        damageReduction,
+        avoidProne,
+      });
+      const res = world.updateCharacterState({
+        campaignId,
+        characterName: String(args.characterName || ''),
+        hpDelta: calc.totalDamage > 0 ? -calc.totalDamage : 0,
+        addCondition: calc.appliesProne ? 'Caído' : undefined,
+      });
+
+      const rollsText = calc.rolls.length ? `[${calc.rolls.join(' + ')}]` : '';
+      const saveText = calc.savedHalved ? ' (metade por resistência)' : '';
+      const rdText = calc.damageReduction > 0 ? ` (-${calc.damageReduction} RD)` : '';
+      const detail = `${reason}: ${calc.diceExpression} ${rollsText}${saveText}${rdText} = ${calc.totalDamage} de dano.${calc.appliesProne ? ' Condição aplicada: Caído.' : ''} (${res.summary})`;
+      db.addEvent({
+        campaignId,
+        type: 'state_change',
+        visibility: 'public',
+        actorName: 'Sistema D20',
+        content: detail,
+      });
+      return { output: detail, stateChanged: Boolean(res.updated) };
+    }
+
+    case 'start_combat': {
+      if (db.getCombat(campaignId)?.active) {
+        return {
+          output: 'Já existe um combate ativo nesta campanha.',
+          stateChanged: false,
+          failed: true,
+        };
+      }
+      const enemies = Array.isArray(args.enemies) && args.enemies.length > 0
+        ? (args.enemies as Array<{ name: string; hp: number; defense: number; attackBonus?: number; damageDice?: string }>).map(
+            (e) => ({ ...e, name: String(e?.name || 'Inimigo') })
+          )
+        : [{ name: 'Inimigo', hp: 12, defense: 12 }];
+      const res = world.startCombat({
+        campaignId,
+        mapTitle: String(args.mapTitle || 'Arena de Combate'),
+        enemies,
+      });
+      const orderText = res.combat.initiativeOrder.map((e) => `${e.name} (${e.initiative})`).join(', ');
+      return { output: `Combate iniciado! Ordem de iniciativa: ${orderText}`, stateChanged: true };
+    }
+
+    case 'update_tactical_map': {
+      if (args.tokenName) {
+        const updated = world.updateTacticalMapToken(campaignId, String(args.tokenName), {
+          x: typeof args.x === 'number' ? args.x : undefined,
+          y: typeof args.y === 'number' ? args.y : undefined,
+          hpDelta: typeof args.hpDelta === 'number' ? args.hpDelta : undefined,
+        });
+        if (!updated) {
+          return { output: `Operação rejeitada: "${String(args.tokenName)}" não está no mapa tático.`, stateChanged: false, failed: true };
+        }
+      }
+      if (args.advanceTurn) {
+        const next = world.nextCombatTurn(campaignId);
+        const current = next?.initiativeOrder[next.currentTurnIndex];
+        return {
+          output: next && !next.active ? 'Combate encerrado: nenhum inimigo de pé.' : current ? `Turno avançado para: ${current.name} (Rodada ${next?.round}).` : 'Turno atualizado.',
+          stateChanged: true,
+        };
+      }
+      return { output: 'Mapa tático atualizado.', stateChanged: true };
+    }
+
+    case 'end_combat': {
+      world.endCombat(campaignId);
+      return { output: `Combate encerrado. ${args.summary || ''}`, stateChanged: true };
+    }
+
+    case 'upsert_npc': {
+      const npc = world.upsertNPC({
+        campaignId,
+        name: String(args.name || 'NPC'),
+        role: String(args.role || 'Habitante'),
+        publicSummary: String(args.publicSummary || ''),
+        knows: Array.isArray(args.knows) ? args.knows.map(String) : undefined,
+        wants: Array.isArray(args.wants) ? args.wants.map(String) : undefined,
+        hiddenAgenda: args.hiddenAgenda ? String(args.hiddenAgenda) : undefined,
+        relationshipDelta: typeof args.relationshipDelta === 'number' ? args.relationshipDelta : undefined,
+        location: args.location ? String(args.location) : undefined,
+        status: args.status as NPCEntity['status'] | undefined,
+      });
+      return { output: `NPC ${npc.name} salvo na memória estruturada.`, stateChanged: true };
+    }
+
+    case 'update_world_map': {
+      const map = world.updateWorldMap({
+        campaignId,
+        title: args.title ? String(args.title) : undefined,
+        addOrUpdateNodes: Array.isArray(args.addOrUpdateNodes)
+          ? (args.addOrUpdateNodes as MapNode[])
+          : undefined,
+        addRoutes: Array.isArray(args.addRoutes) ? (args.addRoutes as MapRoute[]) : undefined,
+        partyNodeId: args.partyNodeId ? String(args.partyNodeId) : undefined,
+      });
+      return { output: `Mapa da campanha atualizado (${map.nodes.length} locais).`, stateChanged: true };
+    }
+
+    case 'update_narrative_plan': {
+      const plan = world.updateNarrativePlan(campaignId, args as Partial<NarrativePlan> & { worldBible?: string });
+      return {
+        output: `Plano secreto atualizado (local: ${plan.sceneLocation}, ameaças: ${plan.hiddenThreats.length}).`,
+        stateChanged: true,
+      };
+    }
+
+    case 'send_whisper': {
+      const targetName = String(args.targetCharacterName || '');
+      const target = world.findCharacter(campaignId, targetName);
+      if (!target) {
+        return { output: unknownCharacter(db, campaignId, targetName), stateChanged: false, failed: true };
+      }
+      db.addEvent({
+        campaignId,
+        type: 'whisper',
+        visibility: 'private',
+        targetPlayerId: target.playerId,
+        actorName: 'Mestre (Sussurro)',
+        content: String(args.message || ''),
+      });
+      return { output: `Sussurro privado enviado para ${target.name}.`, stateChanged: true };
+    }
+
+    case 'update_scene': {
+      const imagePrompt = args.imagePrompt ? String(args.imagePrompt) : undefined;
+      db.updateCampaignMeta(campaignId, {
+        currentScene: args.currentScene ? String(args.currentScene) : undefined,
+        atmosphere: args.atmosphere ? String(args.atmosphere) : undefined,
+        objectives: Array.isArray(args.objectives) ? args.objectives.map(String) : undefined,
+        tensionLevel: typeof args.tensionLevel === 'number' ? Math.max(1, Math.min(5, args.tensionLevel)) : undefined,
+        sceneImagePrompt: imagePrompt,
+        suggestedActions: Array.isArray(args.suggestedActions)
+          ? args.suggestedActions.map(String).slice(0, 3)
+          : undefined,
+      });
+
+      if (imagePrompt && media?.imageGen) {
+        const cfg = db.getInternalAIConfig();
+        if (cfg.imageProvider !== 'off') {
+          media.imageGen
+            .generateSceneImage(imagePrompt, {
+              imageProvider: cfg.imageProvider,
+              comfyuiUrl: cfg.comfyuiUrl,
+              comfyuiCheckpoint: cfg.comfyuiCheckpoint,
+            })
+            .then((url) => {
+              if (url) {
+                db.updateCampaignMeta(campaignId, { sceneImageUrl: url });
+                media.onMediaReady?.();
+              }
+            })
+            .catch(() => {});
+        }
+      }
+
+      return { output: 'Cena atualizada.', stateChanged: true };
+    }
+
+    case 'log_journal': {
+      db.addEvent({
+        campaignId,
+        type: 'journal',
+        visibility: 'public',
+        actorName: 'Diário da Campanha',
+        content: String(args.entry || ''),
+      });
+      return { output: 'Marco registrado no Diário da Campanha.', stateChanged: true };
+    }
+
+    case 'advance_campaign_phase': {
+      const phase = args.phase as CampaignPhase;
+      world.advancePhase(campaignId, phase);
+      return { output: `Fase da campanha alterada para: ${phase}.`, stateChanged: true };
+    }
+
+    default:
+      return { output: `Ferramenta desconhecida: ${toolName}`, stateChanged: false };
+  }
+}

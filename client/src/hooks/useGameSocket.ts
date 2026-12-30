@@ -1,0 +1,164 @@
+import { useEffect, useRef, useState } from 'react';
+import { io, Socket } from 'socket.io-client';
+import type { AttributeKey, CampaignPublicState, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
+
+interface UseGameSocketOptions {
+  campaignId?: string;
+  playerToken?: string;
+  admin?: boolean;
+}
+
+export function useGameSocket(opts: UseGameSocketOptions) {
+  const [state, setState] = useState<CampaignPublicState | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [gmTyping, setGmTyping] = useState(false);
+  const [lastRoll, setLastRoll] = useState<DiceRollResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const socketRef = useRef<Socket | null>(null);
+
+  useEffect(() => {
+    setState(null);
+    setGmTyping(false);
+    setLastRoll(null);
+    setErrorMsg(null);
+    if (!opts.campaignId) return;
+    if (!opts.admin && !opts.playerToken) return;
+
+    const socket = io({
+      auth: {
+        campaignId: opts.campaignId,
+        playerToken: opts.playerToken,
+        admin: opts.admin,
+      },
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+    });
+
+    socketRef.current = socket;
+
+    socket.on('connect', () => setConnected(true));
+    socket.on('disconnect', () => setConnected(false));
+    socket.on('state:sync', (next: CampaignPublicState) => {
+      setState(next);
+    });
+    socket.on('event:new', (ev: GameEvent) => {
+      setState((prev) => {
+        if (!prev) return prev;
+        if (prev.events.some((e) => e.id === ev.id)) return prev;
+        return { ...prev, events: [...prev.events, ev] };
+      });
+    });
+    socket.on('gm:typing', (typing: boolean) => setGmTyping(typing));
+    socket.on('roll:resolved', (res: DiceRollResult) => setLastRoll(res));
+    socket.on('error:message', (msg: string) => {
+      setErrorMsg(msg);
+      setTimeout(() => setErrorMsg(null), 5000);
+    });
+
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [opts.campaignId, opts.playerToken, opts.admin]);
+
+  const sendAction = (text: string) => {
+    const actionId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    socketRef.current?.emit('player:action', { text, actionId });
+  };
+
+  const rollDice = (payload: {
+    requestId?: string;
+    die?: DieType;
+    attribute?: AttributeKey;
+    skill?: string;
+    reason?: string;
+  }) => {
+    socketRef.current?.emit('player:roll_dice', payload);
+  };
+
+  const createCharacter = (payload: {
+    name: string;
+    archetypeId: string;
+    race: string;
+    appearance?: string;
+    backstory?: string;
+    personality?: string;
+    attributeScores?: Record<AttributeKey, number>;
+    attributes?: Record<AttributeKey, number>;
+    proficientSkills?: string[];
+    portraitUrl?: string;
+  }) => {
+    socketRef.current?.emit('player:create_character', payload);
+  };
+
+  const setReady = (ready: boolean) => {
+    socketRef.current?.emit('player:set_ready', { ready });
+  };
+
+  const startThemeVote = () => {
+    socketRef.current?.emit('player:start_theme_vote');
+  };
+
+  const voteTheme = (approve: boolean) => {
+    socketRef.current?.emit('player:vote_theme', { approve });
+  };
+
+  const submitNewTheme = (payload: { mode: 'develop' | 'surprise'; baseIdea?: string; theme?: string }) => {
+    socketRef.current?.emit('player:submit_new_theme', payload);
+  };
+
+  const setStance = (stance: 'normal' | 'defensive' | 'total_defense') => {
+    socketRef.current?.emit('player:set_stance', { stance });
+  };
+
+  const moveToken = (x: number, y: number) => {
+    socketRef.current?.emit('player:move_token', { x, y });
+  };
+
+  const passTurn = () => {
+    socketRef.current?.emit('player:pass_turn');
+  };
+
+  const resolveRound = () => {
+    socketRef.current?.emit(opts.admin ? 'admin:resolve_round' : 'player:resolve_round');
+  };
+
+  const advanceCombatTurn = () => {
+    socketRef.current?.emit('admin:next_turn');
+  };
+
+  const triggerGM = (hint?: string) => {
+    socketRef.current?.emit('admin:trigger_gm', { hint });
+  };
+
+  const sendManualNarration = (text: string) => {
+    socketRef.current?.emit('admin:manual_narration', { text });
+  };
+
+  return {
+    socket: socketRef.current,
+    state,
+    connected,
+    gmTyping,
+    lastRoll,
+    errorMsg,
+    sendAction,
+    rollDice,
+    createCharacter,
+    setReady,
+    startThemeVote,
+    voteTheme,
+    submitNewTheme,
+    setStance,
+    moveToken,
+    passTurn,
+    resolveRound,
+    advanceCombatTurn,
+    triggerGM,
+    sendManualNarration,
+  };
+}

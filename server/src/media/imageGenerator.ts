@@ -1,0 +1,222 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ImageProviderName } from '@rpg/shared';
+
+export interface ImageGenConfig {
+  imageProvider: ImageProviderName;
+  comfyuiUrl: string;
+  comfyuiCheckpoint: string;
+}
+
+export class ImageGenerator {
+  private queue: Promise<unknown> = Promise.resolve();
+  private mediaDir: string;
+
+  constructor(mediaDir = path.join(process.cwd(), 'data', 'media')) {
+    this.mediaDir = mediaDir;
+    fs.mkdirSync(this.mediaDir, { recursive: true });
+  }
+
+  public getMediaDir(): string {
+    return this.mediaDir;
+  }
+
+  /**
+   * Serializa todas as gerações (concorrência = 1) para proteger os 12 GB de VRAM da RTX 3060
+   * mesmo quando 4 jogadores criam personagens ao mesmo tempo.
+   */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(task, task);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  public async listComfyCheckpoints(comfyuiUrl: string): Promise<{ online: boolean; checkpoints: string[] }> {
+    const base = comfyuiUrl.replace(/\/+$/, '');
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${base}/object_info/CheckpointLoaderSimple`, {
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return { online: false, checkpoints: [] };
+      const data = (await res.json()) as {
+        CheckpointLoaderSimple?: {
+          input?: { required?: { ckpt_name?: [string[]] } };
+        };
+      };
+      const checkpoints = data?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] ?? [];
+      return { online: true, checkpoints };
+    } catch {
+      return { online: false, checkpoints: [] };
+    }
+  }
+
+  public buildPollinationsUrl(
+    prompt: string,
+    width: number,
+    height: number,
+    kind: 'scene' | 'portrait' = 'scene'
+  ): string {
+    const styled =
+      kind === 'portrait'
+        ? `${prompt}, detailed fantasy RPG character illustration, clear studio rim lighting, crisp colors, clean background, no text, no watermark`
+        : `${prompt}, dark fantasy oil painting, atmospheric dramatic lighting, detailed concept art, no text, no watermark`;
+    const seed = crypto.randomInt(1, 999999);
+    return `https://image.pollinations.ai/prompt/${encodeURIComponent(styled)}?width=${width}&height=${height}&model=flux&nologo=true&enhance=false&seed=${seed}`;
+  }
+
+  public async generateSceneImage(prompt: string, cfg: ImageGenConfig): Promise<string | undefined> {
+    return this.enqueue(async () => {
+      if (cfg.imageProvider === 'off') return undefined;
+      if (cfg.imageProvider === 'comfyui') {
+        try {
+          return await this.runComfyTxt2Img(
+            `${prompt}, dark fantasy digital oil painting, cinematic wide angle, dramatic lighting, detailed environment`,
+            768,
+            448,
+            cfg
+          );
+        } catch {
+          return this.buildPollinationsUrl(prompt, 768, 512, 'scene');
+        }
+      }
+      return this.buildPollinationsUrl(prompt, 768, 512, 'scene');
+    });
+  }
+
+  public async generateCharacterPortrait(prompt: string, cfg: ImageGenConfig): Promise<string | undefined> {
+    return this.enqueue(async () => {
+      if (cfg.imageProvider === 'off') return undefined;
+      if (cfg.imageProvider === 'comfyui') {
+        try {
+          return await this.runComfyTxt2Img(
+            `${prompt}, fantasy RPG character portrait, three-quarter body, clear rim lighting, crisp colors, painterly style`,
+            640,
+            768,
+            cfg
+          );
+        } catch {
+          return this.buildPollinationsUrl(prompt, 512, 640, 'portrait');
+        }
+      }
+      return this.buildPollinationsUrl(prompt, 512, 640, 'portrait');
+    });
+  }
+
+  private async runComfyTxt2Img(
+    positivePrompt: string,
+    width: number,
+    height: number,
+    cfg: ImageGenConfig
+  ): Promise<string> {
+    const base = cfg.comfyuiUrl.replace(/\/+$/, '');
+    let ckpt = cfg.comfyuiCheckpoint;
+    if (!ckpt) {
+      const info = await this.listComfyCheckpoints(base);
+      if (!info.online || info.checkpoints.length === 0) {
+        throw new Error('ComfyUI offline ou sem checkpoints.');
+      }
+      ckpt = info.checkpoints[0];
+    }
+
+    const isTurbo = /turbo|lightning/i.test(ckpt);
+    const seed = crypto.randomInt(1, 2147483647);
+    const workflow = {
+      '3': {
+        class_type: 'KSampler',
+        inputs: {
+          seed,
+          steps: isTurbo ? 4 : 20,
+          cfg: isTurbo ? 1.8 : 7,
+          sampler_name: isTurbo ? 'dpmpp_sde' : 'euler',
+          scheduler: isTurbo ? 'karras' : 'normal',
+          denoise: 1,
+          model: ['4', 0],
+          positive: ['6', 0],
+          negative: ['7', 0],
+          latent_image: ['5', 0],
+        },
+      },
+      '4': {
+        class_type: 'CheckpointLoaderSimple',
+        inputs: { ckpt_name: ckpt },
+      },
+      '5': {
+        class_type: 'EmptyLatentImage',
+        inputs: { width, height, batch_size: 1 },
+      },
+      '6': {
+        class_type: 'CLIPTextEncode',
+        inputs: { text: positivePrompt, clip: ['4', 1] },
+      },
+      '7': {
+        class_type: 'CLIPTextEncode',
+        inputs: {
+          text: 'text, watermark, signature, blurry, deformed, low quality, modern UI',
+          clip: ['4', 1],
+        },
+      },
+      '8': {
+        class_type: 'VAEDecode',
+        inputs: { samples: ['3', 0], vae: ['4', 2] },
+      },
+      '9': {
+        class_type: 'SaveImage',
+        inputs: { filename_prefix: 'rpg_master', images: ['8', 0] },
+      },
+    };
+
+    const queueRes = await fetch(`${base}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: workflow }),
+    });
+    if (!queueRes.ok) {
+      throw new Error(`ComfyUI prompt failed: ${queueRes.status}`);
+    }
+    const { prompt_id } = (await queueRes.json()) as { prompt_id: string };
+
+    // Poll /history/{prompt_id} up to 60s (first load into VRAM takes ~15-25s)
+    const deadline = Date.now() + 60_000;
+    let filename = '';
+    let subfolder = '';
+    let type = 'output';
+
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 800));
+      const histRes = await fetch(`${base}/history/${encodeURIComponent(prompt_id)}`);
+      if (!histRes.ok) continue;
+      const histData = (await histRes.json()) as Record<
+        string,
+        {
+          outputs?: Record<string, { images?: Array<{ filename: string; subfolder: string; type: string }> }>;
+        }
+      >;
+      const entry = histData[prompt_id];
+      const img = entry?.outputs?.['9']?.images?.[0];
+      if (img) {
+        filename = img.filename;
+        subfolder = img.subfolder;
+        type = img.type;
+        break;
+      }
+    }
+
+    if (!filename) {
+      throw new Error('ComfyUI timeout aguardando geração da imagem.');
+    }
+
+    const viewUrl = `${base}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
+    const imgRes = await fetch(viewUrl);
+    if (!imgRes.ok) {
+      throw new Error('Falha ao baixar imagem gerada pelo ComfyUI.');
+    }
+    const buffer = Buffer.from(await imgRes.arrayBuffer());
+    const localName = `${crypto.randomUUID()}.png`;
+    fs.writeFileSync(path.join(this.mediaDir, localName), buffer);
+    return `/media/${localName}`;
+  }
+}

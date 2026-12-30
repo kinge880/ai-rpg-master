@@ -1,0 +1,385 @@
+export type AttributeKey = 'FOR' | 'DES' | 'CON' | 'INT' | 'SAB' | 'CAR';
+
+export type CampaignPhase = 'session_zero' | 'char_creation' | 'active' | 'paused';
+
+export type DieType = 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | 'd20';
+
+export type RollDegree =
+  | 'critical_success'
+  | 'success'
+  | 'partial_success'
+  | 'failure';
+
+export type CombatStance = 'normal' | 'defensive' | 'total_defense';
+
+export type NPCAttitude = 'hostil' | 'inamavel' | 'indiferente' | 'amigavel' | 'prestativo';
+
+export interface Defenses {
+  fortitude: number;
+  reflexos: number;
+  vontade: number;
+}
+
+export interface Ability {
+  id: string;
+  name: string;
+  costPE: number;
+  description: string;
+  damageDice?: string;
+  attribute?: AttributeKey;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  type: 'weapon' | 'armor' | 'consumable' | 'quest' | 'misc';
+  quantity: number;
+  equipped?: boolean;
+  description: string;
+  damageDice?: string;
+  defenseBonus?: number;
+  fortitudeBonus?: number;
+  critRange?: number; // e.g., 20 or 19
+  critMultiplier?: number; // e.g., 2 or 3
+  damageType?: 'C' | 'P' | 'E' | 'M';
+  range?: string;
+}
+
+export interface Character {
+  id: string;
+  campaignId: string;
+  playerId: string;
+  name: string;
+  archetype: string;
+  race: string;
+  appearance: string;
+  backstory: string;
+  personality: string;
+  level: number;
+  xp: number;
+  hpCurrent: number;
+  hpMax: number;
+  peCurrent: number;
+  peMax: number;
+  armorBonus: number;
+  defense: number; // Reflexos (compatibilidade)
+  defenses: Defenses;
+  stance: CombatStance;
+  deathThreshold: number;
+  attributes: Record<AttributeKey, number>; // Modificadores (-4 a +10)
+  attributeScores: Record<AttributeKey, number>; // Pontos base (3 a 18, soma 84)
+  proficientSkills: string[];
+  abilities: Ability[];
+  inventory: InventoryItem[];
+  conditions: string[];
+  gold: number;
+  avatarColor: string;
+  portraitUrl?: string;
+}
+
+export interface Player {
+  id: string;
+  campaignId: string;
+  name: string;
+  online: boolean;
+  ready?: boolean;
+  characterId?: string;
+}
+
+export interface ThemeVoteState {
+  id: string;
+  initiatedByPlayerId: string;
+  initiatedByName: string;
+  approvals: string[];
+  rejections: string[];
+  status: 'voting' | 'approved_pending_input';
+}
+
+export interface NPCEntity {
+  id: string;
+  campaignId: string;
+  name: string;
+  role: string;
+  publicSummary: string;
+  knows: string[];
+  wants: string[];
+  hiddenAgenda: string;
+  relationship: number; // -5 to +5
+  attitude?: NPCAttitude;
+  location?: string;
+  status: 'alive' | 'dead' | 'missing' | 'unknown';
+}
+
+export interface PublicNPC {
+  id: string;
+  name: string;
+  role: string;
+  publicSummary: string;
+  relationship: number;
+  attitude?: NPCAttitude;
+  location?: string;
+  status: 'alive' | 'dead' | 'missing' | 'unknown';
+}
+
+export interface NarrativeDanger {
+  title: string;
+  description: string;
+  progress: number;
+  maxProgress: number;
+  preventionClues: string[];
+}
+
+export interface NarrativePlan {
+  sceneLocation: string;
+  hiddenThreats: string[];
+  npcLies: string[];
+  approachingDanger?: NarrativeDanger;
+  pendingConsequences: string[];
+  openMysteries: string[];
+  discoveredClues: string[];
+}
+
+export type MapNodeType =
+  | 'city'
+  | 'village'
+  | 'dungeon'
+  | 'forest'
+  | 'mountain'
+  | 'ruins'
+  | 'camp'
+  | 'landmark';
+
+export interface MapNode {
+  id: string;
+  name: string;
+  type: MapNodeType;
+  x: number; // 0-1000
+  y: number; // 0-700
+  discovered: boolean;
+  description: string;
+}
+
+export interface MapRoute {
+  from: string;
+  to: string;
+  dangerLevel?: 'safe' | 'moderate' | 'deadly';
+}
+
+export interface WorldMapState {
+  title: string;
+  theme: string;
+  nodes: MapNode[];
+  routes: MapRoute[];
+  partyNodeId?: string;
+}
+
+export type TacticalTileType = 'floor' | 'wall' | 'water' | 'hazard' | 'pillar' | 'door';
+
+export interface TacticalToken {
+  id: string;
+  name: string;
+  kind: 'player' | 'enemy' | 'npc';
+  x: number;
+  y: number;
+  hpCurrent: number;
+  hpMax: number;
+  defense: number;
+  color: string;
+  avatarInitials: string;
+  characterId?: string;
+  attackBonus?: number;
+  damageDice?: string;
+  conditions?: string[];
+}
+
+export interface TacticalMapState {
+  title: string;
+  width: number;
+  height: number;
+  tiles: TacticalTileType[][];
+  tokens: TacticalToken[];
+}
+
+export interface CombatInitiativeEntry {
+  tokenId: string;
+  name: string;
+  kind: 'player' | 'enemy' | 'npc';
+  initiative: number;
+  playerId?: string;
+  characterId?: string;
+}
+
+export interface CombatState {
+  id: string;
+  campaignId: string;
+  active: boolean;
+  round: number;
+  currentTurnIndex: number;
+  initiativeOrder: CombatInitiativeEntry[];
+}
+
+export interface DiceRollRequest {
+  id: string;
+  campaignId: string;
+  targetPlayerId: string;
+  targetCharacterName: string;
+  reason: string;
+  attribute?: AttributeKey;
+  skill?: string;
+  dc: number;
+  die: DieType;
+  advantage?: boolean;
+  disadvantage?: boolean;
+  resolved: boolean;
+}
+
+export interface DiceRollResult {
+  requestId?: string;
+  playerId: string;
+  playerName: string;
+  characterName: string;
+  reason: string;
+  die: DieType;
+  rolls: number[];
+  natural: number;
+  attributeMod: number;
+  proficiencyMod: number;
+  total: number;
+  dc?: number;
+  degree?: RollDegree;
+  advantage?: boolean;
+  disadvantage?: boolean;
+}
+
+export type GameEventType =
+  | 'narration'
+  | 'npc_dialogue'
+  | 'player_action'
+  | 'roll_result'
+  | 'state_change'
+  | 'whisper'
+  | 'journal'
+  | 'system';
+
+export type EventVisibility = 'public' | 'private' | 'gm_only';
+
+export interface GameEvent {
+  id: string;
+  campaignId: string;
+  type: GameEventType;
+  visibility: EventVisibility;
+  targetPlayerId?: string;
+  actorName?: string;
+  content: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface CampaignSummaryInfo {
+  id: string;
+  roomCode: string;
+  title: string;
+  theme: string;
+  phase: CampaignPhase;
+  currentScene: string;
+  atmosphere: string;
+  objectives: string[];
+  tensionLevel: number;
+  publicBriefing?: string;
+  contentLimits?: string;
+  sceneImageUrl?: string;
+  sceneImagePrompt?: string;
+  suggestedActions?: string[];
+  createdAt: string;
+}
+
+export interface ExplorationRoundState {
+  roundNumber: number;
+  actedPlayerIds: string[];
+  waitingForPlayerIds: string[];
+  totalOnlinePlayers: number;
+}
+
+export interface CampaignPublicState {
+  campaign: CampaignSummaryInfo;
+  players: Player[];
+  characters: Character[];
+  myPlayerId: string;
+  myCharacter?: Character;
+  publicNpcs: PublicNPC[];
+  worldMap: WorldMapState;
+  tacticalMap?: TacticalMapState;
+  combat?: CombatState;
+  explorationRound?: ExplorationRoundState;
+  pendingRolls: DiceRollRequest[];
+  events: GameEvent[];
+  journal: GameEvent[];
+  themeVote?: ThemeVoteState;
+  activeAIProvider?: AIProviderName;
+  showSuggestedActions?: boolean;
+}
+
+export interface AdminXRayState {
+  campaign: CampaignSummaryInfo;
+  worldBible: string;
+  narrativePlan: NarrativePlan;
+  npcs: NPCEntity[];
+  gmEvents: GameEvent[];
+  summaries: { id: string; summary: string; createdAt: string }[];
+  worldMap: WorldMapState;
+  tacticalMap?: TacticalMapState;
+  combat?: CombatState;
+}
+
+export type AIProviderName = 'nvidia' | 'anthropic' | 'gemini' | 'openai' | 'mock';
+export type ImageProviderName = 'pollinations' | 'comfyui' | 'off';
+export type VoiceProviderName = 'gemini' | 'edge' | 'browser' | 'off';
+
+export interface AIKeyPoolItemPublic {
+  id: string;
+  provider: AIProviderName;
+  label: string;
+  keyMask: string;
+  active: boolean;
+  cooldownUntil?: string;
+  totalRequests: number;
+  totalErrors: number;
+  lastError?: string;
+  lastUsedAt?: string;
+}
+
+export interface AIConfigPublic {
+  defaultProvider: AIProviderName;
+  masterModel: string;
+  fastModel: string;
+  openaiBaseUrl?: string;
+  nvidiaBaseUrl?: string;
+  hasOpenAIKey: boolean;
+  openAIKeyMask?: string;
+  hasGeminiKey: boolean;
+  geminiKeyMask?: string;
+  hasAnthropicKey: boolean;
+  anthropicKeyMask?: string;
+  nvidiaKeyCount: number;
+  imageProvider: ImageProviderName;
+  comfyuiUrl: string;
+  comfyuiCheckpoint: string;
+  voiceProvider: VoiceProviderName;
+  voiceName: string;
+  voiceRate: string;
+  voiceStyle?: string;
+  showSuggestedActions?: boolean;
+}
+
+export interface AIUsageLog {
+  id: string;
+  campaignId: string;
+  provider: string;
+  model: string;
+  role: 'master' | 'fast';
+  inputTokens: number;
+  outputTokens: number;
+  latencyMs: number;
+  error?: string;
+  createdAt: string;
+}

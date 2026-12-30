@@ -10,7 +10,7 @@ node_modules/
 
 # Dados locais, bancos SQLite e mídia gerada
 data/
-mundo/
+mundo/campanhas/
 *.db
 *.db-wal
 *.db-shm

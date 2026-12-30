@@ -435,7 +435,7 @@ describe('Matriz Obrigatória de Regressão F-01 a F-11 e Bugs 9.1 a 9.5', () =>
     await app.close();
   });
 
-  it('Etapa 5: analyzeTurnDirectives avalia todas as ações da rodada e não confunde "Corto a corda" com ataque', () => {
+  it('Etapa 5: analyzeTurnDirectives avalia todas as ações da rodada e não confunde "Corto a corda" com ataque', async () => {
     expect(analyzeIntent('Corto a corda rapidamente.').isHostileAttack).toBe(false);
 
     const { db, camp, chars } = setupFourParty();
@@ -446,6 +446,7 @@ describe('Matriz Obrigatória de Regressão F-01 a F-11 e Bugs 9.1 a 9.5', () =>
       actorName: 'Mestre',
       content: 'O guarda bloqueia a entrada.',
     });
+    await new Promise((r) => setTimeout(r, 2));
     db.addEvent({
       campaignId: camp.id,
       type: 'player_action',

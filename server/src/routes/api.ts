@@ -27,6 +27,7 @@ import type { AIOrchestrator } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { isAdminRequestAuthorized, resolveAdminToken } from '../auth/adminAuth.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
+import { getMemoryTelemetry } from '../memory/telemetry.js';
 
 export function getLanIp(): string {
   const nets = os.networkInterfaces();
@@ -271,6 +272,7 @@ export function registerApiRoutes(
     return {
       ...xray,
       consistencyReport: ai?.getLastConsistencyReport(id) ?? null,
+      memoryTelemetry: getMemoryTelemetry(id),
     };
   });
 

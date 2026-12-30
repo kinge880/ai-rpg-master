@@ -2,19 +2,21 @@ import type { AIMessage } from './types.js';
 import { GameDatabase } from '../db/database.js';
 import { buildGMSystemPrompt } from './prompts.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
+import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 
 /**
  * Monta o contexto estruturado em camadas de forma 100% independente de provedor.
  * Isso garante que trocar de OpenAI -> Gemini -> Claude (ou vice-versa) no meio da sessão
  * preserva integralmente a memória narrativa, segredos, NPCs e estado do mundo.
  */
-export function buildStructuredGMContext(
+export function buildStructuredGMContextWithTelemetry(
   db: GameDatabase,
   campaignId: string,
   wiki?: WikiEngine
-): AIMessage[] {
+): { messages: AIMessage[]; telemetry: MemoryRetrievalTelemetry | null } {
+  const started = performance.now();
   const campaign = db.getCampaignById(campaignId);
-  if (!campaign) return [];
+  if (!campaign) return { messages: [], telemetry: null };
 
   const secrets = db.getCampaignSecrets(campaignId);
   const npcs = db.listNPCs(campaignId);
@@ -78,7 +80,10 @@ export function buildStructuredGMContext(
     summaries.length
       ? `=== RESUMOS ANTERIORES ===\n${summaries.map((s) => `- ${s.summary}`).join('\n')}`
       : '',
-    wiki ? `=== WIKI CIRÚRGICA DA CAMPANHA (MEMÓRIA VIVA) ===\n${wiki.buildSurgicalContext(db, campaignId)}` : '',
+    (() => {
+      if (!wiki) return '';
+      return `=== WIKI CIRÚRGICA DA CAMPANHA (MEMÓRIA VIVA) ===\n${wiki.buildSurgicalContext(db, campaignId)}`;
+    })(),
   ]
     .filter(Boolean)
     .join('\n');
@@ -121,5 +126,74 @@ export function buildStructuredGMContext(
     });
   }
 
-  return messages;
+  const allEventsCount = db.listEvents(campaignId, 5000).length;
+  const olderEventsOmitted = Math.max(0, allEventsCount - recentEvents.length);
+  const privateEventsIncluded = recentEvents.filter((e) => e.visibility === 'private').length;
+  const wikiSection = wiki ? wiki.buildSurgicalContext(db, campaignId) : '';
+  const wikiLocationsIncluded = [...wikiSection.matchAll(/--- LOCAL ATIVO: ([^\n]+) ---/g)].map((m) => m[1].trim());
+  const wikiNpcsIncluded = [...wikiSection.matchAll(/--- NPC RELEVANTE: ([^\n]+) ---/g)].map((m) => m[1].trim());
+  const wikiRulesIncluded = [...wikiSection.matchAll(/^# (.+)$/gm)].map((m) => m[1].trim());
+  const wikiLocationsOmitted = worldMap.nodes
+    .map((n) => n.name)
+    .filter((name) => !wikiLocationsIncluded.includes(name));
+  const wikiNpcsOmitted = npcs
+    .map((n) => n.name)
+    .filter((name) => !wikiNpcsIncluded.includes(name));
+
+  const totalChars = messages.reduce((acc, m) => acc + (m.content?.length || 0), 0);
+  const selectionReasons: string[] = [
+    `Injetados todos os ${npcs.length} NPC(s) e ${chars.length} ficha(s) no bloco estruturado`,
+    `Janela fixa dos últimos ${recentEvents.length} evento(s) de ${allEventsCount} no banco`,
+  ];
+  if (wiki) {
+    selectionReasons.push(
+      `Wiki cirúrgica selecionou ${wikiLocationsIncluded.length} local(is) e ${wikiNpcsIncluded.length} NPC(s) por correspondência literal`
+    );
+  }
+  const privacyWarnings: string[] = [];
+  if (privateEventsIncluded > 0) {
+    privacyWarnings.push(
+      `${privateEventsIncluded} evento(s) com visibility="private" convertidos em mensagem sem preservar visibility/targetPlayerId no prompt.`
+    );
+  }
+
+  const telemetry: MemoryRetrievalTelemetry = {
+    campaignId,
+    timestamp: new Date().toISOString(),
+    durationMs: Number((performance.now() - started).toFixed(3)),
+    totalChars,
+    estimatedTokens: Math.ceil(totalChars / 4),
+    retrieved: {
+      npcsCount: npcs.length,
+      npcNames: npcs.map((n) => n.name),
+      charactersCount: chars.length,
+      mapNodesCount: worldMap.nodes.length,
+      summariesCount: summaries.length,
+      recentEventsCount: recentEvents.length,
+      privateEventsIncluded,
+      wikiChars: wikiSection.length,
+      wikiLocationsIncluded,
+      wikiNpcsIncluded,
+      wikiRulesIncluded,
+    },
+    discarded: {
+      totalEventsInDb: allEventsCount,
+      olderEventsOmitted,
+      wikiLocationsOmitted,
+      wikiNpcsOmitted,
+    },
+    selectionReasons,
+    privacyWarnings,
+  };
+  recordMemoryTelemetry(telemetry);
+
+  return { messages, telemetry };
+}
+
+export function buildStructuredGMContext(
+  db: GameDatabase,
+  campaignId: string,
+  wiki?: WikiEngine
+): AIMessage[] {
+  return buildStructuredGMContextWithTelemetry(db, campaignId, wiki).messages;
 }

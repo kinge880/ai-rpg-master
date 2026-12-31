@@ -528,4 +528,176 @@ describe('Memory Retrieval Contract Tests (FTS5 + 1-Hop + ContextCompiler)', () 
       expect(idx10).toBeGreaterThan(idx9);
     }
   });
+
+  it('14. Visibilidade party é incluída nas audiências public e private (não é descartada)', () => {
+    const { db, wiki, camp, players } = setupCampaign('Visibilidade Party');
+    db.addCampaignMemory({
+      campaignId: camp.id,
+      memoryType: 'semantic',
+      subject: 'Ponte Quebrada',
+      predicate: 'estado',
+      object: 'interditada',
+      content: 'Todo o grupo presenciou a Ponte Quebrada desabar.',
+      status: 'confirmed',
+      sourceEventIds: [],
+      visibility: 'party',
+      knownBy: [],
+      importance: 5,
+      confidence: 1,
+    });
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'player_action',
+      visibility: 'public',
+      actorName: 'Vesk',
+      content: 'Ainda conseguimos atravessar a Ponte Quebrada?',
+    });
+
+    const pub = buildStructuredGMContextWithTelemetry(db, camp.id, wiki, {
+      audience: { mode: 'public' },
+    });
+    expect(pub.messages[0].content).toContain('Ponte Quebrada');
+
+    const priv = buildStructuredGMContextWithTelemetry(db, camp.id, wiki, {
+      audience: { mode: 'private', targetPlayerId: players.pVesk.id, targetCharacterName: 'Vesk' },
+    });
+    expect(priv.messages[0].content).toContain('Ponte Quebrada');
+  });
+
+  it('15. Filtro SQL FTS5 pré-LIMIT: 10 eventos privados não ocultam 2 eventos públicos relevantes', () => {
+    const { db, camp, players } = setupCampaign('FTS5 Pre-LIMIT');
+    for (let i = 1; i <= 10; i++) {
+      db.addEvent({
+        campaignId: camp.id,
+        type: 'whisper',
+        visibility: 'private',
+        targetPlayerId: players.pVesk.id,
+        actorName: 'Mestre',
+        content: `Sussurro secreto sobre o medalhão obsidiano ${i}.`,
+      });
+    }
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'narration',
+      visibility: 'public',
+      actorName: 'Mestre',
+      content: 'Pista pública A: o medalhão obsidiano pertenceu à Ordem Cinzenta.',
+    });
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'narration',
+      visibility: 'public',
+      actorName: 'Mestre',
+      content: 'Pista pública B: o medalhão obsidiano abre o relicário.',
+    });
+
+    const publicHits = db.searchEventsFts(camp.id, 'medalhao OR obsidiano', 4, {
+      allowedVisibilities: ['public', 'party'],
+    });
+    expect(publicHits).toHaveLength(2);
+    expect(publicHits.every((e) => e.visibility === 'public')).toBe(true);
+  });
+
+  it('16. Expansão relacional generalizada: recupera relação item -> local -> facção após 100 eventos', () => {
+    const { db, wiki, camp } = setupCampaign('Relacional Generalizada');
+    db.addCampaignMemory({
+      campaignId: camp.id,
+      memoryType: 'relational',
+      subject: 'Chave de Cinzas',
+      predicate: 'abre',
+      object: 'Torre Norte',
+      content: 'A Chave de Cinzas abre a Torre Norte.',
+      status: 'confirmed',
+      sourceEventIds: [],
+      visibility: 'public',
+      knownBy: [],
+      importance: 5,
+      confidence: 1,
+    });
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'player_action',
+      visibility: 'public',
+      actorName: 'Vesk',
+      content: 'Ainda conseguimos atravessar a Ponte Quebrada?',
+    });
+    db.addCampaignMemory({
+      campaignId: camp.id,
+      memoryType: 'relational',
+      subject: 'Torre Norte',
+      predicate: 'pertence_a',
+      object: 'Vigília Rubra',
+      content: 'A Torre Norte pertence à facção Vigília Rubra.',
+      status: 'confirmed',
+      sourceEventIds: [],
+      visibility: 'public',
+      knownBy: [],
+      importance: 5,
+      confidence: 1,
+    });
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'player_action',
+      visibility: 'public',
+      actorName: 'Vesk',
+      content: 'Ainda conseguimos atravessar a Ponte Quebrada?',
+    });
+    for (let i = 1; i <= 100; i++) {
+      db.addEvent({
+        campaignId: camp.id,
+        type: 'narration',
+        visibility: 'public',
+        actorName: 'Mestre',
+        content: `Patrulha comum dia ${i} sem relação com chaves ou torres.`,
+      });
+    }
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'player_action',
+      visibility: 'public',
+      actorName: 'Ilen',
+      content: 'Examino a Chave de Cinzas que encontramos.',
+    });
+
+    const { messages } = buildStructuredGMContextWithTelemetry(db, camp.id, wiki, {
+      audience: { mode: 'public' },
+    });
+    expect(messages[0].content).toContain('Torre Norte');
+    expect(messages[0].content).toContain('Vigília Rubra');
+  });
+
+  it('17. Turno privado no orchestrator persiste resposta como private e isola de outro jogador via WorldManager', async () => {
+    const { AIOrchestrator } = await import('../server/src/ai/orchestrator.js');
+    const { db, world, wiki, camp, players } = setupCampaign('Persistência Privada Orchestrator');
+    const ai = new AIOrchestrator(db, world, undefined, undefined, wiki);
+    ai.registerCustomProvider('stub-priv', {
+      name: 'stub-priv',
+      async generate() {
+        return {
+          text: 'Você encontra um bilhete secreto escondido dentro da bota.',
+          toolCalls: [],
+          inputTokens: 120,
+          outputTokens: 20,
+        };
+      },
+    });
+    db.updateAIConfig({ defaultProvider: 'stub-priv' });
+    db.addEvent({
+      campaignId: camp.id,
+      type: 'player_action',
+      visibility: 'private',
+      targetPlayerId: players.pVesk.id,
+      actorName: 'Vesk',
+      content: 'Verifico em segredo o forro da minha bota.',
+    });
+
+    const res = await ai.runGMTurn(camp.id);
+    expect(res.narrationEvent?.visibility).toBe('private');
+    expect(res.narrationEvent?.targetPlayerId).toBe(players.pVesk.id);
+
+    const veskView = world.getPublicStateForPlayer(camp.id, players.pVesk.id)!;
+    const ilenView = world.getPublicStateForPlayer(camp.id, players.pIlen.id)!;
+    expect(veskView.events.some((e) => e.content.includes('bilhete secreto'))).toBe(true);
+    expect(ilenView.events.some((e) => e.content.includes('bilhete secreto'))).toBe(false);
+  });
 });

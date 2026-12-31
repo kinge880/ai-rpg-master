@@ -30,6 +30,12 @@ export type CampaignMemoryType = 'working' | 'episodic' | 'semantic' | 'relation
 export type CampaignMemoryStatus = 'confirmed' | 'reported' | 'rumor' | 'belief' | 'hypothesis' | 'contested';
 export type CampaignMemoryVisibility = 'public' | 'party' | 'private' | 'gm_only';
 
+export interface FtsVisibilityFilter {
+  allowedVisibilities: Array<'public' | 'party' | 'private' | 'gm_only'>;
+  targetPlayerId?: string;
+  knownByToken?: string;
+}
+
 export interface CampaignMemoryRecord {
   id: string;
   campaignId: string;
@@ -1107,23 +1113,86 @@ export class GameDatabase {
     return rows.map((r) => this.mapMemoryRow(r));
   }
 
+  public listCampaignMemoriesBySubjects(
+    campaignId: string,
+    terms: string[],
+    limit = 10,
+    includeSuperseded = true
+  ): CampaignMemoryRecord[] {
+    const cleanTerms = Array.from(
+      new Set(terms.map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 3))
+    ).slice(0, 12);
+    if (cleanTerms.length === 0) return [];
+    const orClauses = cleanTerms
+      .map(() => '(LOWER(subject) LIKE ? OR LOWER(object) LIKE ?)')
+      .join(' OR ');
+    const params: Array<string | number> = [campaignId];
+    for (const term of cleanTerms) {
+      params.push(`%${term}%`, `%${term}%`);
+    }
+    const supClause = includeSuperseded ? '' : ' AND valid_to IS NULL';
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM campaign_memories
+         WHERE campaign_id = ?${supClause} AND (${orClauses})
+         ORDER BY importance DESC, created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(...params);
+    return rows.map((r) => this.mapMemoryRow(r));
+  }
+
   public searchCampaignMemoriesFts(
     campaignId: string,
     ftsQuery: string,
-    limit = 8
+    limit = 8,
+    filter?: FtsVisibilityFilter
   ): Array<CampaignMemoryRecord & { score: number }> {
     if (!ftsQuery.trim()) return [];
     try {
+      const clauses = ['campaign_memories_fts MATCH ?', 'f.campaign_id = ?'];
+      const params: Array<string | number> = [ftsQuery, campaignId];
+
+      if (filter && filter.allowedVisibilities.length > 0) {
+        const nonPrivate = filter.allowedVisibilities.filter((v) => v !== 'private');
+        const visParts: string[] = [];
+        if (nonPrivate.length > 0) {
+          visParts.push(`m.visibility IN (${nonPrivate.map(() => '?').join(',')})`);
+          params.push(...nonPrivate);
+        }
+        if (filter.allowedVisibilities.includes('private')) {
+          const privChecks: string[] = [];
+          if (filter.targetPlayerId) {
+            privChecks.push('m.known_by_json LIKE ?');
+            params.push(`%${filter.targetPlayerId}%`);
+          }
+          if (filter.knownByToken) {
+            privChecks.push('LOWER(m.known_by_json) LIKE ?');
+            params.push(`%${filter.knownByToken.toLowerCase()}%`);
+          }
+          if (privChecks.length > 0) {
+            visParts.push(`(m.visibility = 'private' AND (${privChecks.join(' OR ')}))`);
+          } else {
+            visParts.push("m.visibility = 'private'");
+          }
+        }
+        if (visParts.length > 0) {
+          clauses.push(`(${visParts.join(' OR ')})`);
+        }
+      }
+
+      params.push(limit);
       const rows = this.db
         .prepare(
           `SELECT m.*, bm25(campaign_memories_fts) as score
            FROM campaign_memories_fts f
            JOIN campaign_memories m ON m.id = f.memory_id
-           WHERE campaign_memories_fts MATCH ? AND f.campaign_id = ?
+           WHERE ${clauses.join(' AND ')}
            ORDER BY score ASC, m.importance DESC
            LIMIT ?`
         )
-        .all(ftsQuery, campaignId, limit);
+        .all(...params);
       return rows.map((row) => {
         const plain = toPlain<{ score: number }>(row);
         return { ...this.mapMemoryRow(row), score: plain.score };
@@ -1136,20 +1205,45 @@ export class GameDatabase {
   public searchEventsFts(
     campaignId: string,
     ftsQuery: string,
-    limit = 8
+    limit = 8,
+    filter?: FtsVisibilityFilter
   ): Array<GameEvent & { score: number }> {
     if (!ftsQuery.trim()) return [];
     try {
+      const clauses = ['events_fts MATCH ?', 'f.campaign_id = ?'];
+      const params: Array<string | number> = [ftsQuery, campaignId];
+
+      if (filter && filter.allowedVisibilities.length > 0) {
+        const nonPrivate = filter.allowedVisibilities.filter((v) => v !== 'private');
+        const visParts: string[] = [];
+        if (nonPrivate.length > 0) {
+          visParts.push(`e.visibility IN (${nonPrivate.map(() => '?').join(',')})`);
+          params.push(...nonPrivate);
+        }
+        if (filter.allowedVisibilities.includes('private')) {
+          if (filter.targetPlayerId) {
+            visParts.push("(e.visibility = 'private' AND e.target_player_id = ?)");
+            params.push(filter.targetPlayerId);
+          } else {
+            visParts.push("e.visibility = 'private'");
+          }
+        }
+        if (visParts.length > 0) {
+          clauses.push(`(${visParts.join(' OR ')})`);
+        }
+      }
+
+      params.push(limit);
       const rows = this.db
         .prepare(
           `SELECT e.*, bm25(events_fts) as score
            FROM events_fts f
            JOIN events e ON e.id = f.event_id
-           WHERE events_fts MATCH ? AND f.campaign_id = ?
+           WHERE ${clauses.join(' AND ')}
            ORDER BY score ASC, e.created_at DESC
            LIMIT ?`
         )
-        .all(ftsQuery, campaignId, limit);
+        .all(...params);
       return rows.map((row) => {
         const r = toPlain<{
           id: string;

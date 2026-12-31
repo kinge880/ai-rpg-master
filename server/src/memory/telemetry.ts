@@ -4,6 +4,8 @@ export interface MemoryRetrievalTelemetry {
   durationMs: number;
   totalChars: number;
   estimatedTokens: number;
+  toolSchemaEstimatedTokens?: number;
+  totalRequestEstimatedTokens?: number;
   actualInputTokens?: number;
   budgetBreakdown?: {
     tier1Chars: number;

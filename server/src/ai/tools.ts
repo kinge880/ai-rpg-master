@@ -327,6 +327,15 @@ export const GM_TOOLS: AIToolDefinition[] = [
   },
 ];
 
+export interface ToolExecutionRecord {
+  toolName: string;
+  args: Record<string, unknown>;
+  authorized: boolean;
+  executed: boolean;
+  committed: boolean;
+  output: string;
+}
+
 function unknownCharacter(db: GameDatabase, campaignId: string, name: unknown): string {
   const names = db.listCharacters(campaignId).map((c) => c.name).join(', ');
   return `Operação rejeitada: personagem "${String(name || '')}" não encontrado ou ambíguo. Personagens da mesa: ${names || 'nenhum'}.`;
@@ -363,13 +372,29 @@ export async function executeGMTool(
     }
 
     case 'update_character': {
+      const xpDelta = typeof args.xpDelta === 'number' ? args.xpDelta : undefined;
+      const goldDelta = typeof args.goldDelta === 'number' ? args.goldDelta : undefined;
+      if (xpDelta !== undefined && xpDelta > 250) {
+        return {
+          output: `Operação rejeitada: concessão arbitrária de XP (${xpDelta}) excede o limite autorizado por turno (máx. 250).`,
+          stateChanged: false,
+          failed: true,
+        };
+      }
+      if (goldDelta !== undefined && goldDelta > 500) {
+        return {
+          output: `Operação rejeitada: concessão arbitrária de ouro (${goldDelta} PO) excede o limite autorizado por turno (máx. 500 PO).`,
+          stateChanged: false,
+          failed: true,
+        };
+      }
       const res = world.updateCharacterState({
         campaignId,
         characterName: String(args.characterName || ''),
         hpDelta: typeof args.hpDelta === 'number' ? args.hpDelta : undefined,
         peDelta: typeof args.peDelta === 'number' ? args.peDelta : undefined,
-        xpDelta: typeof args.xpDelta === 'number' ? args.xpDelta : undefined,
-        goldDelta: typeof args.goldDelta === 'number' ? args.goldDelta : undefined,
+        xpDelta,
+        goldDelta,
         addItem: args.addItem as
           | { name: string; type?: 'weapon' | 'armor' | 'consumable' | 'quest' | 'misc'; description?: string; quantity?: number }
           | undefined,

@@ -230,5 +230,75 @@ describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', 
     });
     expect(evalFact.passed).toBe(false);
     expect(evalFact.dimensions.continuity).toBe(false);
+    expect(evalFact.criticalFailure).toBe(true);
+    expect(evalDeadNpc.criticalFailure).toBe(true);
+
+    // Rumor tratado como fato confirmado sem atribuição -> bloqueio crítico
+    const evalRumor = evaluateGMResponse({
+      narrationText: 'É fato confirmado que o Ferreiro Borin traiu a vila com absoluta certeza.',
+      toolsExecuted: [],
+      directives: [],
+      characters: [ilen, talia],
+      retrievedMemories: [
+        {
+          subject: 'Ferreiro Borin',
+          content: 'Há boatos de que Borin teria sido visto perto do acampamento.',
+          status: 'rumor',
+        },
+      ],
+    });
+    expect(evalRumor.passed).toBe(false);
+    expect(evalRumor.criticalFailure).toBe(true);
+
+    // Tool falhada (committed: false) não pode validar sucesso narrado
+    const evalFailedTool = evaluateGMResponse({
+      narrationText: 'Ilen consome a poção e recupera 8 PV imediatamente.',
+      toolsExecuted: [],
+      toolExecutions: [
+        {
+          toolName: 'consume_item',
+          args: { characterName: 'Ilen', itemName: 'Poção de Cura' },
+          authorized: false,
+          executed: true,
+          committed: false,
+          output: 'Item não encontrado.',
+        },
+      ],
+      directives: [],
+      characters: [ilen, talia],
+    });
+    expect(evalFailedTool.passed).toBe(false);
+    expect(evalFailedTool.criticalFailure).toBe(true);
+  });
+
+  it('executeGMTool rejeita concessão arbitrária excessiva de ouro/XP em update_character', async () => {
+    const db = new GameDatabase(':memory:');
+    const world = new WorldManager(db);
+    const camp = db.createCampaign({ title: 'Guardrail Ouro/XP' });
+    const p = db.joinPlayer(camp.id, 'Vesk');
+    const char = createCharacterFromInput({
+      campaignId: camp.id,
+      playerId: p.id,
+      name: 'Vesk',
+      archetypeId: 'infiltrator',
+      race: 'Humano',
+    });
+    db.saveCharacter(char);
+
+    const badGold = await executeGMTool(db, world, camp.id, 'update_character', {
+      characterName: 'Vesk',
+      goldDelta: 9999,
+    });
+    expect(badGold.failed).toBe(true);
+    expect(badGold.stateChanged).toBe(false);
+    expect(db.getCharacterById(char.id)!.gold).toBe(char.gold);
+
+    const badXp = await executeGMTool(db, world, camp.id, 'update_character', {
+      characterName: 'Vesk',
+      xpDelta: 5000,
+    });
+    expect(badXp.failed).toBe(true);
+    expect(db.getCharacterById(char.id)!.xp).toBe(char.xp);
+    db.close();
   });
 });

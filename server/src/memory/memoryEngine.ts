@@ -1,5 +1,5 @@
 import type { GameEvent, NPCEntity } from '@rpg/shared';
-import type { CampaignMemoryRecord, GameDatabase } from '../db/database.js';
+import type { CampaignMemoryRecord, FtsVisibilityFilter, GameDatabase } from '../db/database.js';
 
 const PT_STOPWORDS = new Set([
   'que', 'para', 'com', 'uma', 'uns', 'umas', 'por', 'dos', 'das', 'nos', 'nas',
@@ -55,8 +55,8 @@ export interface RetrievedCampaignMemory {
 
 function isMemoryAllowedForAudience(m: CampaignMemoryRecord, audience?: MemoryAudience): boolean {
   if (!audience || audience.mode === 'gm_only') return true;
-  if (audience.mode === 'public') return m.visibility === 'public';
-  if (m.visibility === 'public') return true;
+  if (m.visibility === 'public' || m.visibility === 'party') return true;
+  if (audience.mode === 'public') return false;
   if (m.visibility !== 'private') return false;
   const known = m.knownBy || [];
   return Boolean(
@@ -68,14 +68,28 @@ function isMemoryAllowedForAudience(m: CampaignMemoryRecord, audience?: MemoryAu
 
 function isEventAllowedForAudience(ev: GameEvent, audience?: MemoryAudience): boolean {
   if (!audience || audience.mode === 'gm_only') return true;
-  if (audience.mode === 'public') return ev.visibility === 'public';
-  if (ev.visibility === 'public') return true;
-  return ev.visibility === 'private' && Boolean(audience.targetPlayerId && ev.targetPlayerId === audience.targetPlayerId);
+  const vis = ev.visibility as string;
+  if (vis === 'public' || vis === 'party') return true;
+  if (audience.mode === 'public') return false;
+  return vis === 'private' && Boolean(audience.targetPlayerId && ev.targetPlayerId === audience.targetPlayerId);
+}
+
+function buildFtsVisibilityFilter(audience?: MemoryAudience): FtsVisibilityFilter | undefined {
+  if (!audience || audience.mode === 'gm_only') return undefined;
+  if (audience.mode === 'public') {
+    return { allowedVisibilities: ['public', 'party'] };
+  }
+  return {
+    allowedVisibilities: ['public', 'party', 'private'],
+    targetPlayerId: audience.targetPlayerId,
+    knownByToken: audience.targetCharacterName,
+  };
 }
 
 /**
- * Recupera memórias estruturadas e eventos históricos por FTS5 + expansão de 1 salto (1-hop)
- * para NPCs/entidades mencionadas nos resultados encontrados, respeitando a audiência autorizada.
+ * Recupera memórias estruturadas e eventos históricos por FTS5 (com filtro de visibilidade
+ * aplicado no SQL antes do LIMIT) + expansão relacional 1-hop generalizada (NPCs, itens,
+ * locais, facções, missões e personagens).
  */
 export function retrieveCampaignMemory(
   db: GameDatabase,
@@ -87,25 +101,25 @@ export function retrieveCampaignMemory(
 ): RetrievedCampaignMemory {
   const ftsQuery = buildFtsQuery(queryText);
   const allNpcs = db.listNPCs(campaignId);
+  const visFilter = buildFtsVisibilityFilter(audience);
 
+  // Filtro de visibilidade aplicado no SQL antes do LIMIT
   const ftsMemories = ftsQuery
     ? db
-        .searchCampaignMemoriesFts(campaignId, ftsQuery, maxItems * 2)
+        .searchCampaignMemoriesFts(campaignId, ftsQuery, maxItems, visFilter)
         .filter((m) => isMemoryAllowedForAudience(m, audience))
-        .slice(0, maxItems)
     : [];
   const ftsEvents = ftsQuery
     ? db
-        .searchEventsFts(campaignId, ftsQuery, maxItems * 2)
+        .searchEventsFts(campaignId, ftsQuery, maxItems * 2, visFilter)
         .filter((e) => !recentEventIds.has(e.id) && isEventAllowedForAudience(e, audience))
         .slice(0, maxItems)
     : [];
 
-  // 1-hop expansion: se um evento/memória recuperado cita um NPC pelo nome,
-  // traz esse NPC e suas memórias ativas mesmo que o jogador não tenha citado o nome dele.
+  // 1-hop expansion: NPCs e entidades relacionadas (sujeito/objeto de memórias, locais, itens, facções)
   const retrievedHaystack = [
     queryText,
-    ...ftsMemories.map((m) => `${m.subject} ${m.content}`),
+    ...ftsMemories.map((m) => `${m.subject} ${m.object} ${m.content}`),
     ...ftsEvents.map((e) => `${e.actorName ?? ''} ${e.content}`),
   ]
     .join(' ')
@@ -115,6 +129,15 @@ export function retrieveCampaignMemory(
   const memoryById = new Map<string, CampaignMemoryRecord>();
   for (const m of ftsMemories) {
     memoryById.set(m.id, m);
+  }
+
+  const GENERIC_STATE_OBJECTS = new Set(['alive', 'dead', 'missing', 'unknown', 'true', 'false']);
+  const relatedTerms = new Set<string>();
+  for (const m of ftsMemories) {
+    if (m.subject.length >= 3) relatedTerms.add(m.subject);
+    if (m.predicate !== 'status' && m.object.length >= 3 && !GENERIC_STATE_OBJECTS.has(m.object.toLowerCase())) {
+      relatedTerms.add(m.object);
+    }
   }
 
   for (const npc of allNpcs) {
@@ -127,17 +150,36 @@ export function retrieveCampaignMemory(
 
     if (matchesNpc) {
       expandedNpcs.push(npc);
+      relatedTerms.add(npc.name);
       for (const m of db.listCampaignMemories(campaignId, { subject: npc.name, limit: 4 })) {
         if (!memoryById.has(m.id) && isMemoryAllowedForAudience(m, audience)) {
           memoryById.set(m.id, m);
+          if (m.predicate !== 'status' && m.object.length >= 3 && !GENERIC_STATE_OBJECTS.has(m.object.toLowerCase())) {
+            relatedTerms.add(m.object);
+          }
         }
+      }
+    }
+  }
+
+  // Expansão relacional generalizada (item -> localização -> facção -> missão, preservando valid_to)
+  if (relatedTerms.size > 0) {
+    const relatedMemories = db.listCampaignMemoriesBySubjects(
+      campaignId,
+      Array.from(relatedTerms),
+      maxItems * 2,
+      true
+    );
+    for (const m of relatedMemories) {
+      if (!memoryById.has(m.id) && isMemoryAllowedForAudience(m, audience)) {
+        memoryById.set(m.id, m);
       }
     }
   }
 
   return {
     ftsQuery,
-    memories: Array.from(memoryById.values()).slice(0, maxItems),
+    memories: Array.from(memoryById.values()).slice(0, maxItems + 4),
     historicalEvents: ftsEvents,
     expandedNpcs,
   };

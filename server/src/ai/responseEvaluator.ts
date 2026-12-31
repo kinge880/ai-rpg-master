@@ -1,4 +1,5 @@
 import type { Character, GameEvent, NPCEntity } from '@rpg/shared';
+import type { ToolExecutionRecord } from './tools.js';
 
 export interface NarrativeStateConsistencyDimensions {
   mechanics: boolean;
@@ -28,6 +29,7 @@ export interface EvaluationResult {
 export function evaluateGMResponse(params: {
   narrationText: string;
   toolsExecuted: string[];
+  toolExecutions?: ToolExecutionRecord[];
   failedTools?: Array<{ tool: string; output: string }>;
   directives: string[];
   characters: Character[];
@@ -35,14 +37,31 @@ export function evaluateGMResponse(params: {
   secretStrings?: string[];
   recentEvents?: GameEvent[];
   retrievedEvents?: GameEvent[];
-  retrievedMemories?: Array<{ subject: string; content: string; status: string }>;
+  retrievedMemories?: Array<{
+    subject: string;
+    predicate?: string;
+    object?: string;
+    content: string;
+    status: string;
+    validTo?: string;
+  }>;
   hasPrivateAction?: boolean;
   combatActive?: boolean;
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
-  const tools = new Set(params.toolsExecuted);
-  const failedTools = params.failedTools ?? [];
+  const committedTools = params.toolExecutions
+    ? params.toolExecutions.filter((t) => t.committed).map((t) => t.toolName)
+    : params.toolsExecuted;
+  const tools = new Set(committedTools);
+  const failedTools = params.toolExecutions
+    ? [
+        ...(params.failedTools ?? []),
+        ...params.toolExecutions
+          .filter((t) => !t.committed)
+          .map((t) => ({ tool: t.toolName, output: t.output })),
+      ]
+    : (params.failedTools ?? []);
   const violations: string[] = [];
 
   let mechanics = true;
@@ -300,6 +319,50 @@ export function evaluateGMResponse(params: {
     }
   }
 
+  // Memórias estruturadas: checa NPC morto confirmado e rumores tratados como fato absoluto
+  for (const mem of params.retrievedMemories ?? []) {
+    if (
+      !mem.validTo &&
+      mem.status === 'confirmed' &&
+      mem.predicate === 'status' &&
+      mem.object === 'dead'
+    ) {
+      const tokens = mem.subject.trim().split(/\s+/).filter((t) => t.length >= 4);
+      const tok = (tokens[tokens.length - 1] || mem.subject).toLowerCase();
+      const aliveAct = new RegExp(
+        `\\b${escapeRegExp(tok)}\\b[^.!?]{0,45}\\b(?:diz|responde|fala|caminha|sorri|ataca|entrega)\\b`,
+        'gi'
+      );
+      for (const m of lower.matchAll(aliveAct)) {
+        const ctx = lower.slice(Math.max(0, (m.index ?? 0) - 40), (m.index ?? 0) + m[0].length + 40);
+        if (!/\b(?:era|costumava|antes\s+de\s+morrer|mem[óo]ria|fantasma|esp[íi]rito|cad[áa]ver|morto)\b/i.test(ctx)) {
+          npcContinuity = false;
+          continuity = false;
+          violations.push(`Inconsistência factual: memória confirmada indica "${mem.subject}" morto, mas narração o retratou vivo.`);
+          break;
+        }
+      }
+    }
+
+    if (mem.status === 'rumor' || mem.status === 'hypothesis' || mem.status === 'reported') {
+      const subj = mem.subject.trim().toLowerCase();
+      if (subj.length >= 4 && lower.includes(subj)) {
+        const claimsCertainty = /\b(?:[ée]\s+fato\s+confirmado|est[áa]\s+comprovado|com\s+absoluta\s+certeza|confirmadamente)\b/i.test(
+          lower
+        );
+        const attributesSource = /\b(?:rumor|boato|dizem|segundo|afirmou|alega|supostamente|parece)\b/i.test(
+          lower
+        );
+        if (claimsCertainty && !attributesSource) {
+          continuity = false;
+          violations.push(
+            `Rumor/relato sobre "${mem.subject}" (${mem.status}) foi afirmado como fato confirmado sem atribuição de fonte.`
+          );
+        }
+      }
+    }
+  }
+
   for (const secret of params.secretStrings ?? []) {
     const trimmed = secret.trim();
     if (trimmed.length >= 18 && lower.includes(trimmed.toLowerCase())) {
@@ -337,7 +400,8 @@ export function evaluateGMResponse(params: {
     );
   }
 
-  const criticalFailure = !mechanics || !state || !resourceIntegrity || !privacy;
+  const criticalFailure =
+    !mechanics || !state || !resourceIntegrity || !privacy || !continuity || !npcContinuity || !rollQuality;
 
   return {
     passed: violations.length === 0,

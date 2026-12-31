@@ -11,7 +11,7 @@ import { GeminiProvider } from './providers/gemini.js';
 import { MockGMProvider } from './providers/mock.js';
 import { RotatingNvidiaProvider } from './providers/nvidia.js';
 import { OpenAIProvider } from './providers/openai.js';
-import { GM_TOOLS, executeGMTool } from './tools.js';
+import { GM_TOOLS, executeGMTool, type ToolExecutionRecord } from './tools.js';
 import type { AIMessage, AIProvider } from './types.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
@@ -209,11 +209,13 @@ export class AIOrchestrator {
     }
 
     const toolsExecuted: string[] = [];
+    const toolExecutions: ToolExecutionRecord[] = [];
     const toolOutputs: string[] = [];
     const failedTools: Array<{ tool: string; output: string }> = [];
     let updatedSuggestionsInTurn = false;
     let generatedSceneImageInTurn = false;
     let finalNarration = '';
+    let recordedActualInputTokens = false;
 
     for (let step = 0; step < 4; step++) {
       const started = Date.now();
@@ -228,6 +230,16 @@ export class AIOrchestrator {
           },
           25000
         );
+
+        if (!recordedActualInputTokens && res.inputTokens > 0 && compiled.telemetry) {
+          recordedActualInputTokens = true;
+          compiled.telemetry.actualInputTokens = res.inputTokens;
+          try {
+            this.db.saveMemoryTelemetry(compiled.telemetry);
+          } catch {
+            // Non-fatal
+          }
+        }
 
         this.db.logAIUsage({
           campaignId,
@@ -251,6 +263,17 @@ export class AIOrchestrator {
               imageGen: this.imageGen,
               onMediaReady: () => this.onMediaReady?.(campaignId),
             });
+            const isUnauthorized =
+              Boolean(execResult.failed) &&
+              /rejeitada|não encontrado|não possui|insuficiente|bloqueada|excede/i.test(execResult.output);
+            toolExecutions.push({
+              toolName: tc.name,
+              args: tc.arguments,
+              authorized: !isUnauthorized,
+              executed: true,
+              committed: !execResult.failed,
+              output: execResult.output,
+            });
             if (
               tc.name === 'update_scene' &&
               Array.isArray(tc.arguments?.suggestedActions) &&
@@ -261,9 +284,10 @@ export class AIOrchestrator {
             if (tc.name === 'update_scene' && tc.arguments?.imagePrompt) {
               generatedSceneImageInTurn = true;
             }
-            toolsExecuted.push(tc.name);
-            toolOutputs.push(execResult.output);
-            if (execResult.failed) {
+            if (!execResult.failed) {
+              toolsExecuted.push(tc.name);
+              toolOutputs.push(execResult.output);
+            } else {
               failedTools.push({ tool: tc.name, output: execResult.output });
             }
             messages.push({
@@ -318,6 +342,7 @@ export class AIOrchestrator {
       let evalResult = evaluateGMResponse({
         narrationText: finalNarration,
         toolsExecuted,
+        toolExecutions,
         failedTools,
         directives,
         characters: this.db.listCharacters(campaignId),
@@ -352,6 +377,7 @@ export class AIOrchestrator {
             evalResult = evaluateGMResponse({
               narrationText: finalNarration,
               toolsExecuted,
+              toolExecutions,
               failedTools,
               directives,
               characters: this.db.listCharacters(campaignId),
@@ -381,14 +407,17 @@ export class AIOrchestrator {
     const cleanNarration = stripInternalMetaTags(finalNarration);
     let preloadedAudioUrl: string | undefined;
 
+    const isPrivateDelivery = audience.mode === 'private' && Boolean(audience.targetPlayerId);
+
     if (cleanNarration) {
       const parallelTasks: Array<Promise<unknown>> = [];
 
-      // 1. Sugestões (limpa se houver rolagem pendente obrigatória ou se desativadas)
+      // 1. Sugestões (não sobrescreve sugestões públicas em turno privado)
       const hasPendingRolls = this.db.listPendingDiceRequests(campaignId).some((r) => !r.resolved);
-      if (!cfg.showSuggestedActions || hasPendingRolls) {
-        this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
-      } else if (!updatedSuggestionsInTurn) {
+      if (!isPrivateDelivery) {
+        if (!cfg.showSuggestedActions || hasPendingRolls) {
+          this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
+        } else if (!updatedSuggestionsInTurn) {
         const extracted = extractSuggestedActionsFromText(cleanNarration);
         if (extracted.length >= 2) {
           this.db.updateCampaignMeta(campaignId, { suggestedActions: extracted });
@@ -425,9 +454,11 @@ export class AIOrchestrator {
           );
         }
       }
+      }
 
-      // 2. Imagem fiel da cena em paralelo (chega junto com o texto!)
+      // 2. Imagem fiel da cena em paralelo (apenas para cenas públicas)
       if (
+        !isPrivateDelivery &&
         !generatedSceneImageInTurn &&
         this.imageGen &&
         cfg.imageProvider !== 'off' &&
@@ -485,11 +516,15 @@ export class AIOrchestrator {
     if (cleanNarration) {
       narrationEvent = this.db.addEvent({
         campaignId,
-        type: 'narration',
-        visibility: 'public',
+        type: isPrivateDelivery ? 'whisper' : 'narration',
+        visibility: isPrivateDelivery ? 'private' : 'public',
+        targetPlayerId: isPrivateDelivery ? audience.targetPlayerId : undefined,
         actorName: 'Mestre',
         content: cleanNarration,
-        metadata: preloadedAudioUrl ? { audioUrl: preloadedAudioUrl } : undefined,
+        metadata: {
+          ...(preloadedAudioUrl ? { audioUrl: preloadedAudioUrl } : {}),
+          deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
+        },
       });
     }
 

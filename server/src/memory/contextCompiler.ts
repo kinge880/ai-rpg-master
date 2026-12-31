@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { GameEvent, NPCEntity } from '@rpg/shared';
 import type { AIMessage } from '../ai/types.js';
 import { buildGMSystemPrompt } from '../ai/prompts.js';
+import { GM_TOOLS } from '../ai/tools.js';
 import type { GameDatabase } from '../db/database.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
@@ -130,10 +131,11 @@ export function compileGMContext(
   // Privacidade por construção: filtra eventos recentes pela audiência antes de montar query FTS5 ou mensagens
   const recentEvents = rawRecentEvents.filter((ev) => {
     if (!audience || audience.mode === 'gm_only') return true;
-    if (audience.mode === 'public') return ev.visibility === 'public';
-    if (ev.visibility === 'public') return true;
+    const vis = ev.visibility as string;
+    if (vis === 'public' || vis === 'party') return true;
+    if (audience.mode === 'public') return false;
     return (
-      ev.visibility === 'private' &&
+      vis === 'private' &&
       Boolean(audience.targetPlayerId && ev.targetPlayerId === audience.targetPlayerId)
     );
   });
@@ -321,6 +323,29 @@ export function compileGMContext(
 
   const totalChars = messages.reduce((acc, m) => acc + (m.content?.length || 0), 0);
   const privateEventsIncluded = recentEvents.filter((e) => e.visibility === 'private').length;
+
+  // Auditoria real de privacidade no payload montado para o LLM
+  const privacyWarnings: string[] = [];
+  if (audience?.mode === 'public') {
+    for (const msg of messages.slice(1)) {
+      if (msg.content.includes('[PRIVADO') || msg.content.includes('[APENAS MESTRE]')) {
+        privacyWarnings.push('Evento privado/gm_only detectado no histórico de audiência pública.');
+      }
+    }
+    if (privateEventsIncluded > 0) {
+      privacyWarnings.push(`${privateEventsIncluded} evento(s) privado(s) incluído(s) em audiência pública.`);
+    }
+  } else if (audience?.mode === 'private' && audience.targetPlayerId) {
+    const foreignPrivate = recentEvents.filter(
+      (e) => e.visibility === 'private' && e.targetPlayerId && e.targetPlayerId !== audience.targetPlayerId
+    );
+    if (foreignPrivate.length > 0) {
+      privacyWarnings.push(`${foreignPrivate.length} evento(s) privado(s) de outro jogador incluído(s).`);
+    }
+  }
+
+  const estimatedCtxTokens = estimateTokens(messages.map((m) => m.content).join('\n'));
+  const toolSchemaEstimatedTokens = estimateTokens(JSON.stringify(GM_TOOLS));
   const selectionReasons = [
     `Nível 1: ${relevantNpcs.length}/${allNpcs.length} NPC(s) relevantes (${omittedNpcs.length} irrelevantes omitidos)`,
     `Nível 2 (FTS5 "${retrieval.ftsQuery || '-'}"): ${retrieval.memories.length} memória(s) + ${retrieval.historicalEvents.length} evento(s) histórico(s) + ${retrieval.expandedNpcs.length} expansão(ões) 1-hop`,
@@ -332,7 +357,9 @@ export function compileGMContext(
     timestamp: new Date().toISOString(),
     durationMs: Number((performance.now() - started).toFixed(3)),
     totalChars,
-    estimatedTokens: estimateTokens(messages.map((m) => m.content).join('\n')),
+    estimatedTokens: estimatedCtxTokens,
+    toolSchemaEstimatedTokens,
+    totalRequestEstimatedTokens: estimatedCtxTokens + toolSchemaEstimatedTokens,
     budgetBreakdown: {
       tier1Chars,
       tier2Chars: tier2CharsAdded,
@@ -359,7 +386,7 @@ export function compileGMContext(
       wikiNpcsOmitted: omittedNpcs,
     },
     selectionReasons,
-    privacyWarnings: [],
+    privacyWarnings,
   };
 
   recordMemoryTelemetry(telemetry);

@@ -118,11 +118,17 @@ export function evaluateGMResponse(params: {
   // 2. Perigo físico / Intenção
   const hadPhysicalAlert = params.directives.some((d) => d.includes('ALERTA DE PERIGO FÍSICO'));
   const minimizedFall = /\b(?:queda\s+(?:é\s+)?curta|sem\s+arranh[õo]es|sai\s+ileso|pouso\s+suave)\b/i.test(lower);
-  if (hadPhysicalAlert && !tools.has('resolve_hazard') && !tools.has('request_roll') && minimizedFall) {
+  const narratedUnresolvedHazard =
+    /\b(?:sofre\s+(?:\*\*?)?dano|dano\s+(?:de\s+queda|f[íi]sico)|fica\s+(?:\*\*?)?ca[íi]d[oa]|aterrissa\s+pesadamente|vou\s+aplicar\s+os\s+efeitos|aguardando\s+o\s+servidor|3d6|2d6|1d6)\b/i.test(
+      lower
+    );
+  if (hadPhysicalAlert && !tools.has('resolve_hazard') && !tools.has('request_roll') && (minimizedFall || narratedUnresolvedHazard)) {
     intent = false;
     mechanics = false;
     violations.push(
-      'Minimizou uma queda/perigo físico real sem chamar `resolve_hazard` ou `request_roll`.'
+      minimizedFall
+        ? 'Minimizou uma queda/perigo físico real sem chamar `resolve_hazard` ou `request_roll`.'
+        : 'Narrou impacto/dano/condição de perigo físico sem executar `resolve_hazard` ou `request_roll` no servidor.'
     );
   }
 

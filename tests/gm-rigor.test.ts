@@ -301,4 +301,26 @@ describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', 
     expect(db.getCharacterById(char.id)!.xp).toBe(char.xp);
     db.close();
   });
+
+  it('evaluateGMResponse bloqueia narração de impacto/dano de queda sem resolve_hazard ou request_roll', () => {
+    const kael = createCharacterFromInput({
+      campaignId: 'c1',
+      playerId: 'p1',
+      name: 'Kael',
+      archetypeId: 'guardian',
+      race: 'Humano',
+    });
+
+    const evalHazard = evaluateGMResponse({
+      narrationText:
+        'Você aterrissa pesadamente. Você sofre dano físico (9m = 3d6) e fica Caído. Aguardando o servidor calcular o dano exato.',
+      toolsExecuted: [],
+      directives: ['ALERTA DE PERIGO FÍSICO: queda de 9 metros detectada.'],
+      characters: [kael],
+    });
+    expect(evalHazard.passed).toBe(false);
+    expect(evalHazard.criticalFailure).toBe(true);
+    expect(evalHazard.dimensions.mechanics).toBe(false);
+    expect(evalHazard.dimensions.intent).toBe(false);
+  });
 });

@@ -327,6 +327,63 @@ export class AIOrchestrator {
 
     finalNarration = stripInternalMetaTags(finalNarration);
 
+    // Enforcement determinístico no servidor para perigo físico real (queda) caso a IA tenha omitido a tool
+    const hasPhysicalHazardDirective = directives.some((d) => d.includes('ALERTA DE PERIGO FÍSICO'));
+    if (
+      hasPhysicalHazardDirective &&
+      providerName !== 'mock' &&
+      !toolsExecuted.includes('resolve_hazard') &&
+      !toolsExecuted.includes('request_roll') &&
+      latestPlayerAction?.actorName
+    ) {
+      const charsList = this.db.listCharacters(campaignId);
+      const actorChar = charsList.find(
+        (c) => c.name.toLowerCase() === latestPlayerAction.actorName!.toLowerCase()
+      );
+      if (actorChar) {
+        const heightMatch = latestPlayerAction.content.match(/(\d+)\s*(?:m\b|metros?)/i);
+        const heightMeters = heightMatch ? Math.max(3, Math.min(60, Number(heightMatch[1]))) : 6;
+        const hazArgs = {
+          characterName: actorChar.name,
+          hazardType: 'fall',
+          heightMeters,
+          reason: latestPlayerAction.content.slice(0, 120),
+        };
+        const hazRes = await executeGMTool(this.db, this.world, campaignId, 'resolve_hazard', hazArgs);
+        toolExecutions.push({
+          toolName: 'resolve_hazard',
+          args: hazArgs,
+          authorized: !hazRes.failed,
+          executed: true,
+          committed: !hazRes.failed,
+          output: hazRes.output,
+        });
+        if (!hazRes.failed) {
+          toolsExecuted.push('resolve_hazard');
+          toolOutputs.push(hazRes.output);
+          if (!this.customProviders.has(providerName)) {
+            try {
+              messages.push({ role: 'assistant', content: finalNarration });
+              messages.push({
+                role: 'user',
+                content: `[RESULTADO OFICIAL DO SERVIDOR (resolve_hazard executado)]: ${hazRes.output}\nReescreva a narração incorporando este resultado exato (dano e condição aplicados na ficha), sem linguagem técnica.`,
+              });
+              const rewriteRes = await this.generateWithTimeout(
+                provider,
+                { model, messages, temperature: 0.4 },
+                20000
+              );
+              if (rewriteRes.text.trim()) {
+                finalNarration = stripInternalMetaTags(rewriteRes.text);
+              }
+            } catch {
+              // Fallback: mantém resultado oficial registrado
+            }
+          }
+        }
+      }
+    }
+
     // Avaliador determinístico independente (Narrative-State Consistency) antes de publicar
     if (finalNarration.trim() && (providerName !== 'mock' || this.customProviders.has(providerName))) {
       const secrets = this.db.getCampaignSecrets(campaignId);

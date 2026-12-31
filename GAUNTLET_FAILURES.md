@@ -1,3 +1,3 @@
-# GAUNTLET-01 — Registro de Falhas (DETERMINISTIC)
+# GAUNTLET-01 — Registro de Falhas (STRESS)
 
 Nenhuma falha registrada nesta execução.

@@ -59,6 +59,27 @@ export class WorldManager {
     const players = this.db.listPlayers(campaignId);
     const characters = this.db.listCharacters(campaignId);
     const myCharacter = characters.find((c) => c.playerId === playerId);
+    // Quando playerId está presente, projeção segura para terceiros (sem gold/inventory/abilities/attributes de outros jogadores)
+    const safeCharacters = playerId
+      ? characters.map((c) =>
+          c.playerId === playerId
+            ? c
+            : ({
+                id: c.id,
+                campaignId: c.campaignId,
+                playerId: c.playerId,
+                name: c.name,
+                archetype: c.archetype,
+                race: c.race,
+                level: c.level,
+                hpCurrent: c.hpCurrent,
+                hpMax: c.hpMax,
+                conditions: [...c.conditions],
+                avatarColor: c.avatarColor,
+                portraitUrl: c.portraitUrl,
+              } as Character)
+        )
+      : characters;
 
     const allNpcs = this.db.listNPCs(campaignId);
     const publicNpcs: PublicNPC[] = allNpcs.map((n) => ({
@@ -107,7 +128,7 @@ export class WorldManager {
     return {
       campaign,
       players,
-      characters,
+      characters: safeCharacters,
       myPlayerId: playerId,
       myCharacter,
       publicNpcs,

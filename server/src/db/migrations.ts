@@ -756,8 +756,9 @@ export function migrateDatabaseViaStaging(
         if (fs.existsSync(`${stagingPath}${ext}`)) fs.unlinkSync(`${stagingPath}${ext}`);
       }
 
-      const originalSha256 = computeFileSha256(dbPath);
+      // Criar e validar backup WAL-safe (executa wal_checkpoint(TRUNCATE)) ANTES de calcular originalSha256
       const { backupSha256 } = createValidatedWalBackup(dbPath, backupPath);
+      const originalSha256 = computeFileSha256(dbPath);
 
       writeMigrationStateMarker(dbPath, {
         version: PHASE_B_MIGRATION_VERSION,

@@ -1,9 +1,9 @@
-# GAUNTLET-01 — Relatório Técnico (DETERMINISTIC)
+# GAUNTLET-01 — Relatório Técnico (STRESS)
 
 - **Cenário:** A Vigília de Ferro — Fortaleza de Khar-Dûm
 - **Backend Efetivo:** SQLite FTS5 + ContextCompiler (LadybugDB apenas Spec/PoC)
-- **Checks:** 62/62 aprovados (0 falhas)
-- **Data:** 2026-12-31T04:06:20.847Z
+- **Checks:** 65/65 aprovados (0 falhas)
+- **Data:** 2026-12-31T04:31:31.520Z
 
 | Ato | Título | Status | Aprovados |
 |---|---|---|---|
@@ -19,3 +19,4 @@
 | ATO_10 | Mundo Vivo | APROVADO | 3/3 |
 | ATO_11 | Concorrência Multiplayer | APROVADO | 2/2 |
 | ATO_12 | Resiliência Técnica | APROVADO | 5/5 |
+| STRESS_FUZZ_INJ | Stress (500 ops / 1000 ev), Fuzzing e Prompt Injection | APROVADO | 3/3 |

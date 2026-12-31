@@ -401,5 +401,106 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
     const failures = astAuditFindings.filter((f) => f.classification !== 'PASS_STATICALLY_VERIFIED');
     expect(failures).toEqual([]);
     expect(astAuditFindings.length).toBeGreaterThan(20);
+
+    // 2. Varredura AST completa em TODOS os arquivos server/src/**/*.ts:
+    //    (a) Todas as chamadas .prepare(...) e (b) todos os new Map / new Set em escopo de módulo/classe
+    const allowedUnscopedPreparePatterns = [
+      /sqlite_master/,
+      /PRAGMA /i,
+      /\bFROM app_config\b/i,
+      /\bINTO app_config\b/i,
+      /\bFROM ai_key_pool\b/i,
+      /\bINTO ai_key_pool\b/i,
+      /\bUPDATE ai_key_pool\b/i,
+      /\bDELETE FROM ai_key_pool\b/i,
+      /\bFROM schema_migrations\b/i,
+      /\bINTO schema_migrations\b/i,
+      /\bFROM campaigns\b/i,
+      /\bUPDATE campaigns\b/i,
+      /\bDELETE FROM campaigns\b/i,
+      /\bINTO campaigns\b/i,
+      /\bDELETE FROM events_fts\b/i,
+      /\bDELETE FROM campaign_memories_fts\b/i,
+      /\bINSERT INTO events_fts\b/i,
+      /\bINSERT INTO campaign_memories_fts\b/i,
+      /\bFROM ai_usage_logs ORDER BY\b/i, // Protegido por assertTrustedGlobalAdminAccessContext
+      /\bINTO ai_usage_logs\b/i,
+      /\bSELECT COUNT\(\*\) as c FROM \$\{table\}/, // Validação de paridade por tabela na migração
+      /\bSELECT COUNT\(\*\) as c FROM \$\{t\}/, // Precheck de contagem por tabela na migração
+      /^sql$/, // Helper checkCount em runMigrationPrecheck (queries estáticas com campaign_id)
+      /\bDELETE FROM \$\{table\} WHERE campaign_id = \?/, // Exclusão topológica com campaign_id = ?
+      /\bWHERE \$\{clauses\.join\(' AND '\)\}/, // Queries parametrizadas em database.ts com campaign_id = ? obrigatório
+    ];
+
+    const allowedModuleOrClassMaps = new Set([
+      'trustedAccessContexts',
+      'trustedGlobalAdminContexts',
+      'trustedTokens',
+      'customProviders',
+      'lastConsistencyReports', // limpo por clearCampaignState(campaignId)
+      'telemetryByCampaign', // limpo por clearCampaignTelemetry(campaignId)
+      'coordinatorActiveGenerations', // indexado por campaignId
+      'cacheInvalidationListeners',
+      'scenes', // indexado por campaignId, limpo por clearCampaignRuntimeState
+      'playedTurns', // indexado por campaignId
+      'themeVotes', // indexado por campaignId
+      'explorationActed', // indexado por campaignId
+      'explorationRoundNum', // indexado por campaignId
+      'entries', // ActionDeduplicator indexado por (campaignId, actorType, actorId, actionId)
+    ]);
+
+    const globalAstViolations: Array<{ file: string; line: number; symbol: string; classification: string }> = [];
+
+    for (const filePath of files) {
+      const rel = path.relative(serverSrcDir, filePath).replace(/\\/g, '/');
+      const sf = ts.createSourceFile(filePath, fs.readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true);
+      const visitAll = (node: ts.Node) => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === 'prepare' &&
+          node.arguments.length > 0
+        ) {
+          const argText = node.arguments[0].getText(sf);
+          const hasCampaignFilter =
+            argText.includes('campaign_id') ||
+            allowedUnscopedPreparePatterns.some((pat) => pat.test(argText));
+          if (!hasCampaignFilter) {
+            const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+            globalAstViolations.push({
+              file: rel,
+              line,
+              symbol: `.prepare(${argText.slice(0, 60)})`,
+              classification: 'REQUIRES_MANUAL_REVIEW',
+            });
+          }
+        }
+        if (
+          (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) &&
+          node.initializer &&
+          ts.isNewExpression(node.initializer) &&
+          ts.isIdentifier(node.initializer.expression) &&
+          (node.initializer.expression.text === 'Map' || node.initializer.expression.text === 'Set' || node.initializer.expression.text === 'WeakSet')
+        ) {
+          const isModuleOrClassLevel = ts.isPropertyDeclaration(node) || ts.isSourceFile(node.parent.parent);
+          if (isModuleOrClassLevel && ts.isIdentifier(node.name)) {
+            const varName = node.name.text;
+            if (!allowedModuleOrClassMaps.has(varName)) {
+              const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+              globalAstViolations.push({
+                file: rel,
+                line,
+                symbol: varName,
+                classification: 'REQUIRES_MANUAL_REVIEW',
+              });
+            }
+          }
+        }
+        ts.forEachChild(node, visitAll);
+      };
+      visitAll(sf);
+    }
+
+    expect(globalAstViolations).toEqual([]);
   });
 });

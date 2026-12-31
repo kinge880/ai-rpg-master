@@ -147,6 +147,10 @@ export interface CampaignSummaryDTO {
   readonly currentScene: string;
   readonly atmosphere: string;
   readonly tensionLevel: number;
+  readonly publicBriefing?: string;
+  readonly contentLimits?: string;
+  readonly objectives: readonly string[];
+  readonly suggestedActions: readonly string[];
   readonly sceneImageUrl?: string;
   readonly createdAt: string;
 }
@@ -227,6 +231,10 @@ function toCampaignSummaryDTO(c: CampaignSummaryInfo): CampaignSummaryDTO {
     currentScene: String(c.currentScene),
     atmosphere: String(c.atmosphere),
     tensionLevel: Number(c.tensionLevel ?? 1),
+    ...(c.publicBriefing !== undefined ? { publicBriefing: String(c.publicBriefing) } : {}),
+    ...(c.contentLimits !== undefined ? { contentLimits: String(c.contentLimits) } : {}),
+    objectives: Array.isArray(c.objectives) ? c.objectives.map(String) : [],
+    suggestedActions: Array.isArray(c.suggestedActions) ? c.suggestedActions.map(String) : [],
     ...(c.sceneImageUrl ? { sceneImageUrl: String(c.sceneImageUrl) } : {}),
     createdAt: String(c.createdAt),
   };

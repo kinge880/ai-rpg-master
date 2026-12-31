@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -112,15 +113,36 @@ describe('Fase B — B-03: Migração WAL-safe, Corrida Servidor/Migrador (write
       expect(() => new GameDatabase(dbPath)).toThrow(/LOCK_HELD/);
       migWriterLock.release();
 
-      // 3. Simular queda durante troca de staging e comprovar recuperação determinística no startup
-      expect(() => migrateDatabaseViaStaging(dbPath, { injectSwapCrash: true })).toThrow(/INJECTED_SWAP_CRASH/);
-      const recoveredServer = new GameDatabase(dbPath);
+      // 3. Criar banco com WAL efetivamente NÃO VAZIO, simular queda no swap e comprovar recuperação
+      const walSrcPath = path.join(tmpDir, 'wal-src.db');
+      const walDbPath = path.join(tmpDir, 'wal-nonempty.db');
+      createLegacyDb(walSrcPath);
+      const walConn = new DatabaseSync(walSrcPath);
+      walConn.exec('PRAGMA wal_autocheckpoint = 0;');
+      const now = new Date().toISOString();
+      for (let i = 0; i < 20; i++) {
+        walConn
+          .prepare("INSERT INTO events (id, campaign_id, type, visibility, content, created_at) VALUES (?, 'c1', 'narration', 'public', ?, ?)")
+          .run(`evt-wal-${i}`, `Evento WAL não vazio ${i}`, now);
+      }
+      // Copiar com WAL ativo antes do close() (que faria checkpoint automático)
+      fs.copyFileSync(walSrcPath, walDbPath);
+      fs.copyFileSync(`${walSrcPath}-wal`, `${walDbPath}-wal`);
+      if (fs.existsSync(`${walSrcPath}-shm`)) {
+        fs.copyFileSync(`${walSrcPath}-shm`, `${walDbPath}-shm`);
+      }
+      walConn.close();
+      expect(fs.statSync(`${walDbPath}-wal`).size).toBeGreaterThan(0);
+
+      expect(() => migrateDatabaseViaStaging(walDbPath, { injectSwapCrash: true })).toThrow(/INJECTED_SWAP_CRASH/);
+      const recoveredServer = new GameDatabase(walDbPath);
       expect(recoveredServer.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const migRow = recoveredServer.db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get() as { version: number };
       expect(migRow.version).toBe(1);
-      // 'global' virou NULL em ai_usage_logs
+      // 'global' virou NULL em ai_usage_logs e todos os 21 eventos sobreviveram
       const globalLog = recoveredServer.db.prepare("SELECT campaign_id FROM ai_usage_logs WHERE id = 'u1'").get() as { campaign_id: string | null };
       expect(globalLog.campaign_id).toBeNull();
+      expect(recoveredServer.countEvents('c1')).toBe(21);
       recoveredServer.close();
 
       // 4. Marker corrompido bloqueia startup
@@ -167,6 +189,60 @@ describe('Fase B — B-03: Migração WAL-safe, Corrida Servidor/Migrador (write
       raw2.prepare("UPDATE schema_migrations SET checksum = 'bad-checksum' WHERE version = 1").run();
       raw2.close();
       expect(() => new GameDatabase(rollbackDb)).toThrow(/SCHEMA_MIGRATION_CHECKSUM_MISMATCH/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('garante recuperação atômica de lock abandonado entre múltiplos processos concorrentes', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-b03-multiproc-'));
+    try {
+      const lockPath = path.join(tmpDir, 'shared.db.writer.lock');
+      // Grava um lock abandonado com PID inexistente (999999)
+      fs.writeFileSync(
+        lockPath,
+        JSON.stringify({
+          pid: 999999,
+          processStartTime: new Date(Date.now() - 60000).toISOString(),
+          hostname: os.hostname(),
+          startedAtUtc: new Date(Date.now() - 60000).toISOString(),
+          ownerRole: 'server',
+          lockNonce: 'dead-nonce-1',
+        }),
+        'utf8'
+      );
+
+      const workerScript = `
+        import { ExclusiveFileLock } from './server/dist/db/locks.js';
+        const lock = new ExclusiveFileLock(${JSON.stringify(lockPath)}, 'server');
+        try {
+          lock.acquire();
+          await new Promise((r) => setTimeout(r, 250));
+          lock.release();
+          process.stdout.write('ACQUIRED');
+        } catch (err) {
+          process.stdout.write('REJECTED:' + (err?.message || err));
+        }
+      `;
+
+      const runChild = () =>
+        new Promise<string>((resolve) => {
+          const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], {
+            cwd: process.cwd(),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let out = '';
+          child.stdout.on('data', (d) => {
+            out += d.toString();
+          });
+          child.on('close', () => resolve(out));
+        });
+
+      const results = await Promise.all([runChild(), runChild(), runChild()]);
+      const acquiredCount = results.filter((r) => r.startsWith('ACQUIRED')).length;
+      const rejectedCount = results.filter((r) => r.startsWith('REJECTED:')).length;
+      expect(acquiredCount).toBe(1);
+      expect(rejectedCount).toBe(2);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -248,7 +324,7 @@ describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimo
         return { campaign: c, players };
       });
 
-      // Conectar 4x4 = 16 clientes Socket.IO reais e capturar state:sync por campanha
+      // Conectar 4x4 = 16 clientes Socket.IO reais e capturar state:sync + campos DTO projetados por jogador
       const receivedByCampaign = new Map<string, string[]>();
       for (const entry of campaigns) {
         for (const p of entry.players) {
@@ -258,12 +334,32 @@ describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimo
           });
           sockets.push(sock);
           await new Promise<void>((resolve) => {
-            sock.once('state:sync', (state: { campaign: { id: string; title: string }; events: Array<{ content: string }> }) => {
-              const list = receivedByCampaign.get(entry.campaign.id) ?? [];
-              list.push(state.campaign.title + '|' + (state.events[0]?.content ?? ''));
-              receivedByCampaign.set(entry.campaign.id, list);
-              resolve();
-            });
+            sock.once(
+              'state:sync',
+              (state: {
+                projectedView?: { viewKind: string };
+                campaign: { id: string; title: string };
+                characters: Array<Record<string, unknown>>;
+                ownCharacters?: Array<Record<string, unknown>>;
+                events: Array<{ content: string }>;
+              }) => {
+                // Verifica que o projetor está ativo e nenhum campo sensível de terceiros vaza em characters[]
+                expect(state.projectedView?.viewKind).toBe('player');
+                expect(state.ownCharacters?.length).toBe(1);
+                expect(state.ownCharacters?.[0].playerId).toBe(p.id);
+                for (const c of state.characters) {
+                  expect(c.gold).toBeUndefined();
+                  expect(c.inventory).toBeUndefined();
+                  expect(c.abilities).toBeUndefined();
+                  expect(c.attributes).toBeUndefined();
+                  expect(c.internalNotes).toBeUndefined();
+                }
+                const list = receivedByCampaign.get(entry.campaign.id) ?? [];
+                list.push(state.campaign.title + '|' + (state.events[0]?.content ?? ''));
+                receivedByCampaign.set(entry.campaign.id, list);
+                resolve();
+              }
+            );
           });
         }
       }
@@ -310,6 +406,27 @@ describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimo
       expect(rConflict.status).toBe('ACTION_ID_CONFLICT');
       const rBackpressure = dedup.reserve({ campaignId: 'c1', actorType: 'player', actorId: 'p3', actionId: 'act-2', payloadHash: h1, nowMs: 999999 });
       expect(rBackpressure.status).toBe('BACKPRESSURE_FULL');
+
+      // Ação rejeitada por rolagem pendente não pode ficar marcada como 'completed' no deduplicador da sala
+      const targetPlayer = campaigns[0].players[0];
+      db.saveDiceRequest({
+        id: 'pending-dr-b04',
+        campaignId: campaigns[0].campaign.id,
+        targetPlayerId: targetPlayer.id,
+        targetCharacterName: 'Heroi_1_1',
+        reason: 'Teste de bloqueio',
+        attribute: 'DES',
+        dc: 14,
+        die: 'd20',
+        resolved: false,
+      });
+      const actErrPromise = new Promise<string>((resolve) => {
+        sockets[0].once('error:message', (msg: string) => resolve(msg));
+      });
+      sockets[0].emit('player:action', { text: 'Tento correr', actionId: 'act-rejected-1' });
+      const actErr = await actErrPromise;
+      expect(actErr).toContain('rolagem obrigatória pendente');
+      expect(rooms.actionDeduplicator.getEntryState(campaigns[0].campaign.id, 'player', targetPlayer.id, 'act-rejected-1')).toBeUndefined();
     } finally {
       for (const s of sockets) s.disconnect();
       await fastify.close();

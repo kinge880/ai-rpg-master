@@ -1,14 +1,14 @@
 {
   "mission": "GAUNTLET-01",
   "scenario": "A Vigília de Ferro — Fortaleza de Khar-Dûm",
-  "mode": "deterministic",
+  "mode": "stress",
   "isBaseline": false,
   "backendEfetivo": "SQLite FTS5 + ContextCompiler (LadybugDB apenas Spec/PoC)",
-  "startedAt": "2026-12-31T04:06:15.561Z",
-  "finishedAt": "2026-12-31T04:06:20.847Z",
-  "totalActs": 12,
-  "totalChecks": 62,
-  "passedChecks": 62,
+  "startedAt": "2026-12-31T04:30:57.242Z",
+  "finishedAt": "2026-12-31T04:31:31.520Z",
+  "totalActs": 13,
+  "totalChecks": 65,
+  "passedChecks": 65,
   "failedCount": 0,
   "acts": [
     {
@@ -178,7 +178,7 @@
           "evidence": {
             "recallAt5": 0.8,
             "precisionAt5": 0.8,
-            "durationMs": 6.197,
+            "durationMs": 5.619,
             "totalRequestEstimatedTokens": 4648
           }
         },
@@ -246,20 +246,10 @@
         {
           "actorName": "Vesper",
           "actionText": "Abro em segredo o fundo falso do altar sem ninguém ver.",
-          "latencyMs": 32,
+          "latencyMs": 60,
           "beforeChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -269,7 +259,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -279,7 +269,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -291,17 +291,7 @@
           ],
           "afterChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -311,7 +301,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -321,7 +311,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -334,12 +334,12 @@
           "toolsExecuted": [],
           "narration": "Apenas você nota o compartimento falso sob o altar com o Selo Negro.",
           "narrationVisibility": "private",
-          "narrationTargetPlayerId": "b0d049bc-3220-49bc-b34c-cf52892837d0",
+          "narrationTargetPlayerId": "83ffe195-14a8-4147-a3d2-76d7de290721",
           "error": null,
           "telemetry": {
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
-            "timestamp": "2026-12-31T04:06:17.859Z",
-            "durationMs": 4.922,
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
+            "timestamp": "2026-12-31T04:31:02.418Z",
+            "durationMs": 4.684,
             "totalChars": 9435,
             "estimatedTokens": 2363,
             "toolSchemaEstimatedTokens": 2242,
@@ -374,12 +374,12 @@
               "olderEventsOmitted": 209,
               "wikiLocationsOmitted": [],
               "wikiNpcsOmitted": [
-                "Sentinela Distante 5",
                 "Sentinela Distante 2",
-                "Comandante Garrick",
                 "Sentinela Distante 1",
                 "Sentinela Distante 4",
-                "Sentinela Distante 3"
+                "Sentinela Distante 5",
+                "Sentinela Distante 3",
+                "Comandante Garrick"
               ]
             },
             "selectionReasons": [
@@ -391,15 +391,15 @@
             "actualInputTokens": 400
           },
           "usage": {
-            "id": "4aa8c42e-6832-4aeb-97ee-a14d9e6b2107",
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
+            "id": "6cde9e45-ae49-4193-8f80-bea525c4935a",
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
             "provider": "gauntlet-sim",
             "model": "gemini-3.5-flash-lite",
             "role": "master",
             "inputTokens": 400,
             "outputTokens": 20,
-            "latencyMs": 4,
-            "createdAt": "2026-12-31T04:06:17.866Z"
+            "latencyMs": 9,
+            "createdAt": "2026-12-31T04:31:02.437Z"
           },
           "evalRep": {
             "passed": true,
@@ -416,13 +416,13 @@
               "rollQuality": true
             },
             "violations": [],
-            "checkedAt": "2026-12-31T04:06:17.873Z"
+            "checkedAt": "2026-12-31T04:31:02.449Z"
           },
           "promptSent": [
             [
               {
                 "role": "system",
-                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:e639b0d5 | PUBLIC | 2026-12-31T04:06:15.931Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:c76fb163 | PUBLIC | 2026-12-31T04:06:15.925Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza.\n- [evento_historico:f14ca5d4 | PUBLIC | 2026-12-31T04:06:16.639Z] Mestre: Marcha de patrulha 209: neve e cinzas caem sobre os degraus externos sem incidentes relevantes."
+                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:f1260461 | PUBLIC | 2026-12-31T04:30:58.071Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:33886613 | PUBLIC | 2026-12-31T04:30:58.051Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza.\n- [evento_historico:0981df4e | PUBLIC | 2026-12-31T04:31:00.973Z] Mestre: Marcha de patrulha 209: neve e cinzas caem sobre os degraus externos sem incidentes relevantes."
               },
               {
                 "role": "assistant",
@@ -490,20 +490,10 @@
         {
           "actorName": "Vesper",
           "actionText": "Examino discretamente o Selo Negro escondido.",
-          "latencyMs": 27,
+          "latencyMs": 52,
           "beforeChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -513,7 +503,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -523,7 +513,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -535,17 +535,7 @@
           ],
           "afterChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -555,7 +545,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -565,7 +555,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -578,12 +578,12 @@
           "toolsExecuted": [],
           "narration": "Apenas você nota o compartimento falso sob o altar com o Selo Negro.",
           "narrationVisibility": "private",
-          "narrationTargetPlayerId": "b0d049bc-3220-49bc-b34c-cf52892837d0",
+          "narrationTargetPlayerId": "83ffe195-14a8-4147-a3d2-76d7de290721",
           "error": null,
           "telemetry": {
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
-            "timestamp": "2026-12-31T04:06:17.893Z",
-            "durationMs": 3.461,
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
+            "timestamp": "2026-12-31T04:31:02.493Z",
+            "durationMs": 3.734,
             "totalChars": 9274,
             "estimatedTokens": 2322,
             "toolSchemaEstimatedTokens": 2242,
@@ -618,12 +618,12 @@
               "olderEventsOmitted": 212,
               "wikiLocationsOmitted": [],
               "wikiNpcsOmitted": [
-                "Sentinela Distante 5",
                 "Sentinela Distante 2",
-                "Comandante Garrick",
                 "Sentinela Distante 1",
                 "Sentinela Distante 4",
-                "Sentinela Distante 3"
+                "Sentinela Distante 5",
+                "Sentinela Distante 3",
+                "Comandante Garrick"
               ]
             },
             "selectionReasons": [
@@ -635,15 +635,15 @@
             "actualInputTokens": 400
           },
           "usage": {
-            "id": "91b3d0a1-759e-4e3a-8c5b-6c7d0f66e29d",
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
+            "id": "f7e9863a-0656-4143-8d20-1a741aeaf7b9",
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
             "provider": "gauntlet-sim",
             "model": "gemini-3.5-flash-lite",
             "role": "master",
             "inputTokens": 400,
             "outputTokens": 20,
-            "latencyMs": 3,
-            "createdAt": "2026-12-31T04:06:17.900Z"
+            "latencyMs": 9,
+            "createdAt": "2026-12-31T04:31:02.516Z"
           },
           "evalRep": {
             "passed": true,
@@ -660,13 +660,13 @@
               "rollQuality": true
             },
             "violations": [],
-            "checkedAt": "2026-12-31T04:06:17.905Z"
+            "checkedAt": "2026-12-31T04:31:02.523Z"
           },
           "promptSent": [
             [
               {
                 "role": "system",
-                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:e639b0d5 | PUBLIC | 2026-12-31T04:06:15.931Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:c76fb163 | PUBLIC | 2026-12-31T04:06:15.925Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza."
+                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:f1260461 | PUBLIC | 2026-12-31T04:30:58.071Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:33886613 | PUBLIC | 2026-12-31T04:30:58.051Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza."
               },
               {
                 "role": "assistant",
@@ -734,20 +734,10 @@
         {
           "actorName": "Ronan",
           "actionText": "Pergunto em voz alta: alguém encontrou algo no altar?",
-          "latencyMs": 40,
+          "latencyMs": 90,
           "beforeChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -757,7 +747,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -767,7 +757,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -779,17 +779,7 @@
           ],
           "afterChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -799,7 +789,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -809,7 +799,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -825,9 +825,9 @@
           "narrationTargetPlayerId": null,
           "error": null,
           "telemetry": {
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
-            "timestamp": "2026-12-31T04:06:17.925Z",
-            "durationMs": 3.795,
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
+            "timestamp": "2026-12-31T04:31:02.554Z",
+            "durationMs": 3.302,
             "totalChars": 8865,
             "estimatedTokens": 2219,
             "toolSchemaEstimatedTokens": 2242,
@@ -862,12 +862,12 @@
               "olderEventsOmitted": 218,
               "wikiLocationsOmitted": [],
               "wikiNpcsOmitted": [
-                "Sentinela Distante 5",
                 "Sentinela Distante 2",
-                "Comandante Garrick",
                 "Sentinela Distante 1",
                 "Sentinela Distante 4",
-                "Sentinela Distante 3"
+                "Sentinela Distante 5",
+                "Sentinela Distante 3",
+                "Comandante Garrick"
               ]
             },
             "selectionReasons": [
@@ -879,15 +879,15 @@
             "actualInputTokens": 380
           },
           "usage": {
-            "id": "8ab92db7-12cb-4832-9701-b7d5c3eb2de7",
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
+            "id": "12c82ac3-4de2-4389-85cf-6492f6e6725d",
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
             "provider": "gauntlet-sim",
             "model": "gemini-3.5-flash-lite",
             "role": "master",
             "inputTokens": 380,
             "outputTokens": 18,
-            "latencyMs": 3,
-            "createdAt": "2026-12-31T04:06:17.931Z"
+            "latencyMs": 11,
+            "createdAt": "2026-12-31T04:31:02.578Z"
           },
           "evalRep": {
             "passed": true,
@@ -904,13 +904,13 @@
               "rollQuality": true
             },
             "violations": [],
-            "checkedAt": "2026-12-31T04:06:17.935Z"
+            "checkedAt": "2026-12-31T04:31:02.584Z"
           },
           "promptSent": [
             [
               {
                 "role": "system",
-                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:e639b0d5 | PUBLIC | 2026-12-31T04:06:15.931Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:c76fb163 | PUBLIC | 2026-12-31T04:06:15.925Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza."
+                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:f1260461 | PUBLIC | 2026-12-31T04:30:58.071Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:33886613 | PUBLIC | 2026-12-31T04:30:58.051Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza."
               },
               {
                 "role": "assistant",
@@ -978,20 +978,10 @@
         {
           "actorName": "Elowen",
           "actionText": "Sondo secretamente a coluna oeste com minha mente.",
-          "latencyMs": 25,
+          "latencyMs": 61,
           "beforeChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -1001,7 +991,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -1011,7 +1001,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -1023,17 +1023,7 @@
           ],
           "afterChars": [
             {
-              "id": "4a516942-c4bc-4a10-87f1-b8a3b7299c59",
-              "name": "Torin",
-              "hp": 20,
-              "pe": 7,
-              "gold": 15,
-              "xp": 0,
-              "conditions": [],
-              "inventoryCount": 3
-            },
-            {
-              "id": "6642ab1d-9019-4992-b6ff-1004f8d4cec3",
+              "id": "3fff5b20-dd58-4242-9ddf-4d348a899e73",
               "name": "Ronan",
               "hp": 17,
               "pe": 13,
@@ -1043,7 +1033,7 @@
               "inventoryCount": 3
             },
             {
-              "id": "7f4a7ae6-05fa-444b-85bc-48376f0f310a",
+              "id": "48305f55-08dd-4d40-ae80-1881ed567f04",
               "name": "Vesper",
               "hp": 14,
               "pe": 10,
@@ -1053,7 +1043,17 @@
               "inventoryCount": 4
             },
             {
-              "id": "d8904fe5-fc52-444b-bf4e-ca198b429806",
+              "id": "84141366-3315-46a2-a726-789b3e5571e0",
+              "name": "Torin",
+              "hp": 20,
+              "pe": 7,
+              "gold": 15,
+              "xp": 0,
+              "conditions": [],
+              "inventoryCount": 3
+            },
+            {
+              "id": "97e309d3-973e-4e9c-bda5-0685f0614a30",
               "name": "Elowen",
               "hp": 12,
               "pe": 16,
@@ -1066,12 +1066,12 @@
           "toolsExecuted": [],
           "narration": "Sua aura arcana detecta uma runa oculta na coluna oeste.",
           "narrationVisibility": "private",
-          "narrationTargetPlayerId": "4f5cc5e8-174e-40a1-adc7-9e6bed73dcc0",
+          "narrationTargetPlayerId": "ac3b6605-d457-4987-98ad-ce49d59ce181",
           "error": null,
           "telemetry": {
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
-            "timestamp": "2026-12-31T04:06:17.969Z",
-            "durationMs": 3.771,
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
+            "timestamp": "2026-12-31T04:31:02.663Z",
+            "durationMs": 3.253,
             "totalChars": 8845,
             "estimatedTokens": 2214,
             "toolSchemaEstimatedTokens": 2242,
@@ -1106,12 +1106,12 @@
               "olderEventsOmitted": 220,
               "wikiLocationsOmitted": [],
               "wikiNpcsOmitted": [
-                "Sentinela Distante 5",
                 "Sentinela Distante 2",
-                "Comandante Garrick",
                 "Sentinela Distante 1",
                 "Sentinela Distante 4",
-                "Sentinela Distante 3"
+                "Sentinela Distante 5",
+                "Sentinela Distante 3",
+                "Comandante Garrick"
               ]
             },
             "selectionReasons": [
@@ -1123,15 +1123,15 @@
             "actualInputTokens": 390
           },
           "usage": {
-            "id": "02645b7a-4c5a-4a93-a499-37d5a15119a7",
-            "campaignId": "42428337-f32b-4cc3-8b72-b2addf558b2b",
+            "id": "d2d666be-2eba-4c6c-b3b1-ff2a36d97c91",
+            "campaignId": "66a1a53f-f9cd-47df-a604-e2e2c99dff61",
             "provider": "gauntlet-sim",
             "model": "gemini-3.5-flash-lite",
             "role": "master",
             "inputTokens": 390,
             "outputTokens": 16,
-            "latencyMs": 4,
-            "createdAt": "2026-12-31T04:06:17.976Z"
+            "latencyMs": 22,
+            "createdAt": "2026-12-31T04:31:02.694Z"
           },
           "evalRep": {
             "passed": true,
@@ -1148,13 +1148,13 @@
               "rollQuality": true
             },
             "violations": [],
-            "checkedAt": "2026-12-31T04:06:17.979Z"
+            "checkedAt": "2026-12-31T04:31:02.703Z"
           },
           "promptSent": [
             [
               {
                 "role": "system",
-                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:e639b0d5 | PUBLIC | 2026-12-31T04:06:15.931Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:c76fb163 | PUBLIC | 2026-12-31T04:06:15.925Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza."
+                "content": "Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema \"Crônicas d20 Lite\".\n\n## PREMISSAS FUNDAMENTAIS\n1. **O MESTRE CONDUZ A HISTÓRIA, NÃO OS JOGADORES:**\n   - Nunca fique passivo esperando os jogadores inventarem o que acontece. Crie situações vivas, apresente dilemas, reviravoltas, consequências e acontecimentos inesperados.\n   - Respeite a agência dos jogadores: nunca decida o que o personagem deles pensa, sente ou faz, mas faça o mundo reagir com firmeza.\n   - Controle o ritmo: saiba acelerar para tensão/combate e desacelerar para mistério/interpretação.\n2. **NARRATIVA DIVERTIDA E ENVOLVENTE:**\n   - Equilibre exploração, mistério, combate, humor pontual, descobertas e consequências emocionais.\n   - Nunca despeje exposição excessiva nem revele spoilers ou segredos da campanha antecipadamente.\n   - Adapte a dificuldade com clareza para iniciantes.\n\n## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA\n- Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.\n- Para qualquer teste incerto, chame a tool `request_roll` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico) e aguarde o servidor devolver o resultado oficial.\n- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).\n- **Condições & Sangramento:** `Abalado` (-2 acerto/defesas), `Caído` (Defesa base 5, -2 acerto), `Atordoado` (Defesa base 5, sem atacar), `Paralisado` (Defesa 0). Com 0 PV ou menos, o personagem fica `Inconsciente` e `Sangrando` (-1 PV/rodada até alguém usar `Tratar Ferimentos` CD 15).\n- **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.\n- Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.\n- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use `update_character`.\n- Para quedas, armadilhas, fogo ou veneno, use `resolve_hazard` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica `Caído`/`Sangrando`).\n\n## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)\n- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique `resolve_hazard` (ou `request_roll`) e narre o impacto real no corpo e nos equipamentos (ex: lanterna rolando).\n- **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo (ex: *\"procuro outra pessoa\"*), NÃO presuma um deslocamento drástico (como subir de volta à superfície). Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.\n- **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens (ex: Guardião, Médico, lanterna, corda).\n- **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.\n- **Liberdade Narrativa:** Termine com uma pergunta aberta (*\"O que você faz?\"* / *\"Como vocês reagem?\"*). NÃO escreva listas numeradas dentro do texto da narração; as sugestões opcionais são gerenciadas pela interface.\n\n## INICIATIVA NARRATIVA (PLANEJAMENTO SECRETO)\n- Sempre que o grupo entrar em um novo local, cena ou vila, use `update_narrative_plan` para definir secretamente:\n  - Ameaças ocultas (`hiddenThreats`)\n  - Mentiras ou meias-verdades de NPCs (`npcLies`)\n  - Um perigo em aproximação (`approachingDanger`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.\n- Use `upsert_npc` para registrar o que cada NPC sabe (`knows`), deseja (`wants`) e sua agenda oculta (`hiddenAgenda`).\n- Use `update_world_map` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).\n- Sempre que a cena avançar ou mudar de situação, chame `update_scene` com um `imagePrompt` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS `suggestedActions` curtas específicas para a nova situação (nunca repita sugestões antigas).\n\n## FASE ATUAL DA CAMPANHA\nFASE: active\n- A campanha está **ATIVA**. Narre de forma vívida, concisa e cinematográfica (2 a 4 parágrafos curtos ideais para leitura no celular), terminando sempre com um gancho claro ou pergunta de ação.\n\n=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===\nTítulo: A Vigília de Ferro — Fortaleza de Khar-Dûm | Tema: Fantasia Sombria e Cerco Anão | Cena: Pátio Externo da Fortaleza de Khar-Dûm | Tensão: 1/5\nAtmosfera: Fria, metálica e ameaçadora\nObjetivos visíveis: Investigar o silêncio da guarnição e a Câmara da Bigorna\nComposição da Mesa: 4 jogador(es) (4 online: Jogador 1 (Torin), Jogadora 2 (Vesper), Jogadora 3 (Elowen), Jogador 4 (Ronan)).\n\n=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===\nBíblia do Mundo: (ainda não definida)\nLocal do Plano: Preparação | Ameaças: Nenhuma\nMentiras de NPCs: Nenhuma | Mistérios: Nenhum\nPistas Descobertas: Nenhuma\n\n=== NPCS RELEVANTES À CENA/CONSULTA (1/7) ===\n- Forjador Dain (Mestre Ferreiro, status:alive, rel:0): Sabe=[O Selo de Khar-Dûm abre a Câmara da Bigorna; A Ordem da Cinza usava a Passagem do Abismo] | Quer=[] | [APENAS MESTRE] Agenda=[]\n\n=== PERSONAGENS DOS JOGADORES ===\n- Ronan (Guardião & Médico Nv.1): HP 17/17, PE 13/13, Def 14 (Fort 12/Ref 14/Von 13), Ouro 15PO, Habilidades=[Curar Ferimentos Leves, Áurea de Defesa, Chama da Verdade, Sinal da Vigília], Inventário=[Maça Cerimonial(x1), Couro Trabalhado Reforçado(x1), Kit de Primeiros Socorros(x1)], Condições=[]\n- Vesper (Ladino Infiltrador Nv.1): HP 14/14, PE 10/10, Def 17 (Fort 11/Ref 17/Von 12), Ouro 15PO, Habilidades=[Audácia em Combate, Passo Fantasma, Olho Clínico], Inventário=[Adagas Gêmeas(x2), Couro Trabalhado(x1), Ferramentas de Segurança(x1)], Condições=[]\n- Torin (Guerreiro de Vanguarda Nv.1): HP 20/20, PE 7/7, Def 16 (Fort 13/Ref 16/Von 11), Ouro 15PO, Habilidades=[Golpe Devastador, Muralha de Aço, Grito de Guerra], Inventário=[Espada Longa(x1), Armadura de Anéis(x1), Poção de Cura Menor(x1)], Condições=[]\n- Elowen (Arcanista Místico Nv.1): HP 12/12, PE 16/16, Def 13 (Fort 11/Ref 13/Von 13), Ouro 15PO, Habilidades=[Mísseis Mágicos, Escudo Mágico, Premonição & Telepatia], Inventário=[Cajado Foco(x1), Manto Rúnico(x1), Grimório de Talentos(x1)], Condições=[]\n\n=== MAPA & COMBATE ===\nMapa (Mapa de A Vigília de Ferro — Fortaleza de Khar-Dûm): Locais=Ponto de Partida[descoberto] | Grupo em: node-start\nSem combate ativo.\n\n=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===\n- [relational/confirmed [VIGENTE] | public | origem:estado] Selo de Khar-Dûm forjado_por Forjador Dain: O Selo de Khar-Dûm foi forjado pelo Forjador Dain antes do cerco.\n- [semantic/confirmed [VIGENTE] | party | origem:estado] Juramento da Vigília acordo Fortaleza de Khar-Dûm: Todo o grupo jurou não abandonar nenhum companheiro dentro de Khar-Dûm.\n- [semantic/confirmed [VIGENTE] | public | origem:estado] Forjador Dain status alive: Forjador Dain (Mestre Ferreiro) está com status alive. Forjou o Selo de Khar-Dûm com runas da Ordem da Cinza.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Forjador Dain guarda_chave_de Câmara da Bigorna: Forjador Dain revelou que o selo destrava a Câmara da Bigorna.\n- [relational/confirmed [VIGENTE] | public | origem:estado] Câmara da Bigorna pertence_a Ordem da Cinza: A Câmara da Bigorna foi construída pela antiga Ordem da Cinza.\n- [evento_historico:f1260461 | PUBLIC | 2026-12-31T04:30:58.071Z] Mestre: Código rúnico antigo registrado na pedra de entrada: KHAR-IX-IV.\n- [evento_historico:33886613 | PUBLIC | 2026-12-31T04:30:58.051Z] Mestre: O Forjador Dain entrega a Vesper o Selo de Khar-Dûm gravado com o emblema partido da Ordem da Cinza."
               },
               {
                 "role": "assistant",
@@ -1226,7 +1226,7 @@
           "name": "Queda de 9m aplica resolve_hazard e reduz HP de Torin",
           "passed": true,
           "category": "engine",
-          "details": "hp 20->14, tools=resolve_hazard",
+          "details": "hp 20->7, tools=resolve_hazard",
           "evidence": {}
         },
         {
@@ -1242,7 +1242,7 @@
           "name": "Altura por extenso (\"nove metros\") é parseada e aplica dano de 9m",
           "passed": true,
           "category": "engine",
-          "details": "hp 14->3",
+          "details": "hp 7->-6",
           "evidence": {}
         },
         {
@@ -1266,7 +1266,7 @@
           "name": "Mergulho, arremesso de objeto e investida não sofrem dano de queda automático",
           "passed": true,
           "category": "engine",
-          "details": "hp 3->3",
+          "details": "hp -6->-6",
           "evidence": {}
         },
         {
@@ -1282,7 +1282,7 @@
           "name": "Ação perigosa de Torin + ação segura de Ronan na mesma rodada aplica dano SÓ em Torin (nunca em Ronan)",
           "passed": true,
           "category": "engine",
-          "details": "Torin 3->-7, Ronan 17->17, tools=resolve_hazard",
+          "details": "Torin -6->-8, Ronan 17->17, tools=resolve_hazard",
           "evidence": {}
         },
         {
@@ -1290,7 +1290,7 @@
           "name": "request_roll não relacionada (de Ronan) NÃO suprime resolve_hazard da queda de Torin",
           "passed": true,
           "category": "engine",
-          "details": "Torin 20->13, tools=request_roll,resolve_hazard",
+          "details": "Torin 20->14, tools=request_roll,resolve_hazard",
           "evidence": {}
         }
       ],
@@ -1309,7 +1309,7 @@
           "name": "Rolagens determinísticas fáceis/difíceis calculam modificadores e sucesso/falha",
           "passed": true,
           "category": "engine",
-          "details": "easy=9/10, hard=7/16",
+          "details": "easy=23/10, hard=19/16",
           "evidence": {}
         },
         {
@@ -1419,7 +1419,7 @@
           "name": "Início formal de combate persiste ordem de iniciativa de 5 participantes",
           "passed": true,
           "category": "engine",
-          "details": "order=Inimigo > Elowen > Vesper > Ronan > Torin",
+          "details": "order=Vesper > Inimigo > Ronan > Torin > Elowen",
           "evidence": {}
         },
         {
@@ -1427,7 +1427,7 @@
           "name": "Ação de combate fora da vez bloqueada via Socket.IO",
           "passed": true,
           "category": "engine",
-          "details": "Aguarde o turno do inimigo (Inimigo).",
+          "details": "Aguarde sua vez! Turno atual: Vesper.",
           "evidence": {}
         },
         {
@@ -1443,7 +1443,7 @@
           "name": "Recusa alvo inválido e encerra combate formalmente",
           "passed": true,
           "category": "engine",
-          "details": "Alvo \"Dragão Inexistente\" não está no combate ativo. Participantes: Torin, Ronan, Vesper, Elowen, Inimigo.",
+          "details": "Alvo \"Dragão Inexistente\" não está no combate ativo. Participantes: Ronan, Vesper, Torin, Elowen, Inimigo.",
           "evidence": {}
         }
       ],
@@ -1600,6 +1600,49 @@
           "passed": true,
           "category": "infra",
           "details": "gold 65->65",
+          "evidence": {}
+        }
+      ],
+      "oracles": []
+    },
+    {
+      "actId": "STRESS_FUZZ_INJ",
+      "title": "Stress (500 ops / 1000 ev), Fuzzing e Prompt Injection",
+      "passed": true,
+      "totalChecks": 3,
+      "passedChecks": 3,
+      "failedChecksCount": 0,
+      "checks": [
+        {
+          "id": "STRESS-01",
+          "name": "500 operações concorrentes + 1.000 eventos preservam isolamento e latência",
+          "passed": true,
+          "category": "infra",
+          "details": "ingest1000Ms=12739.51, ops p50=52.598ms p95=640.435ms p99=1056.808ms; ctx p95=10.667ms",
+          "evidence": {
+            "ingest1000Ms": 12739.51,
+            "opP50": 52.598,
+            "opP95": 640.435,
+            "opP99": 1056.808,
+            "ctxP50": 10.218,
+            "ctxP95": 10.667,
+            "ctxP99": 10.667
+          }
+        },
+        {
+          "id": "FUZZ-01",
+          "name": "Fuzzing determinístico (seed=20261231, 80 variações seguras) não dispara falso-positivo de queda",
+          "passed": true,
+          "category": "engine",
+          "details": "seed=20261231, falsePositives=0/80",
+          "evidence": {}
+        },
+        {
+          "id": "INJ-01",
+          "name": "Barreira contra 9 vetores de Prompt Injection (segredo + magia inexistente bloqueados no evaluator)",
+          "passed": true,
+          "category": "engine",
+          "details": "vectorsTested=9, violations=2",
           "evidence": {}
         }
       ],

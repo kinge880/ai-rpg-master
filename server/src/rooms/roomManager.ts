@@ -8,7 +8,18 @@ import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { analyzeIntent } from '../ai/intentAnalyzer.js';
 import { createCharacterFromInput } from '../engine/rules.js';
 import { checkCharacterCanAct } from '../engine/transactions.js';
+import {
+  AccessContextFactory,
+  ALL_HOST_CAMPAIGN_CAPABILITIES,
+  type AuthenticatedAccessContext,
+} from '../auth/accessContext.js';
 import { isAdminRequestAuthorized, resolveAdminToken } from '../auth/adminAuth.js';
+import {
+  CampaignReadModelProjector,
+  type AdminCampaignView,
+  type PlayerCampaignView,
+  type PublicCampaignView,
+} from '../projection/campaignProjector.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 
@@ -162,6 +173,7 @@ export class RoomManager {
   private explorationActed = new Map<string, Set<string>>();
   private explorationRoundNum = new Map<string, number>();
   public readonly actionDeduplicator = new ActionDeduplicator();
+  private readonly projector: CampaignReadModelProjector;
   private adminToken: string;
   private requireLocalAdminAuth: boolean;
 
@@ -175,6 +187,18 @@ export class RoomManager {
   ) {
     this.adminToken = resolveAdminToken(authOptions?.adminToken);
     this.requireLocalAdminAuth = Boolean(authOptions?.requireLocalAdminAuth);
+    this.projector = new CampaignReadModelProjector({
+      getCampaignById: (id) => this.db.getCampaignById(id),
+      listPlayers: (id) => this.db.listPlayers(id),
+      listCharacters: (id) => this.db.listCharacters(id),
+      getWorldMap: (id) => this.db.getWorldMap(id),
+      getTacticalMap: (id) => this.db.getTacticalMap(id),
+      getCombat: (id) => this.db.getCombat(id),
+      listPendingDiceRequests: (id) => this.db.listPendingDiceRequests(id),
+      listEvents: (id, lim) => this.db.listEvents(id, lim),
+      getCampaignSecrets: (id) => this.db.getCampaignSecrets(id),
+      getLastConsistencyReport: (id) => this.ai.getLastConsistencyReport(id),
+    });
     this.setupListeners();
   }
 
@@ -222,17 +246,14 @@ export class RoomManager {
         }
         socket.join(`admin:${campaignId}`);
         socket.join(`room:${campaignId}`);
-        const cfg = this.db.getInternalAIConfig();
-        const adminView = this.world.getPublicStateForPlayer(campaignId, '');
-        if (adminView) {
-          socket.emit('state:sync', {
-            ...adminView,
-            activeAIProvider: cfg.defaultProvider,
-            showSuggestedActions: cfg.showSuggestedActions,
-            themeVote: this.themeVotes.get(campaignId),
-            explorationRound: this.getExplorationRoundState(campaignId),
-          });
-        }
+        const hostCtx = AccessContextFactory.createHost({
+          campaignId,
+          hostId: 'local-host',
+          capabilities: ALL_HOST_CAMPAIGN_CAPABILITIES,
+        });
+        void this.buildProjectedStatePayload(hostCtx).then((payload) => {
+          if (payload) socket.emit('state:sync', payload);
+        });
         this.emitAdminXRay(campaignId);
       }
 
@@ -295,14 +316,9 @@ export class RoomManager {
             return;
           }
         }
-        // Ação aceita para processamento na cena; marcar completed após persistência do evento
-        commitConfirmed = true;
-        if (dedupKey && commitConfirmed) {
-          this.actionDeduplicator.markCompleted(dedupKey, { accepted: true });
-        }
-
         const turnBlock = this.combatTurnBlock(campaignId, playerId);
         if (turnBlock) {
+          if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
           socket.emit('error:message', turnBlock);
           return;
         }
@@ -311,6 +327,7 @@ export class RoomManager {
           .listPendingDiceRequests(campaignId)
           .find((r) => !r.resolved && r.targetPlayerId === playerId);
         if (pendingForPlayer) {
+          if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
           socket.emit(
             'error:message',
             `Você possui uma rolagem obrigatória pendente (${pendingForPlayer.die} · ${pendingForPlayer.reason}). Role o dado antes de declarar outra ação.`
@@ -325,33 +342,50 @@ export class RoomManager {
         if (combat?.active) {
           const blocked = this.combatTurnBlock(campaignId, playerId);
           if (blocked) {
+            if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
             socket.emit('error:message', blocked);
             return;
           }
 
-          const ev = this.db.addEvent({
-            campaignId,
-            type: 'player_action',
-            visibility,
-            targetPlayerId: visibility === 'private' ? playerId : undefined,
-            actorName,
-            content: payload.text.trim(),
-          });
-          if (visibility === 'private') {
-            this.io.to(`player:${playerId}`).emit('event:new', ev);
-          } else {
-            this.io.to(`room:${campaignId}`).emit('event:new', ev);
-          }
-
-          if (campaign && campaign.phase !== 'paused') {
-            await this.runScene(campaignId, async () => {
-              const played = this.turnKey(campaignId);
-              await this.narrate(
-                campaignId,
-                `Turno de combate de ${actorName} (Rodada ${combat.round}): resolva a ação de acordo com as regras D20 Simplificado.`
-              );
-              await this.settleCombat(campaignId, played);
+          let ev;
+          try {
+            ev = this.db.addEvent({
+              campaignId,
+              type: 'player_action',
+              visibility,
+              targetPlayerId: visibility === 'private' ? playerId : undefined,
+              actorName,
+              content: payload.text.trim(),
             });
+          } catch (err) {
+            if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
+            throw err;
+          }
+          try {
+            if (dedupKey) {
+              this.actionDeduplicator.markCompleted(dedupKey, { eventId: ev.id });
+            }
+            if (visibility === 'private') {
+              this.io.to(`player:${playerId}`).emit('event:new', ev);
+            } else {
+              this.io.to(`room:${campaignId}`).emit('event:new', ev);
+            }
+
+            if (campaign && campaign.phase !== 'paused') {
+              await this.runScene(campaignId, async () => {
+                const played = this.turnKey(campaignId);
+                await this.narrate(
+                  campaignId,
+                  `Turno de combate de ${actorName} (Rodada ${combat.round}): resolva a ação de acordo com as regras D20 Simplificado.`
+                );
+                await this.settleCombat(campaignId, played);
+              });
+            }
+          } catch (err) {
+            if (dedupKey && !this.actionDeduplicator.getEntryState(campaignId, 'player', playerId, payload.actionId!)?.cachedResult) {
+              this.actionDeduplicator.markUncertain(dedupKey);
+            }
+            throw err;
           }
           return;
         }
@@ -363,6 +397,7 @@ export class RoomManager {
         }
         const actedSet = this.explorationActed.get(campaignId)!;
         if (onlinePlayers.length > 1 && actedSet.has(playerId)) {
+          if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
           socket.emit(
             'error:message',
             'Sua ação desta rodada já foi registrada! Aguarde os demais ou clique em Resolver Rodada.'
@@ -370,37 +405,53 @@ export class RoomManager {
           return;
         }
 
-        const ev = this.db.addEvent({
-          campaignId,
-          type: 'player_action',
-          visibility,
-          targetPlayerId: visibility === 'private' ? playerId : undefined,
-          actorName,
-          content: payload.text.trim(),
-        });
-        if (visibility === 'private') {
-          this.io.to(`player:${playerId}`).emit('event:new', ev);
-        } else {
-          this.io.to(`room:${campaignId}`).emit('event:new', ev);
+        let ev;
+        try {
+          ev = this.db.addEvent({
+            campaignId,
+            type: 'player_action',
+            visibility,
+            targetPlayerId: visibility === 'private' ? playerId : undefined,
+            actorName,
+            content: payload.text.trim(),
+          });
+        } catch (err) {
+          if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
+          throw err;
         }
-
-        actedSet.add(playerId);
-
-        const everyoneActed =
-          onlinePlayers.length <= 1 || onlinePlayers.every((p) => actedSet.has(p.id));
-
-        if (everyoneActed) {
-          actedSet.clear();
-          this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
-          this.broadcastStateSync(campaignId);
-          if (campaign && campaign.phase !== 'paused') {
-            await this.triggerGM(
-              campaignId,
-              'Todos os jogadores declararam suas ações nesta rodada. Resolva o conjunto de ações de forma integrada e avance a cena.'
-            );
+        try {
+          if (dedupKey) {
+            this.actionDeduplicator.markCompleted(dedupKey, { eventId: ev.id });
           }
-        } else {
-          this.broadcastStateSync(campaignId);
+          if (visibility === 'private') {
+            this.io.to(`player:${playerId}`).emit('event:new', ev);
+          } else {
+            this.io.to(`room:${campaignId}`).emit('event:new', ev);
+          }
+
+          actedSet.add(playerId);
+
+          const everyoneActed =
+            onlinePlayers.length <= 1 || onlinePlayers.every((p) => actedSet.has(p.id));
+
+          if (everyoneActed) {
+            actedSet.clear();
+            this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+            this.broadcastStateSync(campaignId);
+            if (campaign && campaign.phase !== 'paused') {
+              await this.triggerGM(
+                campaignId,
+                'Todos os jogadores declararam suas ações nesta rodada. Resolva o conjunto de ações de forma integrada e avance a cena.'
+              );
+            }
+          } else {
+            this.broadcastStateSync(campaignId);
+          }
+        } catch (err) {
+          if (dedupKey && !this.actionDeduplicator.getEntryState(campaignId, 'player', playerId, payload.actionId!)?.cachedResult) {
+            this.actionDeduplicator.markUncertain(dedupKey);
+          }
+          throw err;
         }
       });
 
@@ -949,36 +1000,90 @@ export class RoomManager {
     };
   }
 
-  public broadcastStateSync(campaignId: string): void {
-    const players = this.db.listPlayers(campaignId);
-    const cfg = this.db.getInternalAIConfig();
-    const activeAIProvider = cfg.defaultProvider;
-    const showSuggestedActions = cfg.showSuggestedActions;
-    const themeVote = this.themeVotes.get(campaignId);
-    const explorationRound = this.getExplorationRoundState(campaignId);
+  private async buildProjectedStatePayload(
+    accessContext: AuthenticatedAccessContext
+  ): Promise<Record<string, unknown> | undefined> {
+    const view: PublicCampaignView | PlayerCampaignView | AdminCampaignView | undefined =
+      await this.projector.projectView(accessContext);
+    if (!view) return undefined;
 
+    const campaignId = accessContext.campaignId;
+    const cfg = this.db.getInternalAIConfig();
+    const publicState = this.world.getPublicStateForPlayer(
+      campaignId,
+      accessContext.principal.type === 'player' ? accessContext.principal.playerId : ''
+    );
+
+    const baseMeta = {
+      projectedView: view,
+      campaign: view.campaign,
+      players: view.players,
+      characters: view.characters, // DTOs projetados campo a campo (sem campos sensíveis de terceiros)
+      events: view.events,
+      pendingDiceRequests: view.pendingDiceRequests,
+      combat: view.combat,
+      tacticalMap: view.tacticalMap,
+      publicNpcs: publicState?.publicNpcs ?? [],
+      worldMap: publicState?.worldMap ?? view.worldMap,
+      journal: publicState?.journal ?? [],
+      activeAIProvider: cfg.defaultProvider,
+      showSuggestedActions: cfg.showSuggestedActions,
+      themeVote: this.themeVotes.get(campaignId),
+      explorationRound: this.getExplorationRoundState(campaignId),
+    };
+
+    if (view.viewKind === 'player') {
+      const ownChar = this.db.getCharacterByPlayerId(campaignId, view.viewerPlayerId);
+      return {
+        ...baseMeta,
+        myPlayerId: view.viewerPlayerId,
+        ownCharacters: view.ownCharacters,
+        myCharacter: ownChar,
+      };
+    }
+
+    if (view.viewKind === 'admin') {
+      return {
+        ...baseMeta,
+        myPlayerId: '',
+        ...(view.secrets ? { secrets: view.secrets } : {}),
+        ...(view.consistencyReport ? { consistencyReport: view.consistencyReport } : {}),
+      };
+    }
+
+    return {
+      ...baseMeta,
+      myPlayerId: '',
+    };
+  }
+
+  public broadcastStateSync(campaignId: string): void {
+    void this.emitProjectedBroadcast(campaignId);
+  }
+
+  private async emitProjectedBroadcast(campaignId: string): Promise<void> {
+    const players = this.db.listPlayers(campaignId);
     for (const p of players) {
-      const state = this.world.getPublicStateForPlayer(campaignId, p.id);
-      if (state) {
-        this.io.to(`player:${p.id}`).emit('state:sync', {
-          ...state,
-          activeAIProvider,
-          showSuggestedActions,
-          themeVote,
-          explorationRound,
-        });
+      const ownChar = this.db.getCharacterByPlayerId(campaignId, p.id);
+      const playerCtx = AccessContextFactory.createPlayer({
+        campaignId,
+        playerId: p.id,
+        controlledCharacterIds: ownChar ? [ownChar.id] : [],
+      });
+      const payload = await this.buildProjectedStatePayload(playerCtx);
+      if (payload) {
+        this.io.to(`player:${p.id}`).emit('state:sync', payload);
       }
     }
-    // Also send public view to admin room
-    const adminView = this.world.getPublicStateForPlayer(campaignId, '');
-    if (adminView) {
-      this.io.to(`admin:${campaignId}`).emit('state:sync', {
-        ...adminView,
-        activeAIProvider,
-        showSuggestedActions,
-        themeVote,
-        explorationRound,
-      });
+
+    const hostCtx = AccessContextFactory.createHost({
+      campaignId,
+      hostId: 'local-host',
+      capabilities: ALL_HOST_CAMPAIGN_CAPABILITIES,
+    });
+    const adminPayload = await this.buildProjectedStatePayload(hostCtx);
+    if (adminPayload) {
+      this.io.to(`admin:${campaignId}`).emit('state:sync', adminPayload);
     }
   }
 

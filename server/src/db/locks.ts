@@ -9,6 +9,7 @@ export interface LockFilePayload {
   hostname: string;
   startedAtUtc: string;
   ownerRole: 'server' | 'migrator';
+  lockNonce: string;
   targetVersion?: number;
 }
 
@@ -27,6 +28,7 @@ function isLocalProcessAlive(pid: number): boolean {
 
 export class ExclusiveFileLock {
   private acquired = false;
+  private ownedNonce?: string;
 
   constructor(
     public readonly lockPath: string,
@@ -34,58 +36,19 @@ export class ExclusiveFileLock {
     private readonly targetVersion?: number
   ) {}
 
-  public acquire(): void {
-    if (this.acquired) return;
-    fs.mkdirSync(path.dirname(this.lockPath), { recursive: true });
-    const payload: LockFilePayload = {
+  private buildPayload(): LockFilePayload {
+    return {
       pid: process.pid,
       processStartTime: PROCESS_START_TIME_ISO,
       hostname: os.hostname(),
       startedAtUtc: new Date().toISOString(),
       ownerRole: this.ownerRole,
+      lockNonce: crypto.randomUUID(),
       ...(this.targetVersion !== undefined ? { targetVersion: this.targetVersion } : {}),
     };
+  }
 
-    try {
-      const fd = fs.openSync(this.lockPath, 'wx');
-      try {
-        fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      this.acquired = true;
-      return;
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== 'EEXIST') {
-        throw err;
-      }
-    }
-
-    // Lock já existe: verificar se pertence a processo morto no mesmo host.
-    // Regra de segurança: é PROIBIDO remover lock cujo proprietário não possa ser verificado com segurança.
-    let existing: Partial<LockFilePayload> | null = null;
-    try {
-      existing = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
-    } catch {
-      throw new Error(`LOCK_HELD_UNVERIFIABLE: ${this.lockPath} existe e não pôde ser verificado.`);
-    }
-
-    if (!existing || existing.hostname !== os.hostname() || typeof existing.pid !== 'number') {
-      throw new Error(
-        `LOCK_HELD_FOREIGN_OR_UNVERIFIABLE: ${this.lockPath} pertence a outro host ou proprietário não verificável.`
-      );
-    }
-
-    if (isLocalProcessAlive(existing.pid)) {
-      throw new Error(
-        `LOCK_HELD: ${this.lockPath} está ativo (pid=${existing.pid}, role=${existing.ownerRole ?? 'unknown'}).`
-      );
-    }
-
-    // Proprietário local comprovadamente morto: remover lock abandonado e tentar novamente uma vez.
-    fs.unlinkSync(this.lockPath);
+  private writeExclusiveLock(payload: LockFilePayload): void {
     const fd = fs.openSync(this.lockPath, 'wx');
     try {
       fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8');
@@ -94,6 +57,92 @@ export class ExclusiveFileLock {
       fs.closeSync(fd);
     }
     this.acquired = true;
+    this.ownedNonce = payload.lockNonce;
+  }
+
+  public acquire(): void {
+    if (this.acquired) return;
+    fs.mkdirSync(path.dirname(this.lockPath), { recursive: true });
+    const payload = this.buildPayload();
+
+    try {
+      this.writeExclusiveLock(payload);
+      return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'EEXIST') {
+        throw err;
+      }
+    }
+
+    // Lock já existe: usar lock auxiliar atômico de recuperação (.recover.lock) para evitar corrida entre 2 recuperadores
+    const recoverLockPath = `${this.lockPath}.recover.lock`;
+    let recoverFd: number;
+    try {
+      recoverFd = fs.openSync(recoverLockPath, 'wx');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'EEXIST') {
+        throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: recuperação concorrente já em andamento para ${this.lockPath}.`);
+      }
+      throw err;
+    }
+
+    try {
+      fs.writeFileSync(recoverFd, JSON.stringify({ pid: process.pid, processStartTime: PROCESS_START_TIME_ISO }), 'utf8');
+      fs.closeSync(recoverFd);
+
+      let existing: Partial<LockFilePayload> | null = null;
+      try {
+        existing = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
+      } catch (readErr: unknown) {
+        if ((readErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+          // O proprietário acabou de liberar o lock normalmente; tentar adquirir
+          this.writeExclusiveLock(payload);
+          return;
+        }
+        throw new Error(`LOCK_HELD_UNVERIFIABLE: ${this.lockPath} existe e não pôde ser verificado.`);
+      }
+
+      if (
+        !existing ||
+        existing.hostname !== os.hostname() ||
+        typeof existing.pid !== 'number' ||
+        typeof existing.processStartTime !== 'string' ||
+        typeof existing.lockNonce !== 'string'
+      ) {
+        throw new Error(
+          `LOCK_HELD_FOREIGN_OR_UNVERIFIABLE: ${this.lockPath} pertence a outro host ou proprietário não verificável.`
+        );
+      }
+
+      if (existing.pid === process.pid && existing.processStartTime === PROCESS_START_TIME_ISO) {
+        throw new Error(
+          `LOCK_HELD: ${this.lockPath} está ativo no processo atual (pid=${existing.pid}, role=${existing.ownerRole ?? 'unknown'}).`
+        );
+      }
+
+      if (isLocalProcessAlive(existing.pid)) {
+        throw new Error(
+          `LOCK_HELD: ${this.lockPath} está ativo (pid=${existing.pid}, role=${existing.ownerRole ?? 'unknown'}).`
+        );
+      }
+
+      // Confirmar o mesmo lockNonce antes de remover o lock abandonado
+      const reRead = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
+      if (reRead.lockNonce !== existing.lockNonce) {
+        throw new Error(`LOCK_HELD: ${this.lockPath} mudou de proprietário durante a verificação.`);
+      }
+
+      fs.unlinkSync(this.lockPath);
+      this.writeExclusiveLock(payload);
+    } finally {
+      try {
+        if (fs.existsSync(recoverLockPath)) fs.unlinkSync(recoverLockPath);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   public release(): void {
@@ -102,7 +151,11 @@ export class ExclusiveFileLock {
       if (fs.existsSync(this.lockPath)) {
         const raw = fs.readFileSync(this.lockPath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<LockFilePayload>;
-        if (parsed.pid === process.pid && parsed.hostname === os.hostname()) {
+        if (
+          parsed.pid === process.pid &&
+          parsed.hostname === os.hostname() &&
+          (!this.ownedNonce || parsed.lockNonce === this.ownedNonce)
+        ) {
           fs.unlinkSync(this.lockPath);
         }
       }
@@ -110,6 +163,7 @@ export class ExclusiveFileLock {
       // Melhor esforço na liberação do próprio lock
     } finally {
       this.acquired = false;
+      this.ownedNonce = undefined;
     }
   }
 

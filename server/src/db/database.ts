@@ -25,6 +25,22 @@ import type {
   WorldMapState,
 } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
+import {
+  assertCampaignId,
+  assertTrustedAccessContext,
+  assertTrustedGlobalAdminAccessContext,
+  type AuthenticatedAccessContext,
+  CAMPAIGN_CAPABILITIES,
+  canReadPrivateMemory,
+  GLOBAL_CAPABILITIES,
+  type GlobalAdminAccessContext,
+  hasCampaignCapability,
+  hasGlobalCapability,
+  type MemoryRecipientPrincipalType,
+} from '../auth/accessContext.js';
+import { ExclusiveFileLock, getWriterLockPath } from './locks.js';
+import { applyPhaseBMigrationInConnection, verifyOrRecoverMigrationStateOnStartup } from './migrations.js';
+import { CampaignLifecycleGuard } from './lifecycleGuard.js';
 
 export type CampaignMemoryType = 'working' | 'episodic' | 'semantic' | 'relational' | 'procedural';
 export type CampaignMemoryStatus = 'confirmed' | 'reported' | 'rumor' | 'belief' | 'hypothesis' | 'contested';
@@ -49,6 +65,8 @@ export interface CampaignMemoryRecord {
   sourceEventIds: string[];
   visibility: CampaignMemoryVisibility;
   knownBy: string[];
+  recipientPrincipalType?: MemoryRecipientPrincipalType;
+  recipientPrincipalId?: string;
   importance: number;
   confidence: number;
   validFrom: string;
@@ -91,220 +109,52 @@ function maskKey(key: string): string | undefined {
 }
 
 export class GameDatabase {
-  public db: DatabaseSyncType;
+  public db!: DatabaseSyncType;
+  public readonly dbPath: string;
+  public readonly lifecycleGuard: CampaignLifecycleGuard;
+  private writerLock?: ExclusiveFileLock;
 
   constructor(dbPath: string = path.join(process.cwd(), 'data', 'rpg.db')) {
+    this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      this.writerLock = new ExclusiveFileLock(getWriterLockPath(dbPath), 'server');
+      this.writerLock.acquire();
+      try {
+        verifyOrRecoverMigrationStateOnStartup(dbPath);
+      } catch (err) {
+        this.writerLock.release();
+        throw err;
+      }
     }
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.initSchema();
+    try {
+      this.db = new DatabaseSync(dbPath);
+      this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.initSchema();
+      this.lifecycleGuard = new CampaignLifecycleGuard(this.db);
+      this.lifecycleGuard.recoverInterruptedTransitions();
+    } catch (err) {
+      try {
+        this.db?.close();
+      } catch {
+        // ignore
+      }
+      this.writerLock?.release();
+      throw err;
+    }
   }
 
   public close(): void {
-    this.db.close();
+    try {
+      this.db.close();
+    } finally {
+      this.writerLock?.release();
+    }
   }
 
   private initSchema(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS campaigns (
-        id TEXT PRIMARY KEY,
-        room_code TEXT UNIQUE NOT NULL,
-        title TEXT NOT NULL,
-        theme TEXT NOT NULL DEFAULT 'Fantasia Sombria',
-        phase TEXT NOT NULL DEFAULT 'session_zero',
-        current_scene TEXT NOT NULL DEFAULT 'Prólogo — A Taverna do Crepúsculo',
-        atmosphere TEXT NOT NULL DEFAULT 'Misteriosa e acolhedora',
-        objectives_json TEXT NOT NULL DEFAULT '[]',
-        tension_level INTEGER NOT NULL DEFAULT 1,
-        scene_image_url TEXT,
-        scene_image_prompt TEXT,
-        suggested_actions_json TEXT NOT NULL DEFAULT '[]',
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS campaign_secrets (
-        campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE,
-        world_bible TEXT NOT NULL DEFAULT '',
-        narrative_plan_json TEXT NOT NULL DEFAULT '{}'
-      );
-
-      CREATE TABLE IF NOT EXISTS players (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        session_token TEXT NOT NULL,
-        online INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS characters (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
-        data_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS entities (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        data_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS world_maps (
-        campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE,
-        data_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS tactical_maps (
-        campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE,
-        data_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS combats (
-        campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE,
-        data_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS dice_requests (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        data_json TEXT NOT NULL,
-        resolved INTEGER NOT NULL DEFAULT 0
-      );
-
-      CREATE TABLE IF NOT EXISTS events (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        type TEXT NOT NULL,
-        visibility TEXT NOT NULL,
-        target_player_id TEXT,
-        actor_name TEXT,
-        content TEXT NOT NULL,
-        metadata_json TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS memory_summaries (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        summary TEXT NOT NULL,
-        up_to_event_id TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS ai_usage_logs (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL,
-        provider TEXT NOT NULL,
-        model TEXT NOT NULL,
-        role TEXT NOT NULL,
-        input_tokens INTEGER NOT NULL DEFAULT 0,
-        output_tokens INTEGER NOT NULL DEFAULT 0,
-        latency_ms INTEGER NOT NULL DEFAULT 0,
-        error TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS app_config (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS ai_key_pool (
-        id TEXT PRIMARY KEY,
-        provider TEXT NOT NULL,
-        label TEXT NOT NULL,
-        api_key TEXT NOT NULL,
-        active INTEGER NOT NULL DEFAULT 1,
-        cooldown_until TEXT,
-        total_requests INTEGER NOT NULL DEFAULT 0,
-        total_errors INTEGER NOT NULL DEFAULT 0,
-        last_error TEXT,
-        last_used_at TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS campaign_memories (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        memory_type TEXT NOT NULL,
-        subject TEXT NOT NULL,
-        predicate TEXT NOT NULL,
-        object TEXT NOT NULL,
-        aliases TEXT NOT NULL DEFAULT '',
-        content TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'confirmed',
-        source_event_ids_json TEXT NOT NULL DEFAULT '[]',
-        visibility TEXT NOT NULL DEFAULT 'public',
-        known_by_json TEXT NOT NULL DEFAULT '[]',
-        importance REAL NOT NULL DEFAULT 0.5,
-        confidence REAL NOT NULL DEFAULT 1.0,
-        valid_from TEXT NOT NULL,
-        valid_to TEXT,
-        supersedes_id TEXT,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_campaign_memories_camp ON campaign_memories(campaign_id, valid_to);
-      CREATE INDEX IF NOT EXISTS idx_campaign_memories_subject ON campaign_memories(campaign_id, subject);
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-        content,
-        actor_name,
-        campaign_id UNINDEXED,
-        event_id UNINDEXED
-      );
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS campaign_memories_fts USING fts5(
-        content,
-        subject,
-        aliases,
-        campaign_id UNINDEXED,
-        memory_id UNINDEXED
-      );
-
-      CREATE TABLE IF NOT EXISTS memory_telemetry (
-        id TEXT PRIMARY KEY,
-        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
-        payload_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_memory_telemetry_camp ON memory_telemetry(campaign_id, created_at);
-    `);
-
-    // Backfill events_fts if migrating an existing DB with prior events
-    try {
-      const ftsCount = toPlain<{ cnt: number }>(this.db.prepare('SELECT COUNT(*) as cnt FROM events_fts').get()).cnt;
-      if (ftsCount === 0) {
-        const existingEvents = this.db.prepare('SELECT id, campaign_id, actor_name, content FROM events').all();
-        const ins = this.db.prepare(
-          'INSERT INTO events_fts (content, actor_name, campaign_id, event_id) VALUES (?, ?, ?, ?)'
-        );
-        for (const row of existingEvents) {
-          const e = toPlain<{ id: string; campaign_id: string; actor_name: string | null; content: string }>(row);
-          ins.run(e.content, e.actor_name ?? '', e.campaign_id, e.id);
-        }
-      }
-    } catch {
-      // Non-fatal
-    }
-
-    // Safe migrations for existing databases
-    const migrations = [
-      "ALTER TABLE campaigns ADD COLUMN public_briefing TEXT DEFAULT ''",
-      "ALTER TABLE campaigns ADD COLUMN content_limits TEXT DEFAULT ''",
-      'ALTER TABLE players ADD COLUMN ready INTEGER NOT NULL DEFAULT 0',
-    ];
-    for (const sql of migrations) {
-      try {
-        this.db.exec(sql);
-      } catch {
-        // Column already exists
-      }
-    }
+    applyPhaseBMigrationInConnection(this.db);
   }
 
   // --- App Config ---
@@ -607,9 +457,12 @@ export class GameDatabase {
   }
 
   public deleteCampaign(campaignId: string): boolean {
-    this.db.prepare('DELETE FROM ai_usage_logs WHERE campaign_id = ?').run(campaignId);
-    const res = this.db.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId);
-    return Number(res.changes || 0) > 0;
+    const cid = assertCampaignId(campaignId);
+    const exists = this.getCampaignById(cid);
+    if (!exists) return false;
+    const token = this.lifecycleGuard.beginDelete(cid);
+    this.lifecycleGuard.completeDelete(token);
+    return true;
   }
 
   public updateCampaignMeta(
@@ -629,7 +482,8 @@ export class GameDatabase {
       suggestedActions: string[];
     }>
   ): void {
-    const current = this.getCampaignById(campaignId);
+    const cid = assertCampaignId(campaignId);
+    const current = this.getCampaignById(cid);
     if (!current) return;
     this.db
       .prepare(
@@ -752,61 +606,97 @@ export class GameDatabase {
     });
   }
 
-  public setPlayerOnline(playerId: string, online: boolean): void {
-    this.db.prepare('UPDATE players SET online = ? WHERE id = ?').run(online ? 1 : 0, playerId);
+  public setPlayerOnline(campaignId: string, playerId: string, online: boolean): void {
+    const cid = assertCampaignId(campaignId);
+    this.db
+      .prepare('UPDATE players SET online = ? WHERE campaign_id = ? AND id = ?')
+      .run(online ? 1 : 0, cid, playerId);
   }
 
-  public setPlayerReady(playerId: string, ready: boolean): void {
-    this.db.prepare('UPDATE players SET ready = ? WHERE id = ?').run(ready ? 1 : 0, playerId);
+  public setPlayerReady(campaignId: string, playerId: string, ready: boolean): void {
+    const cid = assertCampaignId(campaignId);
+    this.db
+      .prepare('UPDATE players SET ready = ? WHERE campaign_id = ? AND id = ?')
+      .run(ready ? 1 : 0, cid, playerId);
+  }
+
+  public deletePlayer(campaignId: string, playerId: string, injectFailureBeforeDelete = false): boolean {
+    const cid = assertCampaignId(campaignId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare('UPDATE events SET target_player_id = NULL WHERE campaign_id = ? AND target_player_id = ?')
+        .run(cid, playerId);
+      if (injectFailureBeforeDelete) {
+        throw new Error('INJECTED_PLAYER_DELETE_FAILURE');
+      }
+      const res = this.db.prepare('DELETE FROM players WHERE campaign_id = ? AND id = ?').run(cid, playerId);
+      this.db.exec('COMMIT');
+      return Number(res.changes || 0) > 0;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
   }
 
   // --- Characters ---
   public saveCharacter(character: Character): void {
+    const cid = assertCampaignId(character.campaignId);
     this.db
       .prepare(
-        'INSERT INTO characters (id, campaign_id, player_id, data_json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json'
+        'INSERT INTO characters (id, campaign_id, player_id, data_json) VALUES (?, ?, ?, ?) ON CONFLICT(campaign_id, id) DO UPDATE SET data_json = excluded.data_json'
       )
-      .run(character.id, character.campaignId, character.playerId, JSON.stringify(character));
+      .run(character.id, cid, character.playerId, JSON.stringify(character));
   }
 
   public getCharacterByPlayerId(campaignId: string, playerId: string): Character | undefined {
+    const cid = assertCampaignId(campaignId);
     const row = this.db
       .prepare('SELECT data_json FROM characters WHERE campaign_id = ? AND player_id = ?')
-      .get(campaignId, playerId);
+      .get(cid, playerId);
     if (!row) return undefined;
     const r = toPlain<{ data_json: string }>(row);
     return JSON.parse(r.data_json) as Character;
   }
 
-  public getCharacterById(id: string): Character | undefined {
-    const row = this.db.prepare('SELECT data_json FROM characters WHERE id = ?').get(id);
+  public getCharacterById(campaignId: string, id: string): Character | undefined {
+    const cid = assertCampaignId(campaignId);
+    const row = this.db.prepare('SELECT data_json FROM characters WHERE campaign_id = ? AND id = ?').get(cid, id);
     if (!row) return undefined;
     const r = toPlain<{ data_json: string }>(row);
     return JSON.parse(r.data_json) as Character;
   }
 
   public listCharacters(campaignId: string): Character[] {
-    const rows = this.db.prepare('SELECT data_json FROM characters WHERE campaign_id = ?').all(campaignId);
+    const cid = assertCampaignId(campaignId);
+    const rows = this.db.prepare('SELECT data_json FROM characters WHERE campaign_id = ?').all(cid);
     return rows.map((row) => JSON.parse(toPlain<{ data_json: string }>(row).data_json) as Character);
   }
 
   // --- NPCs / Entities ---
   public saveNPC(npc: NPCEntity): void {
+    const cid = assertCampaignId(npc.campaignId);
     this.db
       .prepare(
-        'INSERT INTO entities (id, campaign_id, data_json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json'
+        'INSERT INTO entities (id, campaign_id, data_json) VALUES (?, ?, ?) ON CONFLICT(campaign_id, id) DO UPDATE SET data_json = excluded.data_json'
       )
-      .run(npc.id, npc.campaignId, JSON.stringify(npc));
+      .run(npc.id, cid, JSON.stringify(npc));
   }
 
   public listNPCs(campaignId: string): NPCEntity[] {
-    const rows = this.db.prepare('SELECT data_json FROM entities WHERE campaign_id = ?').all(campaignId);
+    const cid = assertCampaignId(campaignId);
+    const rows = this.db.prepare('SELECT data_json FROM entities WHERE campaign_id = ?').all(cid);
     return rows.map((row) => JSON.parse(toPlain<{ data_json: string }>(row).data_json) as NPCEntity);
   }
 
   // --- Maps & Combat ---
   public getWorldMap(campaignId: string): WorldMapState {
-    const row = this.db.prepare('SELECT data_json FROM world_maps WHERE campaign_id = ?').get(campaignId);
+    const cid = assertCampaignId(campaignId);
+    const row = this.db.prepare('SELECT data_json FROM world_maps WHERE campaign_id = ?').get(cid);
     if (!row) {
       return { title: 'Mapa da Campanha', theme: '', nodes: [], routes: [] };
     }
@@ -814,68 +704,77 @@ export class GameDatabase {
   }
 
   public saveWorldMap(campaignId: string, map: WorldMapState): void {
+    const cid = assertCampaignId(campaignId);
     this.db
       .prepare(
         'INSERT INTO world_maps (campaign_id, data_json) VALUES (?, ?) ON CONFLICT(campaign_id) DO UPDATE SET data_json = excluded.data_json'
       )
-      .run(campaignId, JSON.stringify(map));
+      .run(cid, JSON.stringify(map));
   }
 
   public getTacticalMap(campaignId: string): TacticalMapState | undefined {
-    const row = this.db.prepare('SELECT data_json FROM tactical_maps WHERE campaign_id = ?').get(campaignId);
+    const cid = assertCampaignId(campaignId);
+    const row = this.db.prepare('SELECT data_json FROM tactical_maps WHERE campaign_id = ?').get(cid);
     if (!row) return undefined;
     return JSON.parse(toPlain<{ data_json: string }>(row).data_json) as TacticalMapState;
   }
 
   public saveTacticalMap(campaignId: string, map: TacticalMapState): void {
+    const cid = assertCampaignId(campaignId);
     this.db
       .prepare(
         'INSERT INTO tactical_maps (campaign_id, data_json) VALUES (?, ?) ON CONFLICT(campaign_id) DO UPDATE SET data_json = excluded.data_json'
       )
-      .run(campaignId, JSON.stringify(map));
+      .run(cid, JSON.stringify(map));
   }
 
   public getCombat(campaignId: string): CombatState | undefined {
-    const row = this.db.prepare('SELECT data_json FROM combats WHERE campaign_id = ?').get(campaignId);
+    const cid = assertCampaignId(campaignId);
+    const row = this.db.prepare('SELECT data_json FROM combats WHERE campaign_id = ?').get(cid);
     if (!row) return undefined;
     return JSON.parse(toPlain<{ data_json: string }>(row).data_json) as CombatState;
   }
 
   public saveCombat(campaignId: string, combat: CombatState): void {
+    const cid = assertCampaignId(campaignId);
     this.db
       .prepare(
         'INSERT INTO combats (campaign_id, data_json) VALUES (?, ?) ON CONFLICT(campaign_id) DO UPDATE SET data_json = excluded.data_json'
       )
-      .run(campaignId, JSON.stringify(combat));
+      .run(cid, JSON.stringify(combat));
   }
 
   // --- Dice Requests ---
   public saveDiceRequest(req: DiceRollRequest): void {
+    const cid = assertCampaignId(req.campaignId);
     this.db
       .prepare(
-        'INSERT INTO dice_requests (id, campaign_id, data_json, resolved) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json, resolved = excluded.resolved'
+        'INSERT INTO dice_requests (id, campaign_id, data_json, resolved) VALUES (?, ?, ?, ?) ON CONFLICT(campaign_id, id) DO UPDATE SET data_json = excluded.data_json, resolved = excluded.resolved'
       )
-      .run(req.id, req.campaignId, JSON.stringify(req), req.resolved ? 1 : 0);
+      .run(req.id, cid, JSON.stringify(req), req.resolved ? 1 : 0);
   }
 
-  public getDiceRequest(id: string): DiceRollRequest | undefined {
-    const row = this.db.prepare('SELECT data_json FROM dice_requests WHERE id = ?').get(id);
+  public getDiceRequest(campaignId: string, id: string): DiceRollRequest | undefined {
+    const cid = assertCampaignId(campaignId);
+    const row = this.db.prepare('SELECT data_json FROM dice_requests WHERE campaign_id = ? AND id = ?').get(cid, id);
     if (!row) return undefined;
     return JSON.parse(toPlain<{ data_json: string }>(row).data_json) as DiceRollRequest;
   }
 
   public listPendingDiceRequests(campaignId: string): DiceRollRequest[] {
+    const cid = assertCampaignId(campaignId);
     const rows = this.db
       .prepare('SELECT data_json FROM dice_requests WHERE campaign_id = ? AND resolved = 0')
-      .all(campaignId);
+      .all(cid);
     return rows.map((row) => JSON.parse(toPlain<{ data_json: string }>(row).data_json) as DiceRollRequest);
   }
 
   // --- Events & Memory Summaries ---
   public addEvent(event: Omit<GameEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }): GameEvent {
+    const cid = assertCampaignId(event.campaignId);
     const full: GameEvent = {
       id: event.id || crypto.randomUUID(),
-      campaignId: event.campaignId,
+      campaignId: cid,
       type: event.type,
       visibility: event.visibility,
       targetPlayerId: event.targetPlayerId,
@@ -900,13 +799,6 @@ export class GameDatabase {
         full.metadata ? JSON.stringify(full.metadata) : null,
         full.createdAt
       );
-    try {
-      this.db
-        .prepare('INSERT INTO events_fts (content, actor_name, campaign_id, event_id) VALUES (?, ?, ?, ?)')
-        .run(full.content, full.actorName ?? '', full.campaignId, full.id);
-    } catch {
-      // Non-fatal
-    }
     return full;
   }
 
@@ -989,6 +881,8 @@ export class GameDatabase {
       source_event_ids_json: string;
       visibility: CampaignMemoryVisibility;
       known_by_json: string;
+      recipient_principal_type: MemoryRecipientPrincipalType | null;
+      recipient_principal_id: string | null;
       importance: number;
       confidence: number;
       valid_from: string;
@@ -1009,6 +903,8 @@ export class GameDatabase {
       sourceEventIds: JSON.parse(r.source_event_ids_json || '[]'),
       visibility: r.visibility,
       knownBy: JSON.parse(r.known_by_json || '[]'),
+      recipientPrincipalType: r.recipient_principal_type ?? undefined,
+      recipientPrincipalId: r.recipient_principal_id ?? undefined,
       importance: r.importance,
       confidence: r.confidence,
       validFrom: r.valid_from,
@@ -1025,9 +921,24 @@ export class GameDatabase {
       createdAt?: string;
     }
   ): CampaignMemoryRecord {
+    const cid = assertCampaignId(input.campaignId);
+    let recipientType = input.recipientPrincipalType;
+    let recipientId = input.recipientPrincipalId?.trim() || undefined;
+    if (input.visibility === 'private') {
+      if (!recipientId && input.knownBy?.length > 0) {
+        // Compatibilidade controlada: se caller forneceu knownBy explícito mas omitiu campos novos, exigir tipo explícito
+        throw new Error('PRIVATE_MEMORY_RECIPIENT_REQUIRED: memória private exige recipientPrincipalType e recipientPrincipalId.');
+      }
+      if (!recipientType || !recipientId) {
+        throw new Error('PRIVATE_MEMORY_RECIPIENT_REQUIRED: memória private exige recipientPrincipalType e recipientPrincipalId.');
+      }
+    }
     const now = new Date().toISOString();
     const rec: CampaignMemoryRecord = {
       ...input,
+      campaignId: cid,
+      recipientPrincipalType: recipientType,
+      recipientPrincipalId: recipientId,
       id: input.id || crypto.randomUUID(),
       validFrom: input.validFrom || now,
       createdAt: input.createdAt || now,
@@ -1036,9 +947,10 @@ export class GameDatabase {
       .prepare(
         `INSERT INTO campaign_memories (
           id, campaign_id, memory_type, subject, predicate, object, aliases, content,
-          status, source_event_ids_json, visibility, known_by_json, importance, confidence,
-          valid_from, valid_to, supersedes_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          status, source_event_ids_json, visibility, known_by_json,
+          recipient_principal_type, recipient_principal_id,
+          importance, confidence, valid_from, valid_to, supersedes_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         rec.id,
@@ -1053,6 +965,8 @@ export class GameDatabase {
         JSON.stringify(rec.sourceEventIds ?? []),
         rec.visibility,
         JSON.stringify(rec.knownBy ?? []),
+        rec.recipientPrincipalType ?? null,
+        rec.recipientPrincipalId ?? null,
         rec.importance ?? 0.5,
         rec.confidence ?? 1.0,
         rec.validFrom,
@@ -1060,15 +974,6 @@ export class GameDatabase {
         rec.supersedesId ?? null,
         rec.createdAt
       );
-    try {
-      this.db
-        .prepare(
-          'INSERT INTO campaign_memories_fts (content, subject, aliases, campaign_id, memory_id) VALUES (?, ?, ?, ?, ?)'
-        )
-        .run(rec.content, rec.subject, rec.aliases || '', rec.campaignId, rec.id);
-    } catch {
-      // Non-fatal
-    }
     return rec;
   }
 
@@ -1147,14 +1052,49 @@ export class GameDatabase {
     campaignId: string,
     ftsQuery: string,
     limit = 8,
-    filter?: FtsVisibilityFilter
+    filter?: FtsVisibilityFilter,
+    accessContext?: AuthenticatedAccessContext
   ): Array<CampaignMemoryRecord & { score: number }> {
+    const cid = assertCampaignId(campaignId);
+    if (accessContext) {
+      assertTrustedAccessContext(accessContext);
+      if (accessContext.campaignId !== cid) {
+        throw new Error('ACCESS_CONTEXT_CAMPAIGN_MISMATCH');
+      }
+    }
     if (!ftsQuery.trim()) return [];
     try {
-      const clauses = ['campaign_memories_fts MATCH ?', 'f.campaign_id = ?'];
-      const params: Array<string | number> = [ftsQuery, campaignId];
+      const clauses = ['campaign_memories_fts MATCH ?', 'f.campaign_id = ?', 'm.campaign_id = ?'];
+      const params: Array<string | number> = [ftsQuery, cid, cid];
 
-      if (filter && filter.allowedVisibilities.length > 0) {
+      if (accessContext) {
+        if (accessContext.principal.type === 'anonymous') {
+          clauses.push("m.visibility = 'public'");
+        } else if (accessContext.principal.type === 'player') {
+          const nonPrivate = accessContext.allowedAudiences.filter((v) => v !== 'private' && v !== 'gm_only');
+          const visParts: string[] = [];
+          if (nonPrivate.length > 0) {
+            visParts.push(`m.visibility IN (${nonPrivate.map(() => '?').join(',')})`);
+            params.push(...nonPrivate);
+          }
+          const charIds = accessContext.principal.controlledCharacterIds;
+          const charPlaceholders = charIds.map(() => '?').join(',');
+          if (charIds.length > 0) {
+            visParts.push(
+              `(m.visibility = 'private' AND ((m.recipient_principal_type = 'player' AND m.recipient_principal_id = ?) OR (m.recipient_principal_type = 'character' AND m.recipient_principal_id IN (${charPlaceholders}))))`
+            );
+            params.push(accessContext.principal.playerId, ...charIds);
+          } else {
+            visParts.push(
+              "(m.visibility = 'private' AND m.recipient_principal_type = 'player' AND m.recipient_principal_id = ?)"
+            );
+            params.push(accessContext.principal.playerId);
+          }
+          clauses.push(`(${visParts.join(' OR ')})`);
+        } else if (!hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_SECRETS)) {
+          clauses.push("m.visibility = 'public'");
+        }
+      } else if (filter && filter.allowedVisibilities.length > 0) {
         const nonPrivate = filter.allowedVisibilities.filter((v) => v !== 'private');
         const visParts: string[] = [];
         if (nonPrivate.length > 0) {
@@ -1164,8 +1104,8 @@ export class GameDatabase {
         if (filter.allowedVisibilities.includes('private')) {
           const privChecks: string[] = [];
           if (filter.targetPlayerId) {
-            privChecks.push('m.known_by_json LIKE ?');
-            params.push(`%${filter.targetPlayerId}%`);
+            privChecks.push("(m.recipient_principal_type = 'player' AND m.recipient_principal_id = ?)");
+            params.push(filter.targetPlayerId);
           }
           if (filter.knownByToken) {
             privChecks.push('LOWER(m.known_by_json) LIKE ?');
@@ -1187,16 +1127,17 @@ export class GameDatabase {
         .prepare(
           `SELECT m.*, bm25(campaign_memories_fts) as score
            FROM campaign_memories_fts f
-           JOIN campaign_memories m ON m.id = f.memory_id
+           JOIN campaign_memories m ON m.campaign_id = f.campaign_id AND m.id = f.memory_id
            WHERE ${clauses.join(' AND ')}
            ORDER BY score ASC, m.importance DESC
            LIMIT ?`
         )
         .all(...params);
-      return rows.map((row) => {
+      const mapped = rows.map((row) => {
         const plain = toPlain<{ score: number }>(row);
         return { ...this.mapMemoryRow(row), score: plain.score };
       });
+      return accessContext ? mapped.filter((m) => canReadPrivateMemory(accessContext, m)) : mapped;
     } catch {
       return [];
     }
@@ -1208,10 +1149,11 @@ export class GameDatabase {
     limit = 8,
     filter?: FtsVisibilityFilter
   ): Array<GameEvent & { score: number }> {
+    const cid = assertCampaignId(campaignId);
     if (!ftsQuery.trim()) return [];
     try {
-      const clauses = ['events_fts MATCH ?', 'f.campaign_id = ?'];
-      const params: Array<string | number> = [ftsQuery, campaignId];
+      const clauses = ['events_fts MATCH ?', 'f.campaign_id = ?', 'e.campaign_id = ?'];
+      const params: Array<string | number> = [ftsQuery, cid, cid];
 
       if (filter && filter.allowedVisibilities.length > 0) {
         const nonPrivate = filter.allowedVisibilities.filter((v) => v !== 'private');
@@ -1238,7 +1180,7 @@ export class GameDatabase {
         .prepare(
           `SELECT e.*, bm25(events_fts) as score
            FROM events_fts f
-           JOIN events e ON e.id = f.event_id
+           JOIN events e ON e.campaign_id = f.campaign_id AND e.id = f.event_id
            WHERE ${clauses.join(' AND ')}
            ORDER BY score ASC, e.created_at DESC
            LIMIT ?`
@@ -1275,6 +1217,60 @@ export class GameDatabase {
     }
   }
 
+  /**
+   * Reconstrução FTS5:
+   * - Sem argumento: reconstrução integral de ambos os índices a partir das tabelas relacionais.
+   * - Com campaignId: reconstrução seletiva (DELETE WHERE campaign_id = ? + INSERT na mesma transação; nunca usa comando 'rebuild' do FTS5).
+   */
+  public rebuildFtsIndexes(campaignId?: string): { eventsIndexed: number; memoriesIndexed: number } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      let eventsIndexed = 0;
+      let memoriesIndexed = 0;
+      if (campaignId !== undefined) {
+        const cid = assertCampaignId(campaignId);
+        this.db.prepare('DELETE FROM events_fts WHERE campaign_id = ?').run(cid);
+        this.db.prepare('DELETE FROM campaign_memories_fts WHERE campaign_id = ?').run(cid);
+        const evRes = this.db
+          .prepare(
+            "INSERT INTO events_fts (content, actor_name, campaign_id, event_id) SELECT content, COALESCE(actor_name, ''), campaign_id, id FROM events WHERE campaign_id = ?"
+          )
+          .run(cid);
+        const memRes = this.db
+          .prepare(
+            'INSERT INTO campaign_memories_fts (content, subject, aliases, campaign_id, memory_id) SELECT content, subject, aliases, campaign_id, id FROM campaign_memories WHERE campaign_id = ?'
+          )
+          .run(cid);
+        eventsIndexed = Number(evRes.changes || 0);
+        memoriesIndexed = Number(memRes.changes || 0);
+      } else {
+        this.db.exec('DELETE FROM events_fts');
+        this.db.exec('DELETE FROM campaign_memories_fts');
+        const evRes = this.db
+          .prepare(
+            "INSERT INTO events_fts (content, actor_name, campaign_id, event_id) SELECT content, COALESCE(actor_name, ''), campaign_id, id FROM events"
+          )
+          .run();
+        const memRes = this.db
+          .prepare(
+            'INSERT INTO campaign_memories_fts (content, subject, aliases, campaign_id, memory_id) SELECT content, subject, aliases, campaign_id, id FROM campaign_memories'
+          )
+          .run();
+        eventsIndexed = Number(evRes.changes || 0);
+        memoriesIndexed = Number(memRes.changes || 0);
+      }
+      this.db.exec('COMMIT');
+      return { eventsIndexed, memoriesIndexed };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
   public saveMemoryTelemetry(entry: MemoryRetrievalTelemetry): void {
     this.db
       .prepare('INSERT INTO memory_telemetry (id, campaign_id, payload_json, created_at) VALUES (?, ?, ?, ?)')
@@ -1292,6 +1288,7 @@ export class GameDatabase {
 
   // --- AI Usage Logs ---
   public logAIUsage(log: Omit<AIUsageLog, 'id' | 'createdAt'>): void {
+    const normalizedCampaignId = !log.campaignId || log.campaignId === 'global' ? null : log.campaignId;
     this.db
       .prepare(
         `INSERT INTO ai_usage_logs (id, campaign_id, provider, model, role, input_tokens, output_tokens, latency_ms, error, created_at)
@@ -1299,7 +1296,7 @@ export class GameDatabase {
       )
       .run(
         crypto.randomUUID(),
-        log.campaignId,
+        normalizedCampaignId,
         log.provider,
         log.model,
         log.role,
@@ -1311,12 +1308,30 @@ export class GameDatabase {
       );
   }
 
-  public listAIUsageLogs(limit = 50): AIUsageLog[] {
-    const rows = this.db.prepare('SELECT * FROM ai_usage_logs ORDER BY created_at DESC LIMIT ?').all(limit);
+  public listAIUsageLogs(
+    accessContext: AuthenticatedAccessContext | GlobalAdminAccessContext,
+    limit = 50
+  ): AIUsageLog[] {
+    let rows: unknown[];
+    if (accessContext.principal.type === 'global_admin') {
+      assertTrustedGlobalAdminAccessContext(accessContext as GlobalAdminAccessContext);
+      if (!hasGlobalCapability(accessContext as GlobalAdminAccessContext, GLOBAL_CAPABILITIES.READ_GLOBAL_USAGE_LOGS)) {
+        throw new Error('FORBIDDEN_GLOBAL_USAGE_LOGS: capacidade system:read_global_usage_logs exigida.');
+      }
+      rows = this.db.prepare('SELECT * FROM ai_usage_logs ORDER BY created_at DESC LIMIT ?').all(limit);
+    } else {
+      const ctx = assertTrustedAccessContext(accessContext as AuthenticatedAccessContext);
+      if (!hasCampaignCapability(ctx, CAMPAIGN_CAPABILITIES.READ_USAGE_LOGS)) {
+        throw new Error('FORBIDDEN_CAMPAIGN_USAGE_LOGS: capacidade campaign:read_usage_logs exigida.');
+      }
+      rows = this.db
+        .prepare('SELECT * FROM ai_usage_logs WHERE campaign_id = ? ORDER BY created_at DESC LIMIT ?')
+        .all(ctx.campaignId, limit);
+    }
     return rows.map((row) => {
       const r = toPlain<{
         id: string;
-        campaign_id: string;
+        campaign_id: string | null;
         provider: string;
         model: string;
         role: 'master' | 'fast';
@@ -1328,7 +1343,7 @@ export class GameDatabase {
       }>(row);
       return {
         id: r.id,
-        campaignId: r.campaign_id,
+        campaignId: r.campaign_id ?? 'global',
         provider: r.provider,
         model: r.model,
         role: r.role,
@@ -1343,18 +1358,19 @@ export class GameDatabase {
 
   // --- Backup ---
   public exportCampaignBackup(campaignId: string): Record<string, unknown> {
+    const cid = assertCampaignId(campaignId);
     return {
       exportedAt: new Date().toISOString(),
-      campaign: this.getCampaignById(campaignId),
-      secrets: this.getCampaignSecrets(campaignId),
-      players: this.listPlayers(campaignId),
-      characters: this.listCharacters(campaignId),
-      npcs: this.listNPCs(campaignId),
-      worldMap: this.getWorldMap(campaignId),
-      tacticalMap: this.getTacticalMap(campaignId),
-      combat: this.getCombat(campaignId),
-      events: this.listEvents(campaignId, 2000),
-      summaries: this.listMemorySummaries(campaignId, 50),
+      campaign: this.getCampaignById(cid),
+      secrets: this.getCampaignSecrets(cid),
+      players: this.listPlayers(cid),
+      characters: this.listCharacters(cid),
+      npcs: this.listNPCs(cid),
+      worldMap: this.getWorldMap(cid),
+      tacticalMap: this.getTacticalMap(cid),
+      combat: this.getCombat(cid),
+      events: this.listEvents(cid, 2000),
+      summaries: this.listMemorySummaries(cid, 50),
     };
   }
 }

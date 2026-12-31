@@ -505,7 +505,12 @@ export function registerApiRoutes(
   });
 
   fastify.get('/api/admin/usage', async () => {
-    return db.listAIUsageLogs(60);
+    const { GlobalAdminAccessContextFactory, GLOBAL_CAPABILITIES } = await import('../auth/accessContext.js');
+    const globalCtx = GlobalAdminAccessContextFactory.create({
+      hostId: 'local-admin',
+      capabilities: [GLOBAL_CAPABILITIES.READ_GLOBAL_USAGE_LOGS],
+    });
+    return db.listAIUsageLogs(globalCtx, 60);
   });
 
   // --- Public Room Join ---

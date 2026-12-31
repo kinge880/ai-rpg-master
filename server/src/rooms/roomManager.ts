@@ -19,6 +19,140 @@ interface SocketAuth {
   adminToken?: string;
 }
 
+export type ActionDeduplicationResult =
+  | { status: 'RESERVED'; key: string }
+  | { status: 'IN_PROGRESS'; actionId: string }
+  | { status: 'DUPLICATE_COMPLETED'; result?: unknown }
+  | { status: 'ACTION_ID_CONFLICT'; actionId: string }
+  | { status: 'BACKPRESSURE_FULL' };
+
+interface DeduplicationEntry {
+  campaignId: string;
+  actorType: string;
+  actorId: string;
+  actionId: string;
+  payloadHash: string;
+  state: 'in_flight' | 'completed' | 'uncertain';
+  cachedResult?: unknown;
+  expiresAtMs: number;
+}
+
+export class ActionDeduplicator {
+  private entries = new Map<string, DeduplicationEntry>();
+
+  constructor(
+    private readonly maxEntries = 2000,
+    private readonly completedTtlMs = 5 * 60 * 1000
+  ) {}
+
+  private makeKey(campaignId: string, actorType: string, actorId: string, actionId: string): string {
+    return `${campaignId}\u0000${actorType}\u0000${actorId}\u0000${actionId}`;
+  }
+
+  public static hashPayload(payload: unknown): string {
+    return crypto.createHash('sha256').update(JSON.stringify(payload ?? null), 'utf8').digest('hex');
+  }
+
+  private evictExpiredAndOldCompleted(now: number): void {
+    for (const [k, entry] of this.entries.entries()) {
+      // NUNCA remover 'in_flight' ou 'uncertain' por TTL ou pressão de capacidade
+      if (entry.state === 'completed' && entry.expiresAtMs <= now) {
+        this.entries.delete(k);
+      }
+    }
+    if (this.entries.size >= this.maxEntries) {
+      for (const [k, entry] of this.entries.entries()) {
+        if (entry.state === 'completed') {
+          this.entries.delete(k);
+          if (this.entries.size < this.maxEntries) break;
+        }
+      }
+    }
+  }
+
+  public reserve(params: {
+    campaignId: string;
+    actorType: string;
+    actorId: string;
+    actionId: string;
+    payloadHash: string;
+    nowMs?: number;
+  }): ActionDeduplicationResult {
+    const now = params.nowMs ?? Date.now();
+    this.evictExpiredAndOldCompleted(now);
+    const key = this.makeKey(params.campaignId, params.actorType, params.actorId, params.actionId);
+    const existing = this.entries.get(key);
+    if (existing) {
+      if (existing.payloadHash !== params.payloadHash) {
+        return { status: 'ACTION_ID_CONFLICT', actionId: params.actionId };
+      }
+      if (existing.state === 'completed') {
+        return { status: 'DUPLICATE_COMPLETED', result: existing.cachedResult };
+      }
+      // 'in_flight' ou 'uncertain' -> manter bloqueada sem reexecutar
+      return { status: 'IN_PROGRESS', actionId: params.actionId };
+    }
+    if (this.entries.size >= this.maxEntries) {
+      // Saturação sem 'completed' elegível para eviction -> backpressure (nunca remove in_flight/uncertain)
+      return { status: 'BACKPRESSURE_FULL' };
+    }
+    this.entries.set(key, {
+      campaignId: params.campaignId,
+      actorType: params.actorType,
+      actorId: params.actorId,
+      actionId: params.actionId,
+      payloadHash: params.payloadHash,
+      state: 'in_flight',
+      expiresAtMs: Number.POSITIVE_INFINITY,
+    });
+    return { status: 'RESERVED', key };
+  }
+
+  public markCompleted(key: string, result?: unknown, nowMs?: number): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    entry.state = 'completed';
+    entry.cachedResult = result;
+    entry.expiresAtMs = (nowMs ?? Date.now()) + this.completedTtlMs;
+  }
+
+  public markUncertain(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    entry.state = 'uncertain';
+    entry.expiresAtMs = Number.POSITIVE_INFINITY;
+  }
+
+  public releaseOnConfirmedRollback(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry && entry.state === 'in_flight') {
+      this.entries.delete(key);
+    }
+  }
+
+  public reconcileUncertain(key: string, outcome: { committed: true; result?: unknown } | { committed: false }): void {
+    const entry = this.entries.get(key);
+    if (!entry || entry.state !== 'uncertain') return;
+    if (outcome.committed) {
+      this.markCompleted(key, outcome.result);
+    } else {
+      this.entries.delete(key);
+    }
+  }
+
+  public clearCampaign(campaignId: string): void {
+    for (const [k, entry] of this.entries.entries()) {
+      if (entry.campaignId === campaignId) {
+        this.entries.delete(k);
+      }
+    }
+  }
+
+  public getEntryState(campaignId: string, actorType: string, actorId: string, actionId: string): DeduplicationEntry | undefined {
+    return this.entries.get(this.makeKey(campaignId, actorType, actorId, actionId));
+  }
+}
+
 export class RoomManager {
   /** Cenas em andamento por campanha; uma nova cena só começa quando a anterior termina. */
   private scenes = new Map<string, Promise<void>>();
@@ -27,7 +161,7 @@ export class RoomManager {
   private themeVotes = new Map<string, ThemeVoteState>();
   private explorationActed = new Map<string, Set<string>>();
   private explorationRoundNum = new Map<string, number>();
-  private processedActionIds = new Set<string>();
+  public readonly actionDeduplicator = new ActionDeduplicator();
   private adminToken: string;
   private requireLocalAdminAuth: boolean;
 
@@ -110,7 +244,7 @@ export class RoomManager {
           return;
         }
         playerId = player.id;
-        this.db.setPlayerOnline(playerId, true);
+        this.db.setPlayerOnline(campaignId, playerId, true);
         socket.join(`room:${campaignId}`);
         socket.join(`player:${playerId}`);
         this.broadcastStateSync(campaignId);
@@ -118,17 +252,33 @@ export class RoomManager {
 
       socket.on('player:action', async (payload: { text: string; actionId?: string }) => {
         if (!playerId || !payload?.text?.trim()) return;
+        let dedupKey: string | undefined;
+        let commitConfirmed = false;
         if (payload.actionId) {
-          const scopedActionKey = `${campaignId}:${playerId}:${payload.actionId}`;
-          if (this.processedActionIds.has(scopedActionKey)) return;
-          this.processedActionIds.add(scopedActionKey);
-          if (this.processedActionIds.size > 2000) {
-            const first = this.processedActionIds.values().next().value;
-            if (first) this.processedActionIds.delete(first);
+          const payloadHash = ActionDeduplicator.hashPayload({ text: payload.text.trim() });
+          const res = this.actionDeduplicator.reserve({
+            campaignId,
+            actorType: 'player',
+            actorId: playerId,
+            actionId: payload.actionId,
+            payloadHash,
+          });
+          if (res.status === 'ACTION_ID_CONFLICT') {
+            socket.emit('error:message', 'ACTION_ID_CONFLICT: identificador reutilizado com payload diferente.');
+            return;
           }
+          if (res.status === 'IN_PROGRESS' || res.status === 'DUPLICATE_COMPLETED') {
+            return;
+          }
+          if (res.status === 'BACKPRESSURE_FULL') {
+            socket.emit('error:message', 'Servidor ocupado com ações em andamento. Tente novamente em instantes.');
+            return;
+          }
+          dedupKey = res.key;
         }
 
         if (this.scenes.has(campaignId)) {
+          if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
           socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
           return;
         }
@@ -140,9 +290,15 @@ export class RoomManager {
         if (char) {
           const actCheck = checkCharacterCanAct(char);
           if (!actCheck.ok) {
+            if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
             socket.emit('error:message', actCheck.reason);
             return;
           }
+        }
+        // Ação aceita para processamento na cena; marcar completed após persistência do evento
+        commitConfirmed = true;
+        if (dedupKey && commitConfirmed) {
+          this.actionDeduplicator.markCompleted(dedupKey, { accepted: true });
         }
 
         const turnBlock = this.combatTurnBlock(campaignId, playerId);
@@ -402,7 +558,7 @@ export class RoomManager {
             char.portraitUrl = payload.portraitUrl;
           }
           this.db.saveCharacter(char);
-          this.db.setPlayerReady(playerId, true);
+          this.db.setPlayerReady(campaignId, playerId, true);
           this.db.addEvent({
             campaignId,
             type: 'system',
@@ -435,7 +591,7 @@ export class RoomManager {
                 )
                 .then((url) => {
                   if (url) {
-                    const latest = this.db.getCharacterById(char.id);
+                    const latest = this.db.getCharacterById(campaignId, char.id);
                     if (latest) {
                       this.db.saveCharacter({ ...latest, portraitUrl: url });
                       this.broadcastStateSync(campaignId);
@@ -484,7 +640,7 @@ export class RoomManager {
 
       socket.on('player:set_ready', (payload: { ready: boolean }) => {
         if (!playerId) return;
-        this.db.setPlayerReady(playerId, Boolean(payload?.ready));
+        this.db.setPlayerReady(campaignId, playerId, Boolean(payload?.ready));
         this.broadcastStateSync(campaignId);
       });
 
@@ -665,7 +821,7 @@ export class RoomManager {
 
       socket.on('disconnect', () => {
         if (playerId) {
-          this.db.setPlayerOnline(playerId, false);
+          this.db.setPlayerOnline(campaignId, playerId, false);
           this.broadcastStateSync(campaignId);
           // Se o turno só esperava a rolagem de quem saiu, a mesa segue sem travar.
           if (this.playedTurns.has(campaignId) && this.awaitedRolls(campaignId).length === 0) {
@@ -831,5 +987,15 @@ export class RoomManager {
     if (xray) {
       this.io.to(`admin:${campaignId}`).emit('xray:updated', xray);
     }
+  }
+
+  public clearCampaignRuntimeState(campaignId: string): void {
+    this.scenes.delete(campaignId);
+    this.playedTurns.delete(campaignId);
+    this.themeVotes.delete(campaignId);
+    this.explorationActed.delete(campaignId);
+    this.explorationRoundNum.delete(campaignId);
+    this.actionDeduplicator.clearCampaign(campaignId);
+    this.ai.clearCampaignState(campaignId);
   }
 }

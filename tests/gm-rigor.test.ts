@@ -3,7 +3,7 @@ import { GameDatabase } from '../server/src/db/database.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
 import { createCharacterFromInput, resolveFallDamage } from '../server/src/engine/rules.js';
 import { executeGMTool } from '../server/src/ai/tools.js';
-import { analyzeTurnDirectives } from '../server/src/ai/intentAnalyzer.js';
+import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters } from '../server/src/ai/intentAnalyzer.js';
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { stripInternalMetaTags } from '../server/src/ai/orchestrator.js';
 
@@ -41,7 +41,7 @@ describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', 
 
     expect(out.stateChanged).toBe(true);
     expect(out.output).toContain('3d6');
-    const updated = db.getCharacterById(char.id)!;
+    const updated = db.getCharacterById(camp.id, char.id)!;
     expect(updated.hpCurrent).toBeLessThan(char.hpMax);
     expect(updated.conditions).toContain('Caído');
     db.close();
@@ -291,14 +291,14 @@ describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', 
     });
     expect(badGold.failed).toBe(true);
     expect(badGold.stateChanged).toBe(false);
-    expect(db.getCharacterById(char.id)!.gold).toBe(char.gold);
+    expect(db.getCharacterById(camp.id, char.id)!.gold).toBe(char.gold);
 
     const badXp = await executeGMTool(db, world, camp.id, 'update_character', {
       characterName: 'Vesk',
       xpDelta: 5000,
     });
     expect(badXp.failed).toBe(true);
-    expect(db.getCharacterById(char.id)!.xp).toBe(char.xp);
+    expect(db.getCharacterById(camp.id, char.id)!.xp).toBe(char.xp);
     db.close();
   });
 
@@ -322,5 +322,14 @@ describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', 
     expect(evalHazard.criticalFailure).toBe(true);
     expect(evalHazard.dimensions.mechanics).toBe(false);
     expect(evalHazard.dimensions.intent).toBe(false);
+
+    // Texto citado, mergulho, arremesso e altura < 3m não disparam risco de queda
+    expect(analyzeIntent('O guarda gritou: "salte de 9 metros!"').hasPhysicalRisk).toBe(false);
+    expect(analyzeIntent('Dou um mergulho no lago frio.').hasPhysicalRisk).toBe(false);
+    expect(analyzeIntent('Arremesso uma pedra no poço.').hasPhysicalRisk).toBe(false);
+    expect(analyzeIntent('Pulo de 2,5 metros até o tapete.').hasPhysicalRisk).toBe(false);
+    expect(parseFallHeightMeters('Salto de nove metros!')).toBe(9);
+    expect(parseFallHeightMeters('Salto de 9,5 metros!')).toBe(9.5);
+    expect(parseFallHeightMeters('Caio no fosso!')).toBeNull();
   });
 });

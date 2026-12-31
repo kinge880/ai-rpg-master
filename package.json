@@ -16,7 +16,10 @@
     "start": "node server/dist/index.js",
     "dev:server": "npm.cmd run dev -w server",
     "dev:client": "npm.cmd run dev -w client",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gauntlet:deterministic": "node tests/gauntlet/runner.mjs --mode deterministic",
+    "gauntlet:stress": "node tests/gauntlet/runner.mjs --mode stress",
+    "gauntlet:live": "node --env-file=.env tests/gauntlet/runner.mjs --mode live"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

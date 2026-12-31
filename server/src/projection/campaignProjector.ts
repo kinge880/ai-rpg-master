@@ -1,0 +1,618 @@
+import type {
+  CampaignSummaryInfo,
+  Character,
+  CombatState,
+  DiceRollRequest,
+  GameEvent,
+  Player,
+  TacticalMapState,
+  WorldMapState,
+} from '@rpg/shared';
+import {
+  assertTrustedAccessContext,
+  type AuthenticatedAccessContext,
+  CAMPAIGN_CAPABILITIES,
+  hasCampaignCapability,
+} from '../auth/accessContext.js';
+import type { EvaluationResult } from '../ai/responseEvaluator.js';
+
+export interface PublicPlayerDTO {
+  readonly id: string;
+  readonly name: string;
+  readonly online: boolean;
+  readonly ready: boolean;
+}
+
+export interface PublicCharacterDTO {
+  readonly id: string;
+  readonly playerId: string;
+  readonly name: string;
+  readonly className: string;
+  readonly level: number;
+  readonly hpCurrent: number;
+  readonly hpMax: number;
+  readonly conditions: readonly string[];
+  readonly portraitUrl?: string;
+}
+
+export interface OwnCharacterAttributesDTO {
+  readonly forca: number;
+  readonly destreza: number;
+  readonly constituicao: number;
+  readonly inteligencia: number;
+  readonly sabedoria: number;
+  readonly carisma: number;
+}
+
+export interface InventoryItemDTO {
+  readonly id: string;
+  readonly name: string;
+  readonly quantity: number;
+}
+
+export interface OwnCharacterDTO extends PublicCharacterDTO {
+  readonly attributes: OwnCharacterAttributesDTO;
+  readonly peCurrent: number;
+  readonly peMax: number;
+  readonly xp: number;
+  readonly gold: number;
+  readonly inventory: readonly InventoryItemDTO[];
+  readonly abilities: readonly string[];
+}
+
+export interface AdminCharacterDTO extends PublicCharacterDTO {
+  readonly internalNotes?: string;
+  readonly attributes?: OwnCharacterAttributesDTO;
+  readonly peCurrent?: number;
+  readonly peMax?: number;
+  readonly xp?: number;
+  readonly gold?: number;
+  readonly inventory?: readonly InventoryItemDTO[];
+  readonly abilities?: readonly string[];
+}
+
+export interface PublicEventDTO {
+  readonly id: string;
+  readonly type: string;
+  readonly actorName?: string;
+  readonly content: string;
+  readonly createdAt: string;
+}
+
+export interface PlayerEventDTO extends PublicEventDTO {
+  readonly visibility: 'public' | 'party' | 'private';
+  readonly targetPlayerId?: string;
+}
+
+export interface AdminEventMetadataDTO {
+  readonly rollTotal?: number;
+  readonly dc?: number;
+  readonly attribute?: string;
+  readonly operationSource?: string;
+  readonly generation?: number;
+}
+
+export interface AdminEventDTO extends PublicEventDTO {
+  readonly visibility: 'public' | 'party' | 'private' | 'gm_only';
+  readonly targetPlayerId?: string;
+  readonly metadata?: AdminEventMetadataDTO;
+}
+
+export interface PublicDiceRequestDTO {
+  readonly id: string;
+  readonly targetCharacterName: string;
+  readonly attribute: string;
+  readonly reason: string;
+  readonly resolved: boolean;
+}
+
+export interface PlayerDiceRequestDTO extends PublicDiceRequestDTO {
+  readonly targetPlayerId: string;
+  readonly dc?: number;
+}
+
+export type EnemyHealthStatus = 'healthy' | 'wounded' | 'critical' | 'down';
+
+export interface PublicCombatDTO {
+  readonly active: boolean;
+  readonly round: number;
+  readonly currentTurnName?: string;
+  readonly playerParticipants: readonly { id: string; name: string; hpCurrent: number; hpMax: number }[];
+  readonly enemyParticipants: readonly { id: string; name: string; status: EnemyHealthStatus }[];
+}
+
+export interface AdminCombatDTO extends PublicCombatDTO {
+  readonly enemyNumericStats: readonly { id: string; name: string; hpCurrent: number; hpMax: number }[];
+}
+
+export interface PublicTacticalMapDTO {
+  readonly name: string;
+  readonly gridWidth: number;
+  readonly gridHeight: number;
+  readonly visibleTokens: readonly {
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+    kind: 'player' | 'enemy' | 'object';
+  }[];
+}
+
+export interface CampaignSummaryDTO {
+  readonly id: string;
+  readonly roomCode: string;
+  readonly title: string;
+  readonly theme: string;
+  readonly phase: string;
+  readonly currentScene: string;
+  readonly atmosphere: string;
+  readonly tensionLevel: number;
+  readonly sceneImageUrl?: string;
+  readonly createdAt: string;
+}
+
+export interface AdminNarrativePlanDTO {
+  readonly currentArc: string;
+  readonly activeThreats: readonly string[];
+  readonly pendingConsequences: readonly string[];
+}
+
+export interface AdminConsistencyReportDTO {
+  readonly passed: boolean;
+  readonly score: number;
+  readonly flags: readonly string[];
+}
+
+export interface PublicCampaignView {
+  readonly viewKind: 'public';
+  readonly campaign: CampaignSummaryDTO;
+  readonly players: PublicPlayerDTO[];
+  readonly characters: PublicCharacterDTO[];
+  readonly worldMap: { readonly currentLocation: string; readonly discoveredLocations: readonly string[] };
+  readonly tacticalMap?: PublicTacticalMapDTO;
+  readonly combat?: PublicCombatDTO;
+  readonly pendingDiceRequests: PublicDiceRequestDTO[];
+  readonly events: PublicEventDTO[];
+}
+
+export interface PlayerCampaignView
+  extends Omit<PublicCampaignView, 'viewKind' | 'pendingDiceRequests' | 'events'> {
+  readonly viewKind: 'player';
+  readonly viewerPlayerId: string;
+  readonly controlledCharacterIds: readonly string[];
+  readonly ownCharacters: OwnCharacterDTO[];
+  readonly pendingDiceRequests: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO>;
+  readonly events: PlayerEventDTO[];
+}
+
+export interface AdminCampaignView
+  extends Omit<PublicCampaignView, 'viewKind' | 'characters' | 'combat' | 'pendingDiceRequests' | 'events'> {
+  readonly viewKind: 'admin';
+  readonly characters: AdminCharacterDTO[];
+  readonly combat?: PublicCombatDTO | AdminCombatDTO;
+  readonly pendingDiceRequests: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO>;
+  readonly secrets?: { readonly worldBible: string; readonly narrativePlan: AdminNarrativePlanDTO };
+  readonly events: AdminEventDTO[];
+  readonly consistencyReport?: AdminConsistencyReportDTO;
+}
+
+export interface ProjectorDataSource {
+  getCampaignById(campaignId: string): CampaignSummaryInfo | undefined;
+  listPlayers(campaignId: string): Player[];
+  listCharacters(campaignId: string): Character[];
+  getWorldMap(campaignId: string): WorldMapState;
+  getTacticalMap(campaignId: string): TacticalMapState | undefined;
+  getCombat(campaignId: string): CombatState | undefined;
+  listPendingDiceRequests(campaignId: string): DiceRollRequest[];
+  listEvents(campaignId: string, limit?: number): GameEvent[];
+  getCampaignSecrets(campaignId: string): { worldBible: string; narrativePlan: unknown };
+  getLastConsistencyReport?(campaignId: string): EvaluationResult | undefined;
+}
+
+function classifyEnemyHealth(hpCurrent: number, hpMax: number): EnemyHealthStatus {
+  if (hpCurrent <= 0) return 'down';
+  const ratio = hpMax > 0 ? hpCurrent / hpMax : 0;
+  if (ratio > 0.65) return 'healthy';
+  if (ratio > 0.25) return 'wounded';
+  return 'critical';
+}
+
+function toCampaignSummaryDTO(c: CampaignSummaryInfo): CampaignSummaryDTO {
+  return {
+    id: String(c.id),
+    roomCode: String(c.roomCode),
+    title: String(c.title),
+    theme: String(c.theme),
+    phase: String(c.phase),
+    currentScene: String(c.currentScene),
+    atmosphere: String(c.atmosphere),
+    tensionLevel: Number(c.tensionLevel ?? 1),
+    ...(c.sceneImageUrl ? { sceneImageUrl: String(c.sceneImageUrl) } : {}),
+    createdAt: String(c.createdAt),
+  };
+}
+
+function toPublicPlayerDTO(p: Player): PublicPlayerDTO {
+  return {
+    id: String(p.id),
+    name: String(p.name),
+    online: Boolean(p.online),
+    ready: Boolean(p.ready),
+  };
+}
+
+function toPublicCharacterDTO(ch: Character): PublicCharacterDTO {
+  return {
+    id: String(ch.id),
+    playerId: String(ch.playerId),
+    name: String(ch.name),
+    className: String(ch.archetype ?? ''),
+    level: Number(ch.level ?? 1),
+    hpCurrent: Number(ch.hpCurrent ?? 0),
+    hpMax: Number(ch.hpMax ?? 0),
+    conditions: Array.isArray(ch.conditions) ? ch.conditions.map(String) : [],
+    ...(ch.portraitUrl ? { portraitUrl: String(ch.portraitUrl) } : {}),
+  };
+}
+
+function toOwnAttributesDTO(attrs: Character['attributes']): OwnCharacterAttributesDTO {
+  return {
+    forca: Number(attrs?.FOR ?? 0),
+    destreza: Number(attrs?.DES ?? 0),
+    constituicao: Number(attrs?.CON ?? 0),
+    inteligencia: Number(attrs?.INT ?? 0),
+    sabedoria: Number(attrs?.SAB ?? 0),
+    carisma: Number(attrs?.CAR ?? 0),
+  };
+}
+
+function toOwnCharacterDTO(ch: Character): OwnCharacterDTO {
+  return {
+    ...toPublicCharacterDTO(ch),
+    attributes: toOwnAttributesDTO(ch.attributes),
+    peCurrent: Number(ch.peCurrent ?? 0),
+    peMax: Number(ch.peMax ?? 0),
+    xp: Number(ch.xp ?? 0),
+    gold: Number(ch.gold ?? 0),
+    inventory: Array.isArray(ch.inventory)
+      ? ch.inventory.map((item) => ({
+          id: String(item.id),
+          name: String(item.name),
+          quantity: Number(item.quantity ?? 1),
+        }))
+      : [],
+    abilities: Array.isArray(ch.abilities) ? ch.abilities.map((a) => String(a.name)) : [],
+  };
+}
+
+function toAdminCharacterDTO(
+  ch: Character,
+  canReadSheets: boolean,
+  canReadInternalNotes: boolean
+): AdminCharacterDTO {
+  const base = toPublicCharacterDTO(ch);
+  const internalNotes =
+    canReadInternalNotes && typeof (ch as unknown as { internalNotes?: unknown }).internalNotes === 'string'
+      ? String((ch as unknown as { internalNotes: string }).internalNotes)
+      : undefined;
+
+  if (!canReadSheets) {
+    return {
+      ...base,
+      ...(internalNotes !== undefined ? { internalNotes } : {}),
+    };
+  }
+  const own = toOwnCharacterDTO(ch);
+  return {
+    ...own,
+    ...(internalNotes !== undefined ? { internalNotes } : {}),
+  };
+}
+
+function toPublicEventDTO(e: GameEvent): PublicEventDTO {
+  return {
+    id: String(e.id),
+    type: String(e.type),
+    ...(e.actorName ? { actorName: String(e.actorName) } : {}),
+    content: String(e.content),
+    createdAt: String(e.createdAt),
+  };
+}
+
+function toAdminEventMetadataDTO(raw: Record<string, unknown> | undefined): AdminEventMetadataDTO | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: {
+    rollTotal?: number;
+    dc?: number;
+    attribute?: string;
+    operationSource?: string;
+    generation?: number;
+  } = {};
+  if (typeof raw.rollTotal === 'number') out.rollTotal = raw.rollTotal;
+  if (typeof raw.dc === 'number') out.dc = raw.dc;
+  if (typeof raw.attribute === 'string') out.attribute = raw.attribute;
+  if (typeof raw.operationSource === 'string') out.operationSource = raw.operationSource;
+  if (typeof raw.generation === 'number') out.generation = raw.generation;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function toPublicDiceRequestDTO(d: DiceRollRequest): PublicDiceRequestDTO {
+  return {
+    id: String(d.id),
+    targetCharacterName: String(d.targetCharacterName),
+    attribute: String(d.attribute ?? d.skill ?? ''),
+    reason: String(d.reason),
+    resolved: Boolean(d.resolved),
+  };
+}
+
+function toPlayerDiceRequestDTO(d: DiceRollRequest): PlayerDiceRequestDTO {
+  return {
+    ...toPublicDiceRequestDTO(d),
+    targetPlayerId: String(d.targetPlayerId),
+    ...(typeof d.dc === 'number' ? { dc: d.dc } : {}),
+  };
+}
+
+function toPublicCombatDTO(
+  combat: CombatState | undefined,
+  characters: Character[],
+  tacticalMap: TacticalMapState | undefined
+): PublicCombatDTO | undefined {
+  if (!combat) return undefined;
+  const charById = new Map(characters.map((c) => [c.id, c]));
+  const tokenById = new Map((tacticalMap?.tokens ?? []).map((t) => [t.id, t]));
+  const current = combat.initiativeOrder[combat.currentTurnIndex];
+
+  const playerParticipants: Array<{ id: string; name: string; hpCurrent: number; hpMax: number }> = [];
+  const enemyParticipants: Array<{ id: string; name: string; status: EnemyHealthStatus }> = [];
+
+  for (const entry of combat.initiativeOrder) {
+    if (entry.kind === 'player') {
+      const ch = entry.characterId ? charById.get(entry.characterId) : undefined;
+      playerParticipants.push({
+        id: String(entry.tokenId),
+        name: String(entry.name),
+        hpCurrent: Number(ch?.hpCurrent ?? 0),
+        hpMax: Number(ch?.hpMax ?? 0),
+      });
+    } else if (entry.kind === 'enemy') {
+      const tok = tokenById.get(entry.tokenId);
+      enemyParticipants.push({
+        id: String(entry.tokenId),
+        name: String(entry.name),
+        status: classifyEnemyHealth(Number(tok?.hpCurrent ?? 1), Number(tok?.hpMax ?? 1)),
+      });
+    }
+  }
+
+  return {
+    active: Boolean(combat.active),
+    round: Number(combat.round ?? 1),
+    ...(current?.name ? { currentTurnName: String(current.name) } : {}),
+    playerParticipants,
+    enemyParticipants,
+  };
+}
+
+function toAdminCombatDTO(
+  combat: CombatState | undefined,
+  characters: Character[],
+  tacticalMap: TacticalMapState | undefined
+): AdminCombatDTO | undefined {
+  const base = toPublicCombatDTO(combat, characters, tacticalMap);
+  if (!base || !combat) return undefined;
+  const tokenById = new Map((tacticalMap?.tokens ?? []).map((t) => [t.id, t]));
+  const enemyNumericStats = combat.initiativeOrder
+    .filter((entry) => entry.kind === 'enemy')
+    .map((entry) => {
+      const tok = tokenById.get(entry.tokenId);
+      return {
+        id: String(entry.tokenId),
+        name: String(entry.name),
+        hpCurrent: Number(tok?.hpCurrent ?? 0),
+        hpMax: Number(tok?.hpMax ?? 0),
+      };
+    });
+  return {
+    ...base,
+    enemyNumericStats,
+  };
+}
+
+function toPublicTacticalMapDTO(map: TacticalMapState | undefined, includeHiddenEnemies: boolean): PublicTacticalMapDTO | undefined {
+  if (!map) return undefined;
+  const visibleTokens = (map.tokens ?? [])
+    .filter((t) => {
+      if (includeHiddenEnemies) return true;
+      const hidden = Boolean((t as unknown as { hidden?: boolean }).hidden);
+      return !hidden;
+    })
+    .map((t) => ({
+      id: String(t.id),
+      label: String(t.name),
+      x: Number(t.x),
+      y: Number(t.y),
+      kind: (t.kind === 'npc' ? 'object' : t.kind) as 'player' | 'enemy' | 'object',
+    }));
+
+  return {
+    name: String(map.title),
+    gridWidth: Number(map.width),
+    gridHeight: Number(map.height),
+    visibleTokens,
+  };
+}
+
+export class CampaignReadModelProjector {
+  constructor(private readonly dataSource: ProjectorDataSource) {}
+
+  public async projectView(
+    accessContext: AuthenticatedAccessContext
+  ): Promise<PublicCampaignView | PlayerCampaignView | AdminCampaignView | undefined> {
+    assertTrustedAccessContext(accessContext);
+    const campaignId = accessContext.campaignId;
+    const campaign = this.dataSource.getCampaignById(campaignId);
+    if (!campaign) return undefined;
+
+    const players = this.dataSource.listPlayers(campaignId);
+    const characters = this.dataSource.listCharacters(campaignId);
+    const worldMap = this.dataSource.getWorldMap(campaignId);
+    const tacticalMap = this.dataSource.getTacticalMap(campaignId);
+    const combat = this.dataSource.getCombat(campaignId);
+    const diceRequests = this.dataSource.listPendingDiceRequests(campaignId);
+    const allEvents = this.dataSource.listEvents(campaignId, 120);
+
+    const discoveredLocations = (worldMap.nodes ?? [])
+      .filter((n) => n.discovered)
+      .map((n) => String(n.name));
+    const currentLocationNode = (worldMap.nodes ?? []).find((n) => n.id === worldMap.partyNodeId);
+    const currentLocation = String(currentLocationNode?.name ?? worldMap.title ?? campaign.currentScene);
+
+    const publicBase = {
+      campaign: toCampaignSummaryDTO(campaign),
+      players: players.map(toPublicPlayerDTO),
+      characters: characters.map(toPublicCharacterDTO),
+      worldMap: { currentLocation, discoveredLocations },
+      tacticalMap: toPublicTacticalMapDTO(
+        tacticalMap,
+        hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_COMBAT_INTERNALS)
+      ),
+    };
+
+    // 1. Principal anônimo (ou host sem capacidade admin): apenas PublicCampaignView estrita
+    if (accessContext.principal.type === 'anonymous') {
+      const publicEvents = allEvents.filter((e) => e.visibility === 'public').map(toPublicEventDTO);
+      // Rolagens privadas (não públicas) nunca entram na PublicCampaignView
+      const publicDice = diceRequests
+        .filter((d) => !(d as unknown as { privateToPlayer?: boolean }).privateToPlayer && !d.targetPlayerId)
+        .map(toPublicDiceRequestDTO);
+      return {
+        viewKind: 'public',
+        ...publicBase,
+        combat: toPublicCombatDTO(combat, characters, tacticalMap),
+        pendingDiceRequests: publicDice,
+        events: publicEvents,
+      };
+    }
+
+    // 2. Principal jogador autenticado
+    if (accessContext.principal.type === 'player') {
+      const viewerPlayerId = accessContext.principal.playerId;
+      const controlledIds = accessContext.principal.controlledCharacterIds;
+      const ownCharacters = characters
+        .filter((c) => c.playerId === viewerPlayerId && controlledIds.includes(c.id))
+        .map(toOwnCharacterDTO);
+
+      const playerEvents: PlayerEventDTO[] = allEvents
+        .filter((e) => {
+          const vis = e.visibility as string;
+          if (vis === 'public') return true;
+          if (vis === 'party') return accessContext.allowedAudiences.includes('party');
+          if (vis === 'private') return e.targetPlayerId === viewerPlayerId;
+          return false;
+        })
+        .map((e) => ({
+          ...toPublicEventDTO(e),
+          visibility: e.visibility as 'public' | 'party' | 'private',
+          ...(e.visibility === 'private' && e.targetPlayerId ? { targetPlayerId: String(e.targetPlayerId) } : {}),
+        }));
+
+      const playerDice: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO> = diceRequests.map((d) =>
+        d.targetPlayerId === viewerPlayerId ? toPlayerDiceRequestDTO(d) : toPublicDiceRequestDTO(d)
+      );
+
+      return {
+        viewKind: 'player',
+        ...publicBase,
+        combat: toPublicCombatDTO(combat, characters, tacticalMap),
+        viewerPlayerId,
+        controlledCharacterIds: [...controlledIds],
+        ownCharacters,
+        pendingDiceRequests: playerDice,
+        events: playerEvents,
+      };
+    }
+
+    // 3. Host / System
+    const canAdminView = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_ADMIN_VIEW);
+    if (!canAdminView) {
+      return {
+        viewKind: 'public',
+        ...publicBase,
+        combat: toPublicCombatDTO(combat, characters, tacticalMap),
+        pendingDiceRequests: [],
+        events: allEvents.filter((e) => e.visibility === 'public').map(toPublicEventDTO),
+      };
+    }
+
+    const canReadSheets = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_CHARACTER_SHEETS);
+    const canReadInternalNotes = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_INTERNAL_NOTES);
+    const canReadCombatInternals = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_COMBAT_INTERNALS);
+    const canReadEventMetadata = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_EVENT_METADATA);
+    const canReadDiceDetails = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_DICE_REQUEST_DETAILS);
+    const canReadConsistency = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_CONSISTENCY_REPORT);
+    const canReadSecrets = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_SECRETS);
+
+    const adminEvents: AdminEventDTO[] = allEvents
+      .filter((e) => {
+        if (e.visibility === 'public') return true;
+        return canReadSecrets;
+      })
+      .map((e) => {
+        const meta = canReadEventMetadata ? toAdminEventMetadataDTO(e.metadata) : undefined;
+        return {
+          ...toPublicEventDTO(e),
+          visibility: e.visibility as 'public' | 'party' | 'private' | 'gm_only',
+          ...(e.targetPlayerId ? { targetPlayerId: String(e.targetPlayerId) } : {}),
+          ...(meta ? { metadata: meta } : {}),
+        };
+      });
+
+    let secrets: { readonly worldBible: string; readonly narrativePlan: AdminNarrativePlanDTO } | undefined;
+    if (canReadSecrets) {
+      const rawSecrets = this.dataSource.getCampaignSecrets(campaignId);
+      const np = (rawSecrets.narrativePlan ?? {}) as Partial<{
+        sceneLocation: string;
+        hiddenThreats: string[];
+        pendingConsequences: string[];
+      }>;
+      secrets = {
+        worldBible: String(rawSecrets.worldBible ?? ''),
+        narrativePlan: {
+          currentArc: String(np.sceneLocation ?? ''),
+          activeThreats: Array.isArray(np.hiddenThreats) ? np.hiddenThreats.map(String) : [],
+          pendingConsequences: Array.isArray(np.pendingConsequences) ? np.pendingConsequences.map(String) : [],
+        },
+      };
+    }
+
+    let consistencyReport: AdminConsistencyReportDTO | undefined;
+    if (canReadConsistency && this.dataSource.getLastConsistencyReport) {
+      const rawReport = this.dataSource.getLastConsistencyReport(campaignId);
+      if (rawReport) {
+        const flags = Array.isArray(rawReport.violations) ? rawReport.violations.map(String) : [];
+        consistencyReport = {
+          passed: Boolean(rawReport.passed),
+          score: rawReport.passed ? 100 : Math.max(0, 100 - flags.length * 15),
+          flags,
+        };
+      }
+    }
+
+    return {
+      viewKind: 'admin',
+      ...publicBase,
+      characters: characters.map((c) => toAdminCharacterDTO(c, canReadSheets, canReadInternalNotes)),
+      combat: canReadCombatInternals
+        ? toAdminCombatDTO(combat, characters, tacticalMap)
+        : toPublicCombatDTO(combat, characters, tacticalMap),
+      pendingDiceRequests: diceRequests.map((d) =>
+        canReadDiceDetails ? toPlayerDiceRequestDTO(d) : toPublicDiceRequestDTO(d)
+      ),
+      ...(secrets ? { secrets } : {}),
+      events: adminEvents,
+      ...(consistencyReport ? { consistencyReport } : {}),
+    };
+  }
+}

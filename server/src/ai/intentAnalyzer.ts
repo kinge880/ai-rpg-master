@@ -19,13 +19,42 @@ export interface AnalyzedIntent {
   steps: string[];
 }
 
+const PT_NUMBERS: Record<string, number> = {
+  um: 1, uma: 1, dois: 2, duas: 2, tres: 3, três: 3, quatro: 4, cinco: 5,
+  seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
+  treze: 13, quatorze: 14, catorze: 14, quinze: 15, dezesseis: 16,
+  dezessete: 17, dezoito: 18, dezenove: 19, vinte: 20,
+};
+
+/**
+ * Extrai altura de queda em metros (dígitos, decimais como 9,5 / 2.5 ou por extenso).
+ * Retorna null se não houver altura informada — nunca inventa um valor padrão.
+ */
+export function parseFallHeightMeters(text: string): number | null {
+  const withoutQuotes = text.replace(/["“”][^"“”]*["“”]/g, ' ');
+  const decMatch = withoutQuotes.match(/(\d+(?:[.,]\d+)?)\s*(?:m\b|metros?)/i);
+  if (decMatch) {
+    const val = Number(decMatch[1].replace(',', '.'));
+    return Number.isFinite(val) && val > 0 ? val : null;
+  }
+  const wordMatch = withoutQuotes
+    .toLowerCase()
+    .match(/\b(um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte)\s+metros?\b/i);
+  if (wordMatch) {
+    const key = wordMatch[1].toLowerCase();
+    return PT_NUMBERS[key] ?? null;
+  }
+  return null;
+}
+
 /**
  * Analisa a intenção real do jogador evitando falsos positivos em negações,
- * hipóteses, observações de terceiros, blefes e ações compostas.
+ * hipóteses, observações de terceiros, falas citadas, blefes e ações compostas.
  */
 export function analyzeIntent(text: string, _currentScene = ''): AnalyzedIntent {
   const clean = text.trim();
-  const lower = clean.toLowerCase();
+  const unquoted = clean.replace(/["“”][^"“”]*["“”]/g, ' ').trim();
+  const lower = unquoted.toLowerCase();
 
   // 1. Negação explícita ("Eu não vou pular no poço", "recuso saltar", "evito cair")
   const isNegated =
@@ -35,7 +64,7 @@ export function analyzeIntent(text: string, _currentScene = ''): AnalyzedIntent 
 
   // 2. Hipótese ou observação de terceiros ("Parece que alguém pulou", "e se eu pulasse", "talvez")
   const isHypothetical =
-    /\b(?:parece\s+que|ser[aá]\s+que|e\s+se\b|talvez\b|supondo|hipoteticamente|algu[eé]m\s+pulou|ele\s+pulou|ela\s+pulou)\b/i.test(
+    /\b(?:parece\s+que|ser[aá]\s+que|e\s+se\b|talvez\b|supondo|hipoteticamente|imagine\s+se|algu[eé]m\s+pulou|ele\s+pulou|ela\s+pulou)\b/i.test(
       lower
     );
 
@@ -52,13 +81,27 @@ export function analyzeIntent(text: string, _currentScene = ''): AnalyzedIntent 
     .filter((s) => s.length >= 4);
   const isCompound = rawSteps.length >= 2;
 
-  // 5. Risco físico direto (apenas quando NÃO é negação, hipótese nem blefe/social)
-  const mentionsRisk =
-    /\b(?:me\s+jogo|pulo|pular|salto|saltar|mergulho|mergulhar|lan[çc]o|sem\s+a?\s*corda|abismo|despenco|atirar-se)\b/i.test(
+  // 5. Risco físico direto de queda/salto (excluindo mergulho em água, arremesso de objeto e investida em inimigo)
+  const isDiveInWater = /\b(?:mergulh[oa]r?)\b/i.test(lower) && /\b(?:lago|rio|cisterna|[áa]gua|mar|fonte|po[çc]a)\b/i.test(lower);
+  const isObjectThrow =
+    /\b(?:arremess[oa]|atir[oa]|jog[oa]|lan[çc]o)\s+(?:uma?\s+|o\s+|a\s+)?(?:pedra|tocha|adaga|faca|corda|moeda|objeto|frasco|garrafa)\b/i.test(
       lower
-    ) ||
-    (/\b(?:po[çc]o|precip[ií]cio|telhado|muralha|penhasco)\b/i.test(lower) &&
-      /\b(?:jogo|pulo|pular|salto|saltar|cair|sem\s+corda|solto)\b/i.test(lower));
+    );
+  const isEnemyCharge =
+    /\b(?:investida|lan[çc]o\s+(?:contra|para\s+cima)|avan[çc]o\s+(?:contra|sobre)|parto\s+para\s+cima)\b/i.test(
+      lower
+    );
+  const parsedHeight = parseFallHeightMeters(unquoted);
+  const isExplicitLowJump = parsedHeight !== null && parsedHeight < 3;
+
+  const mentionsRisk =
+    !isDiveInWater &&
+    !isObjectThrow &&
+    !isEnemyCharge &&
+    !isExplicitLowJump &&
+    (/\b(?:me\s+jogo|pulo|pular|salto|saltar|sem\s+a?\s*corda|despenco|atirar-se)\b/i.test(lower) ||
+      (/\b(?:po[çc]o|precip[ií]cio|telhado|muralha|penhasco|andaime|parapeito|muro|abismo)\b/i.test(lower) &&
+        /\b(?:jogo|pulo|pular|salto|saltar|cair|caindo|sem\s+corda|solto)\b/i.test(lower)));
 
   const hasPhysicalRisk = mentionsRisk && !isNegated && !isHypothetical && !isSocialOrBluff;
 

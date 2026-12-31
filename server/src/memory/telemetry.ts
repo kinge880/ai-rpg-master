@@ -51,3 +51,7 @@ export function recordMemoryTelemetry(entry: MemoryRetrievalTelemetry): void {
 export function getMemoryTelemetry(campaignId: string): MemoryRetrievalTelemetry[] {
   return [...(telemetryByCampaign.get(campaignId) ?? [])];
 }
+
+export function clearCampaignTelemetry(campaignId: string): void {
+  telemetryByCampaign.delete(campaignId);
+}

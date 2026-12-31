@@ -3,7 +3,7 @@ import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { buildStructuredGMContextWithTelemetry } from './memory.js';
 import type { MemoryAudience } from '../memory/memoryEngine.js';
-import { analyzeTurnDirectives } from './intentAnalyzer.js';
+import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters } from './intentAnalyzer.js';
 import { evaluateGMResponse, type EvaluationResult } from './responseEvaluator.js';
 import { SUMMARIZER_SYSTEM_PROMPT } from './prompts.js';
 import { AnthropicProvider } from './providers/anthropic.js';
@@ -61,6 +61,10 @@ export class AIOrchestrator {
 
   public getLastConsistencyReport(campaignId: string): EvaluationResult | undefined {
     return this.lastConsistencyReports.get(campaignId);
+  }
+
+  public clearCampaignState(campaignId: string): void {
+    this.lastConsistencyReports.delete(campaignId);
   }
 
   public async warmup(): Promise<{ ok: boolean; latencyMs: number; provider: string; error?: string }> {
@@ -327,27 +331,45 @@ export class AIOrchestrator {
 
     finalNarration = stripInternalMetaTags(finalNarration);
 
-    // Enforcement determinístico no servidor para perigo físico real (queda) caso a IA tenha omitido a tool
-    const hasPhysicalHazardDirective = directives.some((d) => d.includes('ALERTA DE PERIGO FÍSICO'));
-    if (
-      hasPhysicalHazardDirective &&
-      providerName !== 'mock' &&
-      !toolsExecuted.includes('resolve_hazard') &&
-      !toolsExecuted.includes('request_roll') &&
-      latestPlayerAction?.actorName
-    ) {
+    // Enforcement determinístico no servidor para perigo físico real (queda) por ator exato
+    if (providerName !== 'mock') {
+      const lastGmIdx = [...recentForAudience]
+        .reverse()
+        .findIndex((e) => e.type === 'narration' || e.type === 'whisper');
+      const actionsThisRound = (
+        lastGmIdx === -1
+          ? recentForAudience
+          : recentForAudience.slice(recentForAudience.length - lastGmIdx)
+      ).filter((e) => e.type === 'player_action');
+
       const charsList = this.db.listCharacters(campaignId);
-      const actorChar = charsList.find(
-        (c) => c.name.toLowerCase() === latestPlayerAction.actorName!.toLowerCase()
-      );
-      if (actorChar) {
-        const heightMatch = latestPlayerAction.content.match(/(\d+)\s*(?:m\b|metros?)/i);
-        const heightMeters = heightMatch ? Math.max(3, Math.min(60, Number(heightMatch[1]))) : 6;
+      for (const act of actionsThisRound) {
+        const analyzed = analyzeIntent(act.content, camp?.currentScene || '');
+        if (!analyzed.hasPhysicalRisk) continue;
+        const heightMeters = parseFallHeightMeters(act.content);
+        if (heightMeters === null || heightMeters < 3) continue; // Nunca inventa altura nem aplica dano < 3m
+
+        const actorChar = charsList.find(
+          (c) => c.name.toLowerCase() === (act.actorName || '').toLowerCase()
+        );
+        if (!actorChar) continue;
+
+        const alreadyHandledForActor = toolExecutions.some(
+          (t) =>
+            t.committed &&
+            ((t.toolName === 'resolve_hazard' &&
+              String(t.args?.characterName || '').toLowerCase() === actorChar.name.toLowerCase()) ||
+              (t.toolName === 'request_roll' &&
+                String(t.args?.targetCharacterName || '').toLowerCase() === actorChar.name.toLowerCase()))
+        );
+        if (alreadyHandledForActor) continue;
+
+        const boundedHeight = Math.min(60, heightMeters);
         const hazArgs = {
           characterName: actorChar.name,
           hazardType: 'fall',
-          heightMeters,
-          reason: latestPlayerAction.content.slice(0, 120),
+          heightMeters: boundedHeight,
+          reason: act.content.slice(0, 120),
         };
         const hazRes = await executeGMTool(this.db, this.world, campaignId, 'resolve_hazard', hazArgs);
         toolExecutions.push({
@@ -366,7 +388,7 @@ export class AIOrchestrator {
               messages.push({ role: 'assistant', content: finalNarration });
               messages.push({
                 role: 'user',
-                content: `[RESULTADO OFICIAL DO SERVIDOR (resolve_hazard executado)]: ${hazRes.output}\nReescreva a narração incorporando este resultado exato (dano e condição aplicados na ficha), sem linguagem técnica.`,
+                content: `[RESULTADO OFICIAL DO SERVIDOR (resolve_hazard executado para ${actorChar.name})]: ${hazRes.output}\nReescreva a narração incorporando este resultado exato (dano e condição aplicados na ficha), sem linguagem técnica.`,
               });
               const rewriteRes = await this.generateWithTimeout(
                 provider,

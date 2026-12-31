@@ -70,7 +70,7 @@ describe('GM Stress Test — Bateria Completa de Comportamento & Regras', () => 
         characterName: 'Bruno',
         hpDelta: -char.hpMax,
       });
-      let state = db.getCharacterById(char.id)!;
+      let state = db.getCharacterById(camp.id, char.id)!;
       expect(state.hpCurrent).toBe(0);
       expect(state.conditions).toContain('Inconsciente');
       expect(state.conditions).toContain('Sangrando');
@@ -81,7 +81,7 @@ describe('GM Stress Test — Bateria Completa de Comportamento & Regras', () => 
         characterName: 'Bruno',
         tickBleeding: true,
       });
-      state = db.getCharacterById(char.id)!;
+      state = db.getCharacterById(camp.id, char.id)!;
       expect(state.hpCurrent).toBe(-1);
 
       // Estabilização com Tratar Ferimentos (total >= 15)
@@ -90,7 +90,7 @@ describe('GM Stress Test — Bateria Completa de Comportamento & Regras', () => 
         characterName: 'Bruno',
         firstAidRoll: 16,
       });
-      state = db.getCharacterById(char.id)!;
+      state = db.getCharacterById(camp.id, char.id)!;
       expect(state.conditions).not.toContain('Sangrando');
 
       // Dano fatal além de -CON/2 marca Morto
@@ -99,7 +99,7 @@ describe('GM Stress Test — Bateria Completa de Comportamento & Regras', () => 
         characterName: 'Bruno',
         hpDelta: -30,
       });
-      state = db.getCharacterById(char.id)!;
+      state = db.getCharacterById(camp.id, char.id)!;
       expect(state.conditions).toContain('Morto');
 
       db.close();
@@ -128,7 +128,7 @@ describe('GM Stress Test — Bateria Completa de Comportamento & Regras', () => 
         removeItemName: 'Poção de Cura',
       });
 
-      const updated = db.getCharacterById(char.id)!;
+      const updated = db.getCharacterById(camp.id, char.id)!;
       const potion = updated.inventory.find((i) => i.name === 'Poção de Cura');
       expect(potion?.quantity).toBe(1);
       db.close();

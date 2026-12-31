@@ -113,7 +113,7 @@ export function compileGMContext(
   const campaign = db.getCampaignById(campaignId);
   if (!campaign) return { messages: [], telemetry: null };
 
-  const maxContextTokens = options?.maxContextTokens ?? 2800;
+  const maxContextTokens = options?.maxContextTokens ?? 3600;
   const recentLimit = options?.recentEventsLimit ?? 14;
   const audience = options?.audience;
 
@@ -273,26 +273,29 @@ export function compileGMContext(
   let tier2CharsAdded = 0;
   let rulesCharsAdded = 0;
 
-  // Respeita orçamento de tokens ao anexar Nível 2 e Regras
-  const maxSystemChars = Math.floor(maxContextTokens * 4 * 0.65);
+  // Respeita orçamento de tokens ao anexar Nível 2 e Regras, garantindo espaço mínimo para Nível 2 (FTS5)
+  const maxSystemChars = Math.floor(maxContextTokens * 4 * 0.72);
   const blocksWithKind: Array<{ kind: 'tier2' | 'rules'; text: string }> = [
     ...(tier2Joined ? [{ kind: 'tier2' as const, text: tier2Joined }] : []),
     ...tierRulesLines.map((text) => ({ kind: 'rules' as const, text })),
   ];
   for (const item of blocksWithKind) {
-    if (systemContent.length + item.text.length + 2 <= maxSystemChars) {
+    if (!item.text) continue;
+    const minGuaranteedTier2 = item.kind === 'tier2' ? 1400 : 0;
+    const effectiveLimit = Math.max(maxSystemChars, systemContent.length + minGuaranteedTier2 + 2);
+    if (systemContent.length + item.text.length + 2 <= effectiveLimit) {
       systemContent += `\n\n${item.text}`;
       if (item.kind === 'tier2') tier2CharsAdded += item.text.length;
       else rulesCharsAdded += item.text.length;
     } else {
-      const remaining = maxSystemChars - systemContent.length - 2;
+      const remaining = effectiveLimit - systemContent.length - 2;
       if (remaining > 180) {
         const sliced = item.text.slice(0, remaining);
         systemContent += `\n\n${sliced}`;
         if (item.kind === 'tier2') tier2CharsAdded += sliced.length;
         else rulesCharsAdded += sliced.length;
       }
-      break;
+      if (item.kind !== 'tier2') break;
     }
   }
 

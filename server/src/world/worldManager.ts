@@ -184,7 +184,7 @@ export class WorldManager {
   }): { result: DiceRollResult; event: GameEvent } {
     const player = this.db.listPlayers(params.campaignId).find((p) => p.id === params.playerId);
     const char = this.db.getCharacterByPlayerId(params.campaignId, params.playerId);
-    const req = params.requestId ? this.db.getDiceRequest(params.requestId) : undefined;
+    const req = params.requestId ? this.db.getDiceRequest(params.campaignId, params.requestId) : undefined;
 
     if (params.requestId && !req) {
       throw new Error('Solicitação de rolagem não encontrada no servidor.');
@@ -508,7 +508,9 @@ export class WorldManager {
     if (attackerToken.hpCurrent <= 0) return refuse(`${attackerToken.name} está fora de combate e não pode atacar.`);
     if (targetToken.hpCurrent <= 0) return refuse(`Alvo "${targetToken.name}" já foi derrotado (0 PV).`);
 
-    const targetChar = targetToken.characterId ? this.db.getCharacterById(targetToken.characterId) : undefined;
+    const targetChar = targetToken.characterId
+      ? this.db.getCharacterById(params.campaignId, targetToken.characterId)
+      : undefined;
     const weapon = attackerChar?.inventory.find((i) => i.type === 'weapon' && i.equipped && i.damageDice);
 
     const attackBonus = attackerChar
@@ -787,7 +789,7 @@ export class WorldManager {
       const moved = moveTokenOnGrid(nextMap, token.id, updates.x, updates.y);
       if (moved.ok) nextMap = moved.map;
     }
-    const tokenChar = token.characterId ? this.db.getCharacterById(token.characterId) : undefined;
+    const tokenChar = token.characterId ? this.db.getCharacterById(campaignId, token.characterId) : undefined;
     if (typeof updates.hpDelta === 'number' && tokenChar) {
       // O PV do personagem mora na ficha; o token apenas o espelha.
       this.db.saveTacticalMap(campaignId, nextMap);

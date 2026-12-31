@@ -43,7 +43,9 @@ describe('Orquestrador de IA e Continuidade Cross-Provider', () => {
     const xray = world.getAdminXRay(campaign.id)!;
     expect(xray.narrativePlan.hiddenThreats.length).toBeGreaterThan(0);
     expect(xray.npcs.some((n) => n.name.includes('Aldric'))).toBe(true);
-    expect(db.listAIUsageLogs(10).length).toBeGreaterThan(0);
+    const { AccessContextFactory } = await import('../server/src/auth/accessContext.js');
+    const sysCtx = AccessContextFactory.createSystem({ campaignId: campaign.id, serviceId: 'orchestrator-test' });
+    expect(db.listAIUsageLogs(sysCtx, 10).length).toBeGreaterThan(0);
 
     db.close();
   });

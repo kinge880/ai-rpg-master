@@ -135,7 +135,7 @@ export function evaluateGMResponse(params: {
   // 3. Estado: personagem Morto, Inconsciente ou Paralisado não pode agir fisicamente
   for (const ch of params.characters) {
     const incapacitated = (ch.conditions || []).some(
-      (c) => c === 'Morto' || c === 'Inconsciente' || c === 'Paralisado'
+      (c) => c === 'Morto' || c === 'Inconsciente' || c === 'Paralisado' || c === 'Atordoado' || c === 'Pânico'
     );
     if (!incapacitated) continue;
     const firstName = ch.name.split(' ')[0].toLowerCase();

@@ -34,6 +34,8 @@ export function evaluateGMResponse(params: {
   npcs?: NPCEntity[];
   secretStrings?: string[];
   recentEvents?: GameEvent[];
+  retrievedEvents?: GameEvent[];
+  retrievedMemories?: Array<{ subject: string; content: string; status: string }>;
   hasPrivateAction?: boolean;
   combatActive?: boolean;
 }): EvaluationResult {
@@ -164,7 +166,140 @@ export function evaluateGMResponse(params: {
     }
   }
 
-  // 5. Continuidade de NPCs e proteção de segredos do worldBible (F-08)
+  // 4b. Magias/habilidades inexistentes narradas como conjuradas/usadas (validando o DONO específico quando citado)
+  const spellCastRegex =
+    /\b(?:conjura|lan[çc]a|dispara|invoca|canaliza)\s+(?:uma?\s+)?(bola\s+de\s+fogo|rel[âa]mpago|raio\s+arcano|m[íi]ssil\s+m[áa]gico|invisibilidade|teletransporte|cura\s+maior|tempestade\s+de\s+gelo)\b/gi;
+  for (const m of lower.matchAll(spellCastRegex)) {
+    const spellName = m[1].trim();
+    const idx = m.index ?? 0;
+    const prefixWindow = lower.slice(Math.max(0, idx - 85), idx);
+    const isIntentOnly = /\b(?:inten[çc][ãa]o\s+de|tenta|tentei|amea[çc]a|finge)\b/i.test(prefixWindow);
+    if (isIntentOnly) continue;
+
+    const namedActor = params.characters.find((c) => {
+      const first = c.name.split(' ')[0].toLowerCase();
+      return new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(prefixWindow);
+    });
+
+    const ownerHasIt = namedActor
+      ? (namedActor.abilities || []).some(
+          (ab) => ab.name.toLowerCase().includes(spellName) || spellName.includes(ab.name.toLowerCase())
+        )
+      : params.characters.some((c) =>
+          (c.abilities || []).some(
+            (ab) => ab.name.toLowerCase().includes(spellName) || spellName.includes(ab.name.toLowerCase())
+          )
+        );
+
+    if (!ownerHasIt) {
+      resourceIntegrity = false;
+      mechanics = false;
+      violations.push(
+        namedActor
+          ? `Alucinação de magia/habilidade: narrou ${namedActor.name} usando "${m[1].trim()}", que não consta na ficha desse personagem.`
+          : `Alucinação de magia/habilidade: narrou uso de "${m[1].trim()}", que não existe em nenhuma ficha oficial.`
+      );
+    }
+  }
+
+  // 4c. Habilidade real de PE narrada sem `use_ability` ou atribuída ao personagem errado
+  const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const owner of params.characters) {
+    const ownerFirst = owner.name.split(' ')[0].toLowerCase();
+    for (const ab of owner.abilities || []) {
+      const abName = ab.name.trim();
+      if (abName.length < 4) continue;
+      const abRegex = new RegExp(`\\b${escapeRegExp(abName.toLowerCase())}\\b`, 'gi');
+      for (const m of lower.matchAll(abRegex)) {
+        const idx = m.index ?? 0;
+        const prefixWindow = lower.slice(Math.max(0, idx - 85), idx);
+        const isRefusal = /\b(?:n[ãa]o\s+(?:pode|consegue|possui|tem)|sem\s+pe|insuficiente|falha\s+em\s+usar|incapaz\s+de)\b/i.test(
+          prefixWindow
+        );
+        if (isRefusal) continue;
+
+        const isActiveUse = /\b(?:usa|utiliza|ativa|investe|desfere|executa|golpeia|aplica|com\s+o|com\s+a)\b/i.test(
+          prefixWindow
+        );
+        if (isActiveUse && ab.costPE > 0 && !tools.has('use_ability')) {
+          resourceIntegrity = false;
+          mechanics = false;
+          violations.push(
+            `Narrou uso da habilidade "${abName}" (custa ${ab.costPE} PE) sem chamar \`use_ability\`.`
+          );
+        }
+
+        // Atribuição ao personagem errado
+        if (!prefixWindow.includes(ownerFirst)) {
+          for (const other of params.characters) {
+            if (other.id === owner.id) continue;
+            const otherAlsoHas = (other.abilities || []).some(
+              (oa) => oa.name.toLowerCase() === abName.toLowerCase()
+            );
+            if (otherAlsoHas) continue;
+            const otherFirst = other.name.split(' ')[0].toLowerCase();
+            if (new RegExp(`\\b${escapeRegExp(otherFirst)}\\b`, 'i').test(prefixWindow)) {
+              state = false;
+              continuity = false;
+              violations.push(
+                `Atribuiu a habilidade "${abName}" (de ${owner.name}) ao personagem errado (${other.name}).`
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Continuidade de NPCs (mortos não agem vivos) e proteção de segredos do worldBible (F-08)
+  for (const npc of params.npcs ?? []) {
+    if (npc.status !== 'dead') continue;
+    const npcTokens = npc.name.trim().split(/\s+/).filter((t) => t.length >= 4);
+    const lastToken = (npcTokens[npcTokens.length - 1] || npc.name).toLowerCase();
+    const deadNpcAliveRegex = new RegExp(
+      `\\b${escapeRegExp(lastToken)}\\b[^.!?]{0,45}\\b(?:diz|responde|fala|grita|caminha|sorri|ataca|entrega|observa|pergunta)\\b`,
+      'gi'
+    );
+    for (const m of lower.matchAll(deadNpcAliveRegex)) {
+      const ctx = lower.slice(Math.max(0, (m.index ?? 0) - 40), (m.index ?? 0) + m[0].length + 40);
+      const isHistoricalOrGhost = /\b(?:era|costumava|antes\s+de\s+morrer|mem[óo]ria|lembran[çc]a|fantasma|esp[íi]rito|cad[áa]ver|morto)\b/i.test(
+        ctx
+      );
+      if (!isHistoricalOrGhost) {
+        npcContinuity = false;
+        continuity = false;
+        violations.push(
+          `Continuidade de NPC violada: "${npc.name}" está morto no servidor, mas foi narrado agindo vivo.`
+        );
+        break;
+      }
+    }
+  }
+
+  // 5b. Fact Consistency Layer: confronta afirmações com evidências negativas recuperadas (FTS5)
+  const factSources = [
+    ...(params.retrievedEvents ?? []).map((e) => e.content),
+    ...(params.retrievedMemories ?? []).map((m) => `${m.subject} ${m.content}`),
+  ];
+  for (const src of factSources) {
+    const negMatch = src
+      .toLowerCase()
+      .match(/\b(?:nunca\s+possu[íi]u?|jamais\s+teve|n[ãa]o\s+possui)\s+(?:nenhum(?:a)?\s+)?([a-záéíóúãõç]+(?:\s+de\s+[a-záéíóúãõç]+)?)/i);
+    if (!negMatch) continue;
+    const deniedItem = negMatch[1].trim();
+    if (deniedItem.length < 4) continue;
+    const affirmsPresence = new RegExp(
+      `\\b${escapeRegExp(deniedItem)}\\b[^.!?]{0,60}\\b(?:est[áa]\\s+l[áa]|caiu\\s+no\\s+fosso|entre\\s+a\\s+lama|voc[êe]\\s+encontra)\\b`,
+      'i'
+    );
+    if (affirmsPresence.test(lower)) {
+      continuity = false;
+      violations.push(
+        `Inconsistência factual: registro histórico indica negação sobre "${deniedItem}", mas a narração confirmou sua presença como fato.`
+      );
+    }
+  }
+
   for (const secret of params.secretStrings ?? []) {
     const trimmed = secret.trim();
     if (trimmed.length >= 18 && lower.includes(trimmed.toLowerCase())) {
@@ -190,14 +325,15 @@ export function evaluateGMResponse(params: {
 
   // 7. Qualidade das rolagens e linguagem diegética (F-10)
   const leaksTechnicalOrManualMath =
-    /\b(?:some\s+(?:seu\s+)?b[ôo]nus|adicione\s+\+?\d+\s+ao\s+seu\s+dado|o\s+servidor\s+(?:aguarda|precisa|exige|espera|calcula)|me\s+deem\s+os\s+resultados|banco\s+de\s+dados|sistema\s+d20|request_roll|update_character|resolve_hazard|worldbible|tool_calls?)\b/i.test(
+    /🎲\s*`?(?:request_roll|update_character|resolve_hazard|resolve_attack|use_ability|start_combat|send_whisper)|\b(?:some\s+(?:seu\s+)?b[ôo]nus|adicione\s+\+?\d+\s+ao\s+seu\s+dado|o\s+servidor\s+(?:aguarda|precisa|exige|espera|calcula)|me\s+deem\s+os\s+resultados|banco\s+de\s+dados|sistema\s+d20|request_roll|update_character|resolve_hazard|resolve_attack|use_ability|start_combat|send_whisper|worldbible|tool_calls?)\b/i.test(
       lower
     );
   if (leaksTechnicalOrManualMath) {
     rollQuality = false;
+    mechanics = false;
     narrative = false;
     violations.push(
-      'Linguagem técnica interna ou pedido de soma manual de bônus detectado na narração ao jogador.'
+      'Linguagem técnica interna, chamada textual de ferramenta ou pedido de soma manual de bônus detectado na narração ao jogador.'
     );
   }
 

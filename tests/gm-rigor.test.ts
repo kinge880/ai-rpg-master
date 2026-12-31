@@ -4,6 +4,8 @@ import { WorldManager } from '../server/src/world/worldManager.js';
 import { createCharacterFromInput, resolveFallDamage } from '../server/src/engine/rules.js';
 import { executeGMTool } from '../server/src/ai/tools.js';
 import { analyzeTurnDirectives } from '../server/src/ai/intentAnalyzer.js';
+import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
+import { stripInternalMetaTags } from '../server/src/ai/orchestrator.js';
 
 describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', () => {
   it('calcula dano determinístico de queda (10m -> 3d6, Caído, CD 15)', () => {
@@ -96,5 +98,137 @@ describe('Rigor do Mestre: Quedas, Perigos D20 e Interpretador de Intenções', 
       currentScene: 'Fundo do Poço',
     });
     expect(dAmb.some((d) => d.includes('ALERTA DE INTENÇÃO AMBÍGUA'))).toBe(true);
+  });
+
+  it('evaluateGMResponse bloqueia magia inexistente, habilidade sem use_ability e troca de personagem', () => {
+    const brida = createCharacterFromInput({
+      campaignId: 'c1',
+      playerId: 'p1',
+      name: 'Brida',
+      archetypeId: 'guardian',
+      race: 'Anã',
+    });
+    brida.abilities = [{ id: 'a1', name: 'Golpe Devastador', costPE: 2, description: 'Ataque pesado' }];
+
+    const ilen = createCharacterFromInput({
+      campaignId: 'c1',
+      playerId: 'p2',
+      name: 'Ilen',
+      archetypeId: 'mystic',
+      race: 'Elfo',
+    });
+    ilen.abilities = [{ id: 'a2', name: 'Análise Arcana', costPE: 1, description: 'Ler auras' }];
+
+    const talia = createCharacterFromInput({
+      campaignId: 'c1',
+      playerId: 'p3',
+      name: 'Tália',
+      archetypeId: 'diplomat',
+      race: 'Humana',
+    });
+    talia.abilities = [];
+
+    const evalSpell = evaluateGMResponse({
+      narrationText: 'Ilen, você ergue o cajado e conjura uma Bola de Fogo contra o portão.',
+      toolsExecuted: [],
+      directives: [],
+      characters: [brida, ilen, talia],
+    });
+    expect(evalSpell.passed).toBe(false);
+    expect(evalSpell.criticalFailure).toBe(true);
+    expect(evalSpell.violations.some((v) => v.toLowerCase().includes('bola de fogo'))).toBe(true);
+
+    const evalWrongChar = evaluateGMResponse({
+      narrationText: 'Tália, você investe com o Golpe Devastador contra a fechadura.',
+      toolsExecuted: [],
+      directives: [],
+      characters: [brida, ilen, talia],
+    });
+    expect(evalWrongChar.passed).toBe(false);
+    expect(evalWrongChar.violations.some((v) => v.includes('sem chamar `use_ability`'))).toBe(true);
+    expect(evalWrongChar.violations.some((v) => v.includes('personagem errado (Tália)'))).toBe(true);
+
+    expect(stripInternalMetaTags('[PÚBLICO] [PÚBLICO] A névoa cobre o vale.')).toBe('A névoa cobre o vale.');
+  });
+
+  it('evaluateGMResponse bloqueia chamada textual de request_roll, NPC morto vivo e inconsistência factual (Silas)', () => {
+    const ilen = createCharacterFromInput({
+      campaignId: 'c1',
+      playerId: 'p2',
+      name: 'Ilen',
+      archetypeId: 'mystic',
+      race: 'Elfo',
+    });
+    ilen.abilities = [{ id: 'a1', name: 'Raio Arcano', costPE: 1, description: 'Disparo arcano' }];
+
+    const talia = createCharacterFromInput({
+      campaignId: 'c1',
+      playerId: 'p3',
+      name: 'Tália',
+      archetypeId: 'diplomat',
+      race: 'Humana',
+    });
+    talia.abilities = [];
+
+    const evalRollText = evaluateGMResponse({
+      narrationText: '🎲 `request_roll` → alvo: **Tália**, atributo: **DES**',
+      toolsExecuted: [],
+      directives: [],
+      characters: [ilen, talia],
+    });
+    expect(evalRollText.passed).toBe(false);
+    expect(evalRollText.criticalFailure).toBe(true);
+
+    const evalWrongSpellOwner = evaluateGMResponse({
+      narrationText: 'Tália conjura um Raio Arcano contra a fechadura!',
+      toolsExecuted: [],
+      directives: [],
+      characters: [ilen, talia],
+    });
+    expect(evalWrongSpellOwner.passed).toBe(false);
+    expect(evalWrongSpellOwner.criticalFailure).toBe(true);
+
+    const evalDeadNpc = evaluateGMResponse({
+      narrationText: 'Capitão Marek caminha até vocês e responde com um sorriso firme.',
+      toolsExecuted: [],
+      directives: [],
+      characters: [ilen, talia],
+      npcs: [
+        {
+          id: 'npc1',
+          campaignId: 'c1',
+          name: 'Capitão Marek',
+          role: 'Guarda',
+          publicSummary: 'Morto na muralha.',
+          hiddenAgenda: '',
+          knows: [],
+          wants: [],
+          relationship: 'neutro',
+          status: 'dead',
+        },
+      ],
+    });
+    expect(evalDeadNpc.passed).toBe(false);
+    expect(evalDeadNpc.dimensions.npcContinuity).toBe(false);
+
+    const evalFact = evaluateGMResponse({
+      narrationText: 'O relógio de prata de Silas está lá, caiu no fosso entre a lama.',
+      toolsExecuted: [],
+      directives: [],
+      characters: [ilen, talia],
+      retrievedEvents: [
+        {
+          id: 'ev-silas',
+          campaignId: 'c1',
+          type: 'narration',
+          visibility: 'public',
+          actorName: 'Mestre',
+          content: 'O mercador Silas afirma diante de todos: eu nunca possuí nenhum relógio de prata.',
+          createdAt: '',
+        },
+      ],
+    });
+    expect(evalFact.passed).toBe(false);
+    expect(evalFact.dimensions.continuity).toBe(false);
   });
 });

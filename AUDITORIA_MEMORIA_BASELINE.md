@@ -21,3 +21,22 @@ Medição real executada via [memory-baseline.test.ts](file:///c:/Users/bruno/De
 2. **Despejo indiscriminado no `system` prompt** injeta todos os NPCs, fichas e segredos em todo turno (~`1.900–2.200` tokens só de base, mesmo sem histórico longo).
 3. **Perda de proveniência e privacidade** ao transformar eventos `private` em mensagens comuns sem tag de visibilidade/destinatário.
 4. **Empate de timestamp (`1ms`) em `listEvents`**: descoberto durante a execução do baseline que eventos gravados no mesmo milissegundo podem retornar em ordem arbitrária em `ORDER BY created_at DESC` (recomenda-se incluir `rowid DESC` no desempate).
+
+---
+
+## Comparação Antes vs. Depois (Campaign Memory Engine)
+
+Medição pós-refatoração executada via [memory-contract.test.ts](file:///c:/Users/bruno/Desktop/rpg/tests/memory-contract.test.ts) (`92/92` testes aprovados em `13` arquivos):
+
+| # | Cenário | Antes (Baseline) | Depois (FTS5 + 1-Hop + ContextCompiler) |
+| :---: | :--- | :--- | :--- |
+| 1 | **Memória distante** (sem citar "Borin") | Pista perdida; `Ferreiro Borin` omitido (`2.125` tokens, `26,93 ms`) | **Recuperado:** chave + `Ferreiro Borin` (1-hop) (`1.987` tokens, `10,55 ms`) |
+| 2 | **Memória falsa** | Declaração de Silas perdida (`2.069` tokens, `118,51 ms`) | **Recuperado:** `"Silas afirmou que nunca possuiu nenhum relógio de prata"` (`1.944` tokens, `6,52 ms`) |
+| 3 | **Relações** (dívida `80 PO`) | Dívida perdida; `6/6` NPCs despejados (`2.194` tokens, `12,60 ms`) | **Recuperado:** `80 PO` + `Credor Corvus`; `5` aldeões irrelevantes omitidos (`1.884` tokens, `4,00 ms`) |
+| 4 | **Contradição temporal** | Sem cadeia `supersedes` (`1.941` tokens) | **Preservado:** memória `alive` com `validTo` + `dead` com `supersedesId` (`1.607` tokens, `4,05 ms`) |
+| 5 | **Segredo individual** | `privacyWarnings: 1` (tags perdidas) | **Preservado:** `[PRIVADO · APENAS: Vesk]`, `privacyWarnings: []` (`1.622` tokens) |
+| 6 | **Conhecimento individual** | Sem posse epistêmica | **Preservado:** `[PRIVADO · APENAS: Tália]` isolado de `Ilen` |
+| 7 | **Isolamento** | Bancos separados | **Validado** na mesma instância de DB e Wiki (`0` vazamento) |
+| 8 | **Memória longa** | `33` eventos -> perdeu código `VII-IX-II` (`2.059` tokens) | **152 eventos** -> recuperou `VII-IX-II` dentro do orçamento (`1.887` tokens, `9,24 ms`) |
+| 9 | **Ordem cronológica** | Empate de 1ms invertia/embaralhava | **Determinístico:** `ORDER BY created_at DESC, rowid DESC` -> ordem crescente exata |
+| 10 | **Telemetria durável** | Apenas `Map` em memória | **Persistido** em `memory_telemetry` no SQLite após fechar/reabrir |

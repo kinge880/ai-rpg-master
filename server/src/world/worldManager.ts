@@ -603,6 +603,48 @@ export class WorldManager {
     npc.attitude = attitudeFromRelationship(npc.relationship);
 
     this.db.saveNPC(npc);
+
+    try {
+      const existingStatusMem = this.db
+        .listCampaignMemories(params.campaignId, { activeOnly: true, subject: npc.name, limit: 10 })
+        .find((m) => m.predicate === 'status');
+
+      if (!existingStatusMem) {
+        this.db.addCampaignMemory({
+          campaignId: params.campaignId,
+          memoryType: 'semantic',
+          subject: npc.name,
+          predicate: 'status',
+          object: npc.status,
+          aliases: `${npc.role} ${npc.location ?? ''}`.trim(),
+          content: `${npc.name} (${npc.role}) está com status ${npc.status}. ${npc.publicSummary}`.trim(),
+          status: 'confirmed',
+          sourceEventIds: [],
+          visibility: 'public',
+          knownBy: [],
+          importance: 0.75,
+          confidence: 1.0,
+        });
+      } else if (existingStatusMem.object !== npc.status) {
+        this.db.supersedeCampaignMemory(params.campaignId, existingStatusMem.id, {
+          memoryType: 'semantic',
+          subject: npc.name,
+          predicate: 'status',
+          object: npc.status,
+          aliases: `${npc.role} ${npc.location ?? ''}`.trim(),
+          content: `${npc.name} (${npc.role}) mudou de ${existingStatusMem.object} para ${npc.status}. ${npc.publicSummary}`.trim(),
+          status: 'confirmed',
+          sourceEventIds: [],
+          visibility: 'public',
+          knownBy: [],
+          importance: 0.9,
+          confidence: 1.0,
+        });
+      }
+    } catch {
+      // Non-fatal if campaign_memories table unavailable in legacy mock
+    }
+
     return npc;
   }
 

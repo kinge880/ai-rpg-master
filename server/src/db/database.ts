@@ -24,6 +24,32 @@ import type {
   VoiceProviderName,
   WorldMapState,
 } from '@rpg/shared';
+import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
+
+export type CampaignMemoryType = 'working' | 'episodic' | 'semantic' | 'relational' | 'procedural';
+export type CampaignMemoryStatus = 'confirmed' | 'reported' | 'rumor' | 'belief' | 'hypothesis' | 'contested';
+export type CampaignMemoryVisibility = 'public' | 'party' | 'private' | 'gm_only';
+
+export interface CampaignMemoryRecord {
+  id: string;
+  campaignId: string;
+  memoryType: CampaignMemoryType;
+  subject: string;
+  predicate: string;
+  object: string;
+  aliases: string;
+  content: string;
+  status: CampaignMemoryStatus;
+  sourceEventIds: string[];
+  visibility: CampaignMemoryVisibility;
+  knownBy: string[];
+  importance: number;
+  confidence: number;
+  validFrom: string;
+  validTo?: string;
+  supersedesId?: string;
+  createdAt: string;
+}
 
 export interface InternalAIConfig {
   defaultProvider: AIProviderName;
@@ -194,7 +220,71 @@ export class GameDatabase {
         last_used_at TEXT,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS campaign_memories (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        memory_type TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        object TEXT NOT NULL,
+        aliases TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'confirmed',
+        source_event_ids_json TEXT NOT NULL DEFAULT '[]',
+        visibility TEXT NOT NULL DEFAULT 'public',
+        known_by_json TEXT NOT NULL DEFAULT '[]',
+        importance REAL NOT NULL DEFAULT 0.5,
+        confidence REAL NOT NULL DEFAULT 1.0,
+        valid_from TEXT NOT NULL,
+        valid_to TEXT,
+        supersedes_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_campaign_memories_camp ON campaign_memories(campaign_id, valid_to);
+      CREATE INDEX IF NOT EXISTS idx_campaign_memories_subject ON campaign_memories(campaign_id, subject);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+        content,
+        actor_name,
+        campaign_id UNINDEXED,
+        event_id UNINDEXED
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS campaign_memories_fts USING fts5(
+        content,
+        subject,
+        aliases,
+        campaign_id UNINDEXED,
+        memory_id UNINDEXED
+      );
+
+      CREATE TABLE IF NOT EXISTS memory_telemetry (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_telemetry_camp ON memory_telemetry(campaign_id, created_at);
     `);
+
+    // Backfill events_fts if migrating an existing DB with prior events
+    try {
+      const ftsCount = toPlain<{ cnt: number }>(this.db.prepare('SELECT COUNT(*) as cnt FROM events_fts').get()).cnt;
+      if (ftsCount === 0) {
+        const existingEvents = this.db.prepare('SELECT id, campaign_id, actor_name, content FROM events').all();
+        const ins = this.db.prepare(
+          'INSERT INTO events_fts (content, actor_name, campaign_id, event_id) VALUES (?, ?, ?, ?)'
+        );
+        for (const row of existingEvents) {
+          const e = toPlain<{ id: string; campaign_id: string; actor_name: string | null; content: string }>(row);
+          ins.run(e.content, e.actor_name ?? '', e.campaign_id, e.id);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
 
     // Safe migrations for existing databases
     const migrations = [
@@ -804,12 +894,19 @@ export class GameDatabase {
         full.metadata ? JSON.stringify(full.metadata) : null,
         full.createdAt
       );
+    try {
+      this.db
+        .prepare('INSERT INTO events_fts (content, actor_name, campaign_id, event_id) VALUES (?, ?, ?, ?)')
+        .run(full.content, full.actorName ?? '', full.campaignId, full.id);
+    } catch {
+      // Non-fatal
+    }
     return full;
   }
 
   public listEvents(campaignId: string, limit = 100): GameEvent[] {
     const rows = this.db
-      .prepare('SELECT * FROM events WHERE campaign_id = ? ORDER BY created_at DESC LIMIT ?')
+      .prepare('SELECT * FROM events WHERE campaign_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
       .all(campaignId, limit);
     return rows
       .map((row) => {
@@ -839,6 +936,13 @@ export class GameDatabase {
       .reverse();
   }
 
+  public countEvents(campaignId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) as cnt FROM events WHERE campaign_id = ?')
+      .get(campaignId);
+    return toPlain<{ cnt: number }>(row).cnt;
+  }
+
   public countPublicEvents(campaignId: string): number {
     const row = this.db
       .prepare("SELECT COUNT(*) as cnt FROM events WHERE campaign_id = ? AND visibility = 'public'")
@@ -862,6 +966,234 @@ export class GameDatabase {
         return { id: r.id, summary: r.summary, createdAt: r.created_at };
       })
       .reverse();
+  }
+
+  // --- Campaign Memory Engine (Structured + FTS5 + Telemetry) ---
+  private mapMemoryRow(row: unknown): CampaignMemoryRecord {
+    const r = toPlain<{
+      id: string;
+      campaign_id: string;
+      memory_type: CampaignMemoryType;
+      subject: string;
+      predicate: string;
+      object: string;
+      aliases: string;
+      content: string;
+      status: CampaignMemoryStatus;
+      source_event_ids_json: string;
+      visibility: CampaignMemoryVisibility;
+      known_by_json: string;
+      importance: number;
+      confidence: number;
+      valid_from: string;
+      valid_to: string | null;
+      supersedes_id: string | null;
+      created_at: string;
+    }>(row);
+    return {
+      id: r.id,
+      campaignId: r.campaign_id,
+      memoryType: r.memory_type,
+      subject: r.subject,
+      predicate: r.predicate,
+      object: r.object,
+      aliases: r.aliases,
+      content: r.content,
+      status: r.status,
+      sourceEventIds: JSON.parse(r.source_event_ids_json || '[]'),
+      visibility: r.visibility,
+      knownBy: JSON.parse(r.known_by_json || '[]'),
+      importance: r.importance,
+      confidence: r.confidence,
+      validFrom: r.valid_from,
+      validTo: r.valid_to ?? undefined,
+      supersedesId: r.supersedes_id ?? undefined,
+      createdAt: r.created_at,
+    };
+  }
+
+  public addCampaignMemory(
+    input: Omit<CampaignMemoryRecord, 'id' | 'createdAt' | 'validFrom'> & {
+      id?: string;
+      validFrom?: string;
+      createdAt?: string;
+    }
+  ): CampaignMemoryRecord {
+    const now = new Date().toISOString();
+    const rec: CampaignMemoryRecord = {
+      ...input,
+      id: input.id || crypto.randomUUID(),
+      validFrom: input.validFrom || now,
+      createdAt: input.createdAt || now,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO campaign_memories (
+          id, campaign_id, memory_type, subject, predicate, object, aliases, content,
+          status, source_event_ids_json, visibility, known_by_json, importance, confidence,
+          valid_from, valid_to, supersedes_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        rec.id,
+        rec.campaignId,
+        rec.memoryType,
+        rec.subject,
+        rec.predicate,
+        rec.object,
+        rec.aliases || '',
+        rec.content,
+        rec.status,
+        JSON.stringify(rec.sourceEventIds ?? []),
+        rec.visibility,
+        JSON.stringify(rec.knownBy ?? []),
+        rec.importance ?? 0.5,
+        rec.confidence ?? 1.0,
+        rec.validFrom,
+        rec.validTo ?? null,
+        rec.supersedesId ?? null,
+        rec.createdAt
+      );
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO campaign_memories_fts (content, subject, aliases, campaign_id, memory_id) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(rec.content, rec.subject, rec.aliases || '', rec.campaignId, rec.id);
+    } catch {
+      // Non-fatal
+    }
+    return rec;
+  }
+
+  public supersedeCampaignMemory(
+    campaignId: string,
+    oldMemoryId: string,
+    nextInput: Omit<CampaignMemoryRecord, 'id' | 'createdAt' | 'validFrom' | 'supersedesId' | 'campaignId'>
+  ): CampaignMemoryRecord {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE campaign_memories SET valid_to = ? WHERE id = ? AND campaign_id = ?')
+      .run(now, oldMemoryId, campaignId);
+    return this.addCampaignMemory({
+      ...nextInput,
+      campaignId,
+      validFrom: now,
+      createdAt: now,
+      supersedesId: oldMemoryId,
+    });
+  }
+
+  public listCampaignMemories(
+    campaignId: string,
+    opts?: { activeOnly?: boolean; subject?: string; limit?: number }
+  ): CampaignMemoryRecord[] {
+    const clauses = ['campaign_id = ?'];
+    const params: Array<string | number> = [campaignId];
+    if (opts?.activeOnly) {
+      clauses.push('valid_to IS NULL');
+    }
+    if (opts?.subject) {
+      clauses.push('LOWER(subject) = LOWER(?)');
+      params.push(opts.subject);
+    }
+    const limit = opts?.limit ?? 100;
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM campaign_memories WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT ?`
+      )
+      .all(...params);
+    return rows.map((r) => this.mapMemoryRow(r));
+  }
+
+  public searchCampaignMemoriesFts(
+    campaignId: string,
+    ftsQuery: string,
+    limit = 8
+  ): Array<CampaignMemoryRecord & { score: number }> {
+    if (!ftsQuery.trim()) return [];
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT m.*, bm25(campaign_memories_fts) as score
+           FROM campaign_memories_fts f
+           JOIN campaign_memories m ON m.id = f.memory_id
+           WHERE campaign_memories_fts MATCH ? AND f.campaign_id = ?
+           ORDER BY score ASC, m.importance DESC
+           LIMIT ?`
+        )
+        .all(ftsQuery, campaignId, limit);
+      return rows.map((row) => {
+        const plain = toPlain<{ score: number }>(row);
+        return { ...this.mapMemoryRow(row), score: plain.score };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public searchEventsFts(
+    campaignId: string,
+    ftsQuery: string,
+    limit = 8
+  ): Array<GameEvent & { score: number }> {
+    if (!ftsQuery.trim()) return [];
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT e.*, bm25(events_fts) as score
+           FROM events_fts f
+           JOIN events e ON e.id = f.event_id
+           WHERE events_fts MATCH ? AND f.campaign_id = ?
+           ORDER BY score ASC, e.created_at DESC
+           LIMIT ?`
+        )
+        .all(ftsQuery, campaignId, limit);
+      return rows.map((row) => {
+        const r = toPlain<{
+          id: string;
+          campaign_id: string;
+          type: GameEvent['type'];
+          visibility: GameEvent['visibility'];
+          target_player_id: string | null;
+          actor_name: string | null;
+          content: string;
+          metadata_json: string | null;
+          created_at: string;
+          score: number;
+        }>(row);
+        return {
+          id: r.id,
+          campaignId: r.campaign_id,
+          type: r.type,
+          visibility: r.visibility,
+          targetPlayerId: r.target_player_id ?? undefined,
+          actorName: r.actor_name ?? undefined,
+          content: r.content,
+          metadata: r.metadata_json ? JSON.parse(r.metadata_json) : undefined,
+          createdAt: r.created_at,
+          score: r.score,
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public saveMemoryTelemetry(entry: MemoryRetrievalTelemetry): void {
+    this.db
+      .prepare('INSERT INTO memory_telemetry (id, campaign_id, payload_json, created_at) VALUES (?, ?, ?, ?)')
+      .run(crypto.randomUUID(), entry.campaignId, JSON.stringify(entry), entry.timestamp);
+  }
+
+  public listMemoryTelemetry(campaignId: string, limit = 10): MemoryRetrievalTelemetry[] {
+    const rows = this.db
+      .prepare(
+        'SELECT payload_json FROM memory_telemetry WHERE campaign_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?'
+      )
+      .all(campaignId, limit);
+    return rows.map((row) => JSON.parse(toPlain<{ payload_json: string }>(row).payload_json) as MemoryRetrievalTelemetry);
   }
 
   // --- AI Usage Logs ---

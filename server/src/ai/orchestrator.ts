@@ -1,7 +1,8 @@
 import type { AIProviderName, GameEvent } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
-import { buildStructuredGMContext } from './memory.js';
+import { buildStructuredGMContextWithTelemetry } from './memory.js';
+import type { MemoryAudience } from '../memory/memoryEngine.js';
 import { analyzeTurnDirectives } from './intentAnalyzer.js';
 import { evaluateGMResponse, type EvaluationResult } from './responseEvaluator.js';
 import { SUMMARIZER_SYSTEM_PROMPT } from './prompts.js';
@@ -15,6 +16,12 @@ import type { AIMessage, AIProvider } from './types.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
+
+export function stripInternalMetaTags(text: string): string {
+  return String(text || '')
+    .replace(/^(?:\[(?:P[ÚU]BLICO|PRIVADO[^\]]*|APENAS MESTRE|SUSSURRO DO MESTRE)\]\s*)+/i, '')
+    .trim();
+}
 
 export function extractSuggestedActionsFromText(text: string): string[] {
   const lines = String(text || '')
@@ -160,11 +167,33 @@ export class AIOrchestrator {
       };
     }
     const model = cfg.masterModel || 'gemini-3.5-flash-lite';
-    const messages: AIMessage[] = buildStructuredGMContext(this.db, campaignId, this.wiki);
+    const recentForAudience = this.db.listEvents(campaignId, 6);
+    const latestPlayerAction = [...recentForAudience]
+      .reverse()
+      .find((e) => e.type === 'player_action');
+    const audience: MemoryAudience =
+      latestPlayerAction?.visibility === 'private' && latestPlayerAction.targetPlayerId
+        ? {
+            mode: 'private',
+            targetPlayerId: latestPlayerAction.targetPlayerId,
+            targetCharacterName: latestPlayerAction.actorName,
+          }
+        : { mode: 'public' };
+
+    const compiled = buildStructuredGMContextWithTelemetry(this.db, campaignId, this.wiki, {
+      audience,
+    });
+    const messages: AIMessage[] = compiled.messages;
+    const retrieval = compiled.retrieval;
 
     const camp = this.db.getCampaignById(campaignId);
+    const authorizedActions = recentForAudience.filter((ev) => {
+      if (audience.mode === 'public') return ev.visibility === 'public';
+      if (ev.visibility === 'public') return true;
+      return ev.visibility === 'private' && ev.targetPlayerId === audience.targetPlayerId;
+    });
     const directives = analyzeTurnDirectives({
-      recentActions: this.db.listEvents(campaignId, 6),
+      recentActions: authorizedActions,
       characters: this.db.listCharacters(campaignId),
       currentScene: camp?.currentScene || '',
     });
@@ -272,6 +301,8 @@ export class AIOrchestrator {
       }
     }
 
+    finalNarration = stripInternalMetaTags(finalNarration);
+
     // Avaliador determinístico independente (Narrative-State Consistency) antes de publicar
     if (finalNarration.trim() && (providerName !== 'mock' || this.customProviders.has(providerName))) {
       const secrets = this.db.getCampaignSecrets(campaignId);
@@ -292,6 +323,10 @@ export class AIOrchestrator {
         characters: this.db.listCharacters(campaignId),
         npcs,
         secretStrings,
+        recentEvents: authorizedActions,
+        retrievedEvents: retrieval?.historicalEvents,
+        retrievedMemories: retrieval?.memories,
+        hasPrivateAction: audience.mode === 'private',
         combatActive: Boolean(combat?.active),
       });
 
@@ -300,7 +335,7 @@ export class AIOrchestrator {
           messages.push({ role: 'assistant', content: finalNarration });
           messages.push({
             role: 'user',
-            content: `[AVALIADOR AUTOMÁTICO BLOQUEOU A RESPOSTA]:\n- ${evalResult.violations.join('\n- ')}\nReescreva apenas a narração respeitando rigorosamente o estado oficial do servidor e as falhas/sucessos das ferramentas já executadas. NÃO invente rolagens, itens, dano ou sucessos.`,
+            content: `[AVALIADOR AUTOMÁTICO BLOQUEOU A RESPOSTA]:\n- ${evalResult.violations.join('\n- ')}\nReescreva apenas a narração respeitando rigorosamente o estado oficial do servidor, os fatos históricos recuperados e as falhas/sucessos das ferramentas já executadas. NÃO invente rolagens, NÃO escreva nomes de ferramentas no texto (como request_roll), NÃO invente itens, dano ou sucessos.`,
           });
           // Regeneração corretiva SEM tools para impedir mutações duplicadas (Etapa 6)
           const retryRes = await this.generateWithTimeout(
@@ -313,7 +348,7 @@ export class AIOrchestrator {
             20000
           );
           if (retryRes.text.trim()) {
-            finalNarration = retryRes.text;
+            finalNarration = stripInternalMetaTags(retryRes.text);
             evalResult = evaluateGMResponse({
               narrationText: finalNarration,
               toolsExecuted,
@@ -322,6 +357,10 @@ export class AIOrchestrator {
               characters: this.db.listCharacters(campaignId),
               npcs,
               secretStrings,
+              recentEvents: authorizedActions,
+              retrievedEvents: retrieval?.historicalEvents,
+              retrievedMemories: retrieval?.memories,
+              hasPrivateAction: audience.mode === 'private',
               combatActive: Boolean(combat?.active),
             });
           }
@@ -339,7 +378,7 @@ export class AIOrchestrator {
       this.lastConsistencyReports.set(campaignId, evalResult);
     }
 
-    const cleanNarration = finalNarration.trim();
+    const cleanNarration = stripInternalMetaTags(finalNarration);
     let preloadedAudioUrl: string | undefined;
 
     if (cleanNarration) {

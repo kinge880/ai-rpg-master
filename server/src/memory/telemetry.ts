@@ -4,6 +4,13 @@ export interface MemoryRetrievalTelemetry {
   durationMs: number;
   totalChars: number;
   estimatedTokens: number;
+  actualInputTokens?: number;
+  budgetBreakdown?: {
+    tier1Chars: number;
+    tier2Chars: number;
+    rulesChars: number;
+    recentEventsChars: number;
+  };
   retrieved: {
     npcsCount: number;
     npcNames: string[];

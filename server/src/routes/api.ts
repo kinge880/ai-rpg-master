@@ -272,7 +272,7 @@ export function registerApiRoutes(
     return {
       ...xray,
       consistencyReport: ai?.getLastConsistencyReport(id) ?? null,
-      memoryTelemetry: getMemoryTelemetry(id),
+      memoryTelemetry: db.listMemoryTelemetry(id, 10),
     };
   });
 

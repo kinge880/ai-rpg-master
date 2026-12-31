@@ -1,0 +1,373 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { GameEvent, NPCEntity } from '@rpg/shared';
+import type { AIMessage } from '../ai/types.js';
+import { buildGMSystemPrompt } from '../ai/prompts.js';
+import type { GameDatabase } from '../db/database.js';
+import type { WikiEngine } from '../wiki/wikiEngine.js';
+import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
+import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from './telemetry.js';
+
+export interface ContextCompilerOptions {
+  maxContextTokens?: number;
+  recentEventsLimit?: number;
+  audience?: MemoryAudience;
+}
+
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+function selectRelevantRules(
+  wiki: WikiEngine | undefined,
+  combatActive: boolean,
+  hasConditionOrLowHp: boolean,
+  queryHaystack: string
+): Array<{ title: string; content: string }> {
+  if (!wiki) return [];
+  const rulesDir = wiki.getRulesDir();
+  if (!fs.existsSync(rulesDir)) return [];
+
+  const picked: Array<{ title: string; content: string }> = [];
+  const tryRead = (preferred: string, fallback?: string) => {
+    const p1 = path.join(rulesDir, preferred);
+    const target = fs.existsSync(p1) ? p1 : fallback ? path.join(rulesDir, fallback) : '';
+    if (!target || !fs.existsSync(target)) return;
+    picked.push({
+      title: path.basename(target, '.md'),
+      content: fs.readFileSync(target, 'utf8').trim().slice(0, 2200),
+    });
+  };
+
+  if (combatActive || /\batac|golpe|combate|espada|inimig|iniciativa/i.test(queryHaystack)) {
+    tryRead('08_Combate_e_Acoes.md', 'Combate.md');
+  }
+  if (hasConditionOrLowHp || /\b(?:queda|cair|sangr|inconsciente|morte|veneno)\b/i.test(queryHaystack)) {
+    tryRead('09_Vida_Condicoes_Perigos_e_Morte.md', 'Condicoes_e_Morte.md');
+  }
+  if (/\b(?:magia|feiti[çc]|conjur|arcano|ocult)\b/i.test(queryHaystack)) {
+    tryRead('06_Magias_e_Talentos_Magicos.md');
+  }
+  return picked;
+}
+
+function formatEventWithProvenance(ev: GameEvent, playerNamesById: Map<string, string>): {
+  role: 'user' | 'assistant';
+  content: string;
+} {
+  const visTag =
+    ev.visibility === 'private'
+      ? `[PRIVADO · APENAS: ${
+          (ev.targetPlayerId && playerNamesById.get(ev.targetPlayerId)) || ev.actorName || 'Autor'
+        }]`
+      : ev.visibility === 'gm_only'
+      ? '[APENAS MESTRE]'
+      : '[PÚBLICO]';
+
+  if (ev.type === 'player_action') {
+    return {
+      role: 'user',
+      content: `${visTag} [${ev.actorName || 'Jogador'}]: ${ev.content}`,
+    };
+  }
+  if (ev.type === 'whisper') {
+    return {
+      role: 'assistant',
+      content: `${visTag} [SUSSURRO DO MESTRE]: ${ev.content}`,
+    };
+  }
+  if (ev.type === 'roll_result') {
+    return {
+      role: 'user',
+      content: `${visTag} [RESULTADO OFICIAL DO SERVIDOR]: ${ev.content}`,
+    };
+  }
+  if (ev.type === 'narration' || ev.type === 'npc_dialogue') {
+    return {
+      role: 'assistant',
+      content: ev.visibility === 'public' ? ev.content : `${visTag} ${ev.content}`,
+    };
+  }
+  return {
+    role: 'user',
+    content: `${visTag} [EVENTO DO SISTEMA]: ${ev.content}`,
+  };
+}
+
+/**
+ * Compila o contexto do Mestre em 3 níveis (Estado Atual + Memória Recuperada + Eventos Recentes)
+ * respeitando orçamento de tokens, proveniência e privacidade epistêmica.
+ */
+export function compileGMContext(
+  db: GameDatabase,
+  campaignId: string,
+  wiki?: WikiEngine,
+  options?: ContextCompilerOptions
+): {
+  messages: AIMessage[];
+  telemetry: MemoryRetrievalTelemetry | null;
+  retrieval?: RetrievedCampaignMemory;
+} {
+  const started = performance.now();
+  const campaign = db.getCampaignById(campaignId);
+  if (!campaign) return { messages: [], telemetry: null };
+
+  const maxContextTokens = options?.maxContextTokens ?? 2800;
+  const recentLimit = options?.recentEventsLimit ?? 14;
+  const audience = options?.audience;
+
+  const secrets = db.getCampaignSecrets(campaignId);
+  const allNpcs = db.listNPCs(campaignId);
+  const chars = db.listCharacters(campaignId);
+  const worldMap = db.getWorldMap(campaignId);
+  const combat = db.getCombat(campaignId);
+  const tacticalMap = db.getTacticalMap(campaignId);
+  const summaries = db.listMemorySummaries(campaignId, 3);
+  // listEvents retorna em ordem cronológica crescente (mais antigo -> mais novo)
+  const rawRecentEvents = db.listEvents(campaignId, recentLimit);
+  const totalEventsInDb = db.countEvents(campaignId);
+
+  // Privacidade por construção: filtra eventos recentes pela audiência antes de montar query FTS5 ou mensagens
+  const recentEvents = rawRecentEvents.filter((ev) => {
+    if (!audience || audience.mode === 'gm_only') return true;
+    if (audience.mode === 'public') return ev.visibility === 'public';
+    if (ev.visibility === 'public') return true;
+    return (
+      ev.visibility === 'private' &&
+      Boolean(audience.targetPlayerId && ev.targetPlayerId === audience.targetPlayerId)
+    );
+  });
+
+  const players = db.listPlayers(campaignId);
+  const onlinePlayers = players.filter((p) => p.online);
+  const playerNamesById = new Map<string, string>();
+  for (const p of players) {
+    const ch = chars.find((c) => c.playerId === p.id);
+    playerNamesById.set(p.id, ch?.name || p.name);
+  }
+
+  const recentIds = new Set(rawRecentEvents.map((e) => e.id));
+  const recentText = [campaign.currentScene, ...recentEvents.map((e) => e.content)].join(' ');
+  // Inverte para priorizar os 4 eventos MAIS NOVOS na query FTS5
+  const newestEventsText = [...recentEvents]
+    .reverse()
+    .slice(0, 4)
+    .map((e) => e.content)
+    .join(' ');
+  const ftsSourceText = `${newestEventsText} ${campaign.currentScene}`.trim();
+
+  // Nível 2: Recuperação FTS5 + 1-hop apenas sobre histórico relevante e autorizado para a audiência
+  const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience);
+
+  // Nível 1: Filtrar NPCs relevantes (na cena/local atual, citados recentemente, ou recuperados via FTS5/1-hop)
+  const partyNodeName = worldMap.nodes.find((n) => n.id === worldMap.partyNodeId)?.name.toLowerCase();
+  const recentLower = recentText.toLowerCase();
+  const relevantNpcMap = new Map<string, NPCEntity>();
+
+  for (const npc of retrieval.expandedNpcs) {
+    relevantNpcMap.set(npc.id, npc);
+  }
+  for (const npc of allNpcs) {
+    if (relevantNpcMap.has(npc.id)) continue;
+    const atPartyLoc = Boolean(partyNodeName && npc.location?.toLowerCase() === partyNodeName);
+    const inCurrentScene = Boolean(
+      npc.location && campaign.currentScene.toLowerCase().includes(npc.location.toLowerCase())
+    );
+    const mentioned = recentLower.includes(npc.name.toLowerCase());
+    if (atPartyLoc || inCurrentScene || mentioned) {
+      relevantNpcMap.set(npc.id, npc);
+    }
+  }
+  // Se não houver nenhum filtro ativo ainda (ex: início de campanha com <= 3 NPCs), inclui até 3
+  if (relevantNpcMap.size === 0 && allNpcs.length <= 3) {
+    for (const npc of allNpcs) relevantNpcMap.set(npc.id, npc);
+  }
+  const relevantNpcs = Array.from(relevantNpcMap.values());
+  const omittedNpcs = allNpcs.filter((n) => !relevantNpcMap.has(n.id)).map((n) => n.name);
+
+  // Regras cirúrgicas (leitura única)
+  const hasCondOrLowHp = chars.some(
+    (c) => c.conditions.length > 0 || c.hpCurrent <= Math.ceil(c.hpMax / 2)
+  );
+  const rulesSnippets = selectRelevantRules(wiki, Boolean(combat?.active), hasCondOrLowHp, recentText);
+
+  const plan = secrets.narrativePlan;
+  const tier1Lines = [
+    `=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===`,
+    `Título: ${campaign.title} | Tema: ${campaign.theme} | Cena: ${campaign.currentScene} | Tensão: ${campaign.tensionLevel}/5`,
+    `Atmosfera: ${campaign.atmosphere}`,
+    `Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`,
+    `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
+    '',
+    `=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===`,
+    `Bíblia do Mundo: ${secrets.worldBible || '(ainda não definida)'}`,
+    `Local do Plano: ${plan.sceneLocation} | Ameaças: ${plan.hiddenThreats.join(' | ') || 'Nenhuma'}`,
+    `Mentiras de NPCs: ${plan.npcLies.join(' | ') || 'Nenhuma'} | Mistérios: ${plan.openMysteries.join(' | ') || 'Nenhum'}`,
+    `Pistas Descobertas: ${plan.discoveredClues.join(' | ') || 'Nenhuma'}`,
+    '',
+    `=== NPCS RELEVANTES À CENA/CONSULTA (${relevantNpcs.length}/${allNpcs.length}) ===`,
+    relevantNpcs.length
+      ? relevantNpcs
+          .map(
+            (n) =>
+              `- ${n.name} (${n.role}, status:${n.status}, rel:${n.relationship}): Sabe=[${n.knows.join('; ')}] | Quer=[${n.wants.join('; ')}] | [APENAS MESTRE] Agenda=[${n.hiddenAgenda}]`
+          )
+          .join('\n')
+      : '(Nenhum NPC relevante ativo nesta cena)',
+    '',
+    `=== PERSONAGENS DOS JOGADORES ===`,
+    chars.length
+      ? chars
+          .map(
+            (c) =>
+              `- ${c.name} (${c.archetype} Nv.${c.level}): HP ${c.hpCurrent}/${c.hpMax}, PE ${c.peCurrent}/${c.peMax}, Def ${c.defense} (Fort ${c.defenses?.fortitude ?? c.defense}/Ref ${c.defenses?.reflexos ?? c.defense}/Von ${c.defenses?.vontade ?? c.defense}), Ouro ${c.gold}PO, Habilidades=[${c.abilities.map((a) => a.name).join(', ')}], Inventário=[${c.inventory.map((i) => `${i.name}(x${i.quantity})`).join(', ')}], Condições=[${c.conditions.join(',')}]`
+          )
+          .join('\n')
+      : '(Nenhum personagem criado ainda)',
+    '',
+    `=== MAPA & COMBATE ===`,
+    `Mapa (${worldMap.title}): Locais=${worldMap.nodes.map((n) => `${n.name}[${n.discovered ? 'descoberto' : 'oculto'}]`).join(', ')} | Grupo em: ${worldMap.partyNodeId || 'indefinido'}`,
+    combat?.active
+      ? `COMBATE ATIVO (Rodada ${combat.round}): Turno de ${combat.initiativeOrder[combat.currentTurnIndex]?.name} | Tokens: ${tacticalMap?.tokens.map((t) => `${t.name}(${t.hpCurrent}/${t.hpMax}HP @${t.x},${t.y})`).join(', ')}`
+      : 'Sem combate ativo.',
+  ];
+
+  // Nível 2: Memória Recuperada (FTS5 + 1-hop + Proveniência + Substituições)
+  const tier2Lines: string[] = [];
+  if (retrieval.memories.length > 0 || retrieval.historicalEvents.length > 0) {
+    tier2Lines.push('=== NÍVEL 2 · MEMÓRIA HISTÓRICA RECUPERADA (FTS5 + RELAÇÕES) ===');
+    for (const m of retrieval.memories) {
+      const origin = m.sourceEventIds.length ? `origem:ev:${m.sourceEventIds.join(',')}` : 'origem:estado';
+      const known = m.knownBy.length ? ` | conhecido_por:[${m.knownBy.join(',')}]` : '';
+      const validity = m.validTo ? ` [HISTÓRICO SUBSTITUÍDO em ${m.validTo}]` : ' [VIGENTE]';
+      const sup = m.supersedesId ? ` (substitui:${m.supersedesId.slice(0, 8)})` : '';
+      tier2Lines.push(
+        `- [${m.memoryType}/${m.status}${validity}${sup} | ${m.visibility}${known} | ${origin}] ${m.subject} ${m.predicate} ${m.object}: ${m.content}`
+      );
+    }
+    for (const ev of retrieval.historicalEvents) {
+      const vis =
+        ev.visibility === 'private'
+          ? `PRIVADO:${(ev.targetPlayerId && playerNamesById.get(ev.targetPlayerId)) || ev.actorName || 'Autor'}`
+          : ev.visibility.toUpperCase();
+      tier2Lines.push(
+        `- [evento_historico:${ev.id.slice(0, 8)} | ${vis} | ${ev.createdAt}] ${ev.actorName || 'Sistema'}: ${ev.content}`
+      );
+    }
+  }
+
+  if (summaries.length > 0) {
+    tier2Lines.push('=== RESUMOS COMPACTADOS ===');
+    for (const s of summaries) tier2Lines.push(`- ${s.summary}`);
+  }
+
+  const tierRulesLines = rulesSnippets.map((r) => `=== REGRA (${r.title}) ===\n${r.content}`);
+
+  const baseSystem = `${buildGMSystemPrompt(campaign.phase)}\n\n${tier1Lines.join('\n')}`;
+  let systemContent = baseSystem;
+
+  const tier2Joined = tier2Lines.join('\n');
+  const tier1Chars = baseSystem.length;
+  let tier2CharsAdded = 0;
+  let rulesCharsAdded = 0;
+
+  // Respeita orçamento de tokens ao anexar Nível 2 e Regras
+  const maxSystemChars = Math.floor(maxContextTokens * 4 * 0.65);
+  const blocksWithKind: Array<{ kind: 'tier2' | 'rules'; text: string }> = [
+    ...(tier2Joined ? [{ kind: 'tier2' as const, text: tier2Joined }] : []),
+    ...tierRulesLines.map((text) => ({ kind: 'rules' as const, text })),
+  ];
+  for (const item of blocksWithKind) {
+    if (systemContent.length + item.text.length + 2 <= maxSystemChars) {
+      systemContent += `\n\n${item.text}`;
+      if (item.kind === 'tier2') tier2CharsAdded += item.text.length;
+      else rulesCharsAdded += item.text.length;
+    } else {
+      const remaining = maxSystemChars - systemContent.length - 2;
+      if (remaining > 180) {
+        const sliced = item.text.slice(0, remaining);
+        systemContent += `\n\n${sliced}`;
+        if (item.kind === 'tier2') tier2CharsAdded += sliced.length;
+        else rulesCharsAdded += sliced.length;
+      }
+      break;
+    }
+  }
+
+  const messages: AIMessage[] = [{ role: 'system', content: systemContent }];
+
+  // Nível 3: Seleciona dos mais novos para os mais antigos até o orçamento, entregando em ordem cronológica crescente
+  const remainingCharBudget = Math.max(0, maxContextTokens * 4 - systemContent.length);
+  const formattedRecent = recentEvents.map((ev) => formatEventWithProvenance(ev, playerNamesById));
+  const selectedRecent: AIMessage[] = [];
+  let recentChars = 0;
+
+  for (let i = formattedRecent.length - 1; i >= 0; i--) {
+    const msg = formattedRecent[i];
+    if (selectedRecent.length > 0 && recentChars + msg.content.length > remainingCharBudget) {
+      break;
+    }
+    selectedRecent.unshift(msg);
+    recentChars += msg.content.length;
+  }
+  messages.push(...selectedRecent);
+
+  if (messages.length === 1) {
+    messages.push({
+      role: 'user',
+      content: 'Inicie a interação com os jogadores de acordo com a fase atual da campanha.',
+    });
+  }
+
+  const totalChars = messages.reduce((acc, m) => acc + (m.content?.length || 0), 0);
+  const privateEventsIncluded = recentEvents.filter((e) => e.visibility === 'private').length;
+  const selectionReasons = [
+    `Nível 1: ${relevantNpcs.length}/${allNpcs.length} NPC(s) relevantes (${omittedNpcs.length} irrelevantes omitidos)`,
+    `Nível 2 (FTS5 "${retrieval.ftsQuery || '-'}"): ${retrieval.memories.length} memória(s) + ${retrieval.historicalEvents.length} evento(s) histórico(s) + ${retrieval.expandedNpcs.length} expansão(ões) 1-hop`,
+    `Nível 3: ${selectedRecent.length} evento(s) recentes em ordem cronológica crescente (de ${totalEventsInDb} no banco, audiência=${audience?.mode ?? 'gm_only'})`,
+  ];
+
+  const telemetry: MemoryRetrievalTelemetry = {
+    campaignId,
+    timestamp: new Date().toISOString(),
+    durationMs: Number((performance.now() - started).toFixed(3)),
+    totalChars,
+    estimatedTokens: estimateTokens(messages.map((m) => m.content).join('\n')),
+    budgetBreakdown: {
+      tier1Chars,
+      tier2Chars: tier2CharsAdded,
+      rulesChars: rulesCharsAdded,
+      recentEventsChars: recentChars,
+    },
+    retrieved: {
+      npcsCount: relevantNpcs.length,
+      npcNames: relevantNpcs.map((n) => n.name),
+      charactersCount: chars.length,
+      mapNodesCount: worldMap.nodes.length,
+      summariesCount: summaries.length,
+      recentEventsCount: selectedRecent.length,
+      privateEventsIncluded,
+      wikiChars: tierRulesLines.reduce((a, b) => a + b.length, 0),
+      wikiLocationsIncluded: worldMap.nodes.filter((n) => n.id === worldMap.partyNodeId).map((n) => n.name),
+      wikiNpcsIncluded: retrieval.expandedNpcs.map((n) => n.name),
+      wikiRulesIncluded: rulesSnippets.map((r) => r.title),
+    },
+    discarded: {
+      totalEventsInDb,
+      olderEventsOmitted: Math.max(0, totalEventsInDb - selectedRecent.length - retrieval.historicalEvents.length),
+      wikiLocationsOmitted: worldMap.nodes.filter((n) => n.id !== worldMap.partyNodeId).map((n) => n.name),
+      wikiNpcsOmitted: omittedNpcs,
+    },
+    selectionReasons,
+    privacyWarnings: [],
+  };
+
+  recordMemoryTelemetry(telemetry);
+  try {
+    db.saveMemoryTelemetry(telemetry);
+  } catch {
+    // Non-fatal if campaign row doesn't exist in mock tests
+  }
+
+  return { messages, telemetry, retrieval };
+}

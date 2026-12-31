@@ -4,10 +4,15 @@ import type {
   CombatState,
   DiceRollRequest,
   GameEvent,
+  MapNode,
+  MapRoute,
+  NPCEntity,
   Player,
+  PublicNPC,
   TacticalMapState,
   WorldMapState,
 } from '@rpg/shared';
+import { attitudeFromRelationship } from '../engine/rules.js';
 import {
   assertTrustedAccessContext,
   type AuthenticatedAccessContext,
@@ -167,36 +172,49 @@ export interface AdminConsistencyReportDTO {
   readonly flags: readonly string[];
 }
 
+export interface ProjectedWorldMapDTO {
+  readonly title: string;
+  readonly partyNodeId: string;
+  readonly currentLocation: string;
+  readonly discoveredLocations: readonly string[];
+  readonly nodes: readonly MapNode[];
+  readonly routes: readonly MapRoute[];
+}
+
 export interface PublicCampaignView {
   readonly viewKind: 'public';
   readonly campaign: CampaignSummaryDTO;
   readonly players: PublicPlayerDTO[];
   readonly characters: PublicCharacterDTO[];
-  readonly worldMap: { readonly currentLocation: string; readonly discoveredLocations: readonly string[] };
+  readonly publicNpcs: PublicNPC[];
+  readonly worldMap: ProjectedWorldMapDTO;
   readonly tacticalMap?: PublicTacticalMapDTO;
   readonly combat?: PublicCombatDTO;
   readonly pendingDiceRequests: PublicDiceRequestDTO[];
   readonly events: PublicEventDTO[];
+  readonly journal: PublicEventDTO[];
 }
 
 export interface PlayerCampaignView
-  extends Omit<PublicCampaignView, 'viewKind' | 'pendingDiceRequests' | 'events'> {
+  extends Omit<PublicCampaignView, 'viewKind' | 'pendingDiceRequests' | 'events' | 'journal'> {
   readonly viewKind: 'player';
   readonly viewerPlayerId: string;
   readonly controlledCharacterIds: readonly string[];
   readonly ownCharacters: OwnCharacterDTO[];
   readonly pendingDiceRequests: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO>;
   readonly events: PlayerEventDTO[];
+  readonly journal: PlayerEventDTO[];
 }
 
 export interface AdminCampaignView
-  extends Omit<PublicCampaignView, 'viewKind' | 'characters' | 'combat' | 'pendingDiceRequests' | 'events'> {
+  extends Omit<PublicCampaignView, 'viewKind' | 'characters' | 'combat' | 'pendingDiceRequests' | 'events' | 'journal'> {
   readonly viewKind: 'admin';
   readonly characters: AdminCharacterDTO[];
   readonly combat?: PublicCombatDTO | AdminCombatDTO;
   readonly pendingDiceRequests: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO>;
   readonly secrets?: { readonly worldBible: string; readonly narrativePlan: AdminNarrativePlanDTO };
   readonly events: AdminEventDTO[];
+  readonly journal: AdminEventDTO[];
   readonly consistencyReport?: AdminConsistencyReportDTO;
 }
 
@@ -204,6 +222,7 @@ export interface ProjectorDataSource {
   getCampaignById(campaignId: string): CampaignSummaryInfo | undefined;
   listPlayers(campaignId: string): Player[];
   listCharacters(campaignId: string): Character[];
+  listNPCs?(campaignId: string): NPCEntity[];
   getWorldMap(campaignId: string): WorldMapState;
   getTacticalMap(campaignId: string): TacticalMapState | undefined;
   getCombat(campaignId: string): CombatState | undefined;
@@ -428,6 +447,67 @@ function toAdminCombatDTO(
   };
 }
 
+function toPublicNpcDTO(n: NPCEntity): PublicNPC {
+  return {
+    id: String(n.id),
+    name: String(n.name),
+    role: String(n.role),
+    publicSummary: String(n.publicSummary),
+    relationship: Number(n.relationship ?? 0),
+    attitude: n.attitude ?? attitudeFromRelationship(Number(n.relationship ?? 0)),
+    ...(n.location ? { location: String(n.location) } : {}),
+    status: n.status,
+  };
+}
+
+function toProjectedWorldMapDTO(worldMap: WorldMapState, fallbackScene: string): ProjectedWorldMapDTO {
+  const rawNodes = Array.isArray(worldMap.nodes) ? worldMap.nodes : [];
+  const rawRoutes = Array.isArray(worldMap.routes) ? worldMap.routes : [];
+  const discoveredIds = new Set(rawNodes.filter((n) => n.discovered).map((n) => n.id));
+  const discoveredLocations = rawNodes.filter((n) => n.discovered).map((n) => String(n.name));
+  const currentLocationNode = rawNodes.find((n) => n.id === worldMap.partyNodeId);
+  const currentLocation = String(currentLocationNode?.name ?? worldMap.title ?? fallbackScene);
+
+  const nodes: MapNode[] = rawNodes.map((n) =>
+    n.discovered
+      ? {
+          id: String(n.id),
+          name: String(n.name),
+          type: n.type,
+          x: Number(n.x),
+          y: Number(n.y),
+          discovered: true,
+          description: String(n.description),
+        }
+      : {
+          id: String(n.id),
+          name: 'Território Desconhecido',
+          type: 'landmark',
+          x: Number(n.x),
+          y: Number(n.y),
+          discovered: false,
+          description: 'Área ainda não explorada pelo grupo.',
+        }
+  );
+
+  const routes: MapRoute[] = rawRoutes
+    .filter((r) => discoveredIds.has(r.from) || discoveredIds.has(r.to))
+    .map((r) => ({
+      from: String(r.from),
+      to: String(r.to),
+      ...(r.dangerLevel ? { dangerLevel: r.dangerLevel } : {}),
+    }));
+
+  return {
+    title: String(worldMap.title ?? ''),
+    partyNodeId: String(worldMap.partyNodeId ?? ''),
+    currentLocation,
+    discoveredLocations,
+    nodes,
+    routes,
+  };
+}
+
 function toPublicTacticalMapDTO(map: TacticalMapState | undefined, includeHiddenEnemies: boolean): PublicTacticalMapDTO | undefined {
   if (!map) return undefined;
   const visibleTokens = (map.tokens ?? [])
@@ -465,23 +545,19 @@ export class CampaignReadModelProjector {
 
     const players = this.dataSource.listPlayers(campaignId);
     const characters = this.dataSource.listCharacters(campaignId);
+    const npcs = this.dataSource.listNPCs ? this.dataSource.listNPCs(campaignId) : [];
     const worldMap = this.dataSource.getWorldMap(campaignId);
     const tacticalMap = this.dataSource.getTacticalMap(campaignId);
     const combat = this.dataSource.getCombat(campaignId);
     const diceRequests = this.dataSource.listPendingDiceRequests(campaignId);
     const allEvents = this.dataSource.listEvents(campaignId, 120);
 
-    const discoveredLocations = (worldMap.nodes ?? [])
-      .filter((n) => n.discovered)
-      .map((n) => String(n.name));
-    const currentLocationNode = (worldMap.nodes ?? []).find((n) => n.id === worldMap.partyNodeId);
-    const currentLocation = String(currentLocationNode?.name ?? worldMap.title ?? campaign.currentScene);
-
     const publicBase = {
       campaign: toCampaignSummaryDTO(campaign),
       players: players.map(toPublicPlayerDTO),
       characters: characters.map(toPublicCharacterDTO),
-      worldMap: { currentLocation, discoveredLocations },
+      publicNpcs: npcs.map(toPublicNpcDTO),
+      worldMap: toProjectedWorldMapDTO(worldMap, campaign.currentScene),
       tacticalMap: toPublicTacticalMapDTO(
         tacticalMap,
         hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_COMBAT_INTERNALS)
@@ -501,6 +577,7 @@ export class CampaignReadModelProjector {
         combat: toPublicCombatDTO(combat, characters, tacticalMap),
         pendingDiceRequests: publicDice,
         events: publicEvents,
+        journal: publicEvents.filter((e) => e.type === 'journal'),
       };
     }
 
@@ -539,18 +616,21 @@ export class CampaignReadModelProjector {
         ownCharacters,
         pendingDiceRequests: playerDice,
         events: playerEvents,
+        journal: playerEvents.filter((e) => e.type === 'journal'),
       };
     }
 
     // 3. Host / System
     const canAdminView = hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_ADMIN_VIEW);
     if (!canAdminView) {
+      const publicEvents = allEvents.filter((e) => e.visibility === 'public').map(toPublicEventDTO);
       return {
         viewKind: 'public',
         ...publicBase,
         combat: toPublicCombatDTO(combat, characters, tacticalMap),
         pendingDiceRequests: [],
-        events: allEvents.filter((e) => e.visibility === 'public').map(toPublicEventDTO),
+        events: publicEvents,
+        journal: publicEvents.filter((e) => e.type === 'journal'),
       };
     }
 
@@ -620,6 +700,7 @@ export class CampaignReadModelProjector {
       ),
       ...(secrets ? { secrets } : {}),
       events: adminEvents,
+      journal: adminEvents.filter((e) => e.type === 'journal'),
       ...(consistencyReport ? { consistencyReport } : {}),
     };
   }

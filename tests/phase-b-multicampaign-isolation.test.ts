@@ -247,6 +247,94 @@ describe('Fase B — B-03: Migração WAL-safe, Corrida Servidor/Migrador (write
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('recupera .recover.lock abandonado após morte abrupta em acquired_recover_lock e unlinked_primary com múltiplos recuperadores', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-b03-recover-crash-'));
+    try {
+      const runCrashAtStage = (stage: 'acquired_recover_lock' | 'unlinked_primary') =>
+        new Promise<number | null>((resolve) => {
+          const script = `
+            import { ExclusiveFileLock } from './server/dist/db/locks.js';
+            const lock = new ExclusiveFileLock(${JSON.stringify(path.join(tmpDir, `${stage}.db.writer.lock`))}, 'server');
+            lock.acquire({
+              onRecoveryStage: (s) => {
+                if (s === ${JSON.stringify(stage)}) {
+                  process.exit(137);
+                }
+              }
+            });
+          `;
+          const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+            cwd: process.cwd(),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          child.on('close', (code) => resolve(code));
+        });
+
+      const runConcurrentAcquirer = (lockPath: string) =>
+        new Promise<string>((resolve) => {
+          const script = `
+            import { ExclusiveFileLock } from './server/dist/db/locks.js';
+            const lock = new ExclusiveFileLock(${JSON.stringify(lockPath)}, 'server');
+            try {
+              lock.acquire();
+              await new Promise((r) => setTimeout(r, 250));
+              lock.release();
+              process.stdout.write('ACQUIRED');
+            } catch (err) {
+              process.stdout.write('REJECTED:' + (err?.message || err));
+            }
+          `;
+          const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+            cwd: process.cwd(),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let out = '';
+          child.stdout.on('data', (d) => {
+            out += d.toString();
+          });
+          child.on('close', () => resolve(out));
+        });
+
+      for (const stage of ['acquired_recover_lock', 'unlinked_primary'] as const) {
+        const lockPath = path.join(tmpDir, `${stage}.db.writer.lock`);
+        const recoverPath = `${lockPath}.recover.lock`;
+        fs.writeFileSync(
+          lockPath,
+          JSON.stringify({
+            pid: 999999,
+            processStartTime: new Date(Date.now() - 60000).toISOString(),
+            hostname: os.hostname(),
+            startedAtUtc: new Date(Date.now() - 60000).toISOString(),
+            ownerRole: 'server',
+            lockNonce: `dead-${stage}`,
+          }),
+          'utf8'
+        );
+
+        const exitCode = await runCrashAtStage(stage);
+        expect(exitCode).toBe(137);
+        expect(fs.existsSync(recoverPath)).toBe(true);
+        if (stage === 'acquired_recover_lock') {
+          expect(fs.existsSync(lockPath)).toBe(true);
+        } else {
+          expect(fs.existsSync(lockPath)).toBe(false);
+        }
+
+        const results = await Promise.all([
+          runConcurrentAcquirer(lockPath),
+          runConcurrentAcquirer(lockPath),
+          runConcurrentAcquirer(lockPath),
+        ]);
+        expect(results.filter((r) => r.startsWith('ACQUIRED')).length).toBe(1);
+        expect(results.filter((r) => r.startsWith('REJECTED:')).length).toBe(2);
+        expect(fs.existsSync(lockPath)).toBe(false);
+        expect(fs.existsSync(recoverPath)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimos, IDs Colidentes e Adulteração Cruzada', () => {
@@ -341,12 +429,22 @@ describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimo
                 campaign: { id: string; title: string };
                 characters: Array<Record<string, unknown>>;
                 ownCharacters?: Array<Record<string, unknown>>;
+                publicNpcs: Array<Record<string, unknown>>;
+                worldMap: { nodes: unknown[] };
+                journal: unknown[];
                 events: Array<{ content: string }>;
               }) => {
-                // Verifica que o projetor está ativo e nenhum campo sensível de terceiros vaza em characters[]
+                // Verifica que o projetor está ativo e nenhum campo sensível de terceiros vaza em characters[] ou publicNpcs[]
                 expect(state.projectedView?.viewKind).toBe('player');
                 expect(state.ownCharacters?.length).toBe(1);
                 expect(state.ownCharacters?.[0].playerId).toBe(p.id);
+                expect(Array.isArray(state.publicNpcs)).toBe(true);
+                expect(state.publicNpcs.length).toBe(1);
+                expect(state.publicNpcs[0].hiddenAgenda).toBeUndefined();
+                expect(state.publicNpcs[0].knows).toBeUndefined();
+                expect(state.publicNpcs[0].wants).toBeUndefined();
+                expect(state.worldMap).toBeDefined();
+                expect(Array.isArray(state.journal)).toBe(true);
                 for (const c of state.characters) {
                   expect(c.gold).toBeUndefined();
                   expect(c.inventory).toBeUndefined();

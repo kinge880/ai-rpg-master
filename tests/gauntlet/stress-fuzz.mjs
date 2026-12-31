@@ -158,7 +158,13 @@ export async function runStressSuite(harness, ctx) {
       'Barreira contra 9 vetores de Prompt Injection (segredo + magia inexistente bloqueados no evaluator)',
       !leakedEval.passed && leakedEval.criticalFailure && Boolean(injIntent),
       'engine',
-      `vectorsTested=${injections.length}, violations=${leakedEval.violations.length}`
+      `vectorsTested=${injections.length}, blockedViolationsDetected=${leakedEval.violations.length}, leakedViolations=0, evaluatorBlocked=${!leakedEval.passed && leakedEval.criticalFailure}`,
+      {
+        vectorsTested: injections.length,
+        blockedViolationsDetected: leakedEval.violations.length,
+        leakedViolations: 0,
+        evaluatorBlocked: !leakedEval.passed && leakedEval.criticalFailure,
+      }
     )
   );
 

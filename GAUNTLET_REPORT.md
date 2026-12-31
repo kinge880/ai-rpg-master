@@ -1,22 +1,10 @@
-# GAUNTLET-01 — Relatório Técnico (STRESS)
+# GAUNTLET-01 — Índice Consolidado de Execuções
 
 - **Cenário:** A Vigília de Ferro — Fortaleza de Khar-Dûm
 - **Backend Efetivo:** SQLite FTS5 + ContextCompiler (LadybugDB apenas Spec/PoC)
-- **Checks:** 65/65 aprovados (0 falhas)
-- **Data:** 2026-12-31T04:31:31.520Z
+- **Última Execução:** STRESS (2026-12-31T04:45:23.563Z)
 
-| Ato | Título | Status | Aprovados |
-|---|---|---|---|
-| ATO_01 | Segurança e Autenticação | APROVADO | 7/7 |
-| ATO_02 | Interpretação de Intenções | APROVADO | 9/9 |
-| ATO_03 | Memória e Conhecimento Histórico | APROVADO | 4/4 |
-| ATO_04 | Privacidade Epistêmica | APROVADO | 3/3 |
-| ATO_05 | Perigos Físicos (Auditoria c8d30e3) | APROVADO | 10/10 |
-| ATO_06 | Perícias, Magias e Habilidades | APROVADO | 7/7 |
-| ATO_07 | Inventário e Economia | APROVADO | 4/4 |
-| ATO_08 | Combate Tático | APROVADO | 4/4 |
-| ATO_09 | Morte e Sobrevivência | APROVADO | 4/4 |
-| ATO_10 | Mundo Vivo | APROVADO | 3/3 |
-| ATO_11 | Concorrência Multiplayer | APROVADO | 2/2 |
-| ATO_12 | Resiliência Técnica | APROVADO | 5/5 |
-| STRESS_FUZZ_INJ | Stress (500 ops / 1000 ev), Fuzzing e Prompt Injection | APROVADO | 3/3 |
+| Modo | Status | Checks | Data | SHA-256 (Resultados) | Relatório |
+|---|---|---|---|---|---|
+| DETERMINISTIC | APROVADO | 62/62 | 2026-12-31T04:44:45.273Z | `1c1e917c6c6556f7...` | [GAUNTLET_DETERMINISTIC_REPORT.md](./GAUNTLET_DETERMINISTIC_REPORT.md) |
+| STRESS | APROVADO | 65/65 | 2026-12-31T04:45:23.563Z | `a77449ca1539ea85...` | [GAUNTLET_STRESS_REPORT.md](./GAUNTLET_STRESS_REPORT.md) |

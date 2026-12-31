@@ -191,6 +191,7 @@ export class RoomManager {
       getCampaignById: (id) => this.db.getCampaignById(id),
       listPlayers: (id) => this.db.listPlayers(id),
       listCharacters: (id) => this.db.listCharacters(id),
+      listNPCs: (id) => this.db.listNPCs(id),
       getWorldMap: (id) => this.db.getWorldMap(id),
       getTacticalMap: (id) => this.db.getTacticalMap(id),
       getCombat: (id) => this.db.getCombat(id),
@@ -1009,10 +1010,6 @@ export class RoomManager {
 
     const campaignId = accessContext.campaignId;
     const cfg = this.db.getInternalAIConfig();
-    const publicState = this.world.getPublicStateForPlayer(
-      campaignId,
-      accessContext.principal.type === 'player' ? accessContext.principal.playerId : ''
-    );
 
     const baseMeta = {
       projectedView: view,
@@ -1021,11 +1018,12 @@ export class RoomManager {
       characters: view.characters, // DTOs projetados campo a campo (sem campos sensíveis de terceiros)
       events: view.events,
       pendingDiceRequests: view.pendingDiceRequests,
+      pendingRolls: view.pendingDiceRequests,
       combat: view.combat,
       tacticalMap: view.tacticalMap,
-      publicNpcs: publicState?.publicNpcs ?? [],
-      worldMap: publicState?.worldMap ?? view.worldMap,
-      journal: publicState?.journal ?? [],
+      publicNpcs: view.publicNpcs,
+      worldMap: view.worldMap,
+      journal: view.journal,
       activeAIProvider: cfg.defaultProvider,
       showSuggestedActions: cfg.showSuggestedActions,
       themeVote: this.themeVotes.get(campaignId),

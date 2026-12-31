@@ -1,3 +1,3 @@
-# GAUNTLET-01 — Registro de Falhas (STRESS)
+# GAUNTLET-01 — Registro Consolidado de Falhas
 
-Nenhuma falha registrada nesta execução.
+Nenhuma falha registrada nas execuções consolidadas.

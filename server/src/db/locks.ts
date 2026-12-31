@@ -13,6 +13,28 @@ export interface LockFilePayload {
   targetVersion?: number;
 }
 
+export interface RecoverLockPayload {
+  pid: number;
+  processStartTime: string;
+  hostname: string;
+  startedAtUtc: string;
+  recoverNonce: string;
+  targetLockNonce: string;
+}
+
+interface ReapLockPayload {
+  pid: number;
+  processStartTime: string;
+  hostname: string;
+  startedAtUtc: string;
+  reapNonce: string;
+  targetRecoverNonce: string;
+}
+
+export interface AcquireLockOptions {
+  onRecoveryStage?: (stage: 'acquired_recover_lock' | 'unlinked_primary') => void;
+}
+
 const PROCESS_START_TIME_ISO = new Date(Date.now() - Math.floor(process.uptime() * 1000)).toISOString();
 
 function isLocalProcessAlive(pid: number): boolean {
@@ -48,22 +70,231 @@ export class ExclusiveFileLock {
     };
   }
 
-  private writeExclusiveLock(payload: LockFilePayload): void {
-    const fd = fs.openSync(this.lockPath, 'wx');
+  private writeExclusiveFile(filePath: string, payload: unknown): void {
+    const fd = fs.openSync(filePath, 'wx');
     try {
       fs.writeFileSync(fd, JSON.stringify(payload, null, 2), 'utf8');
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
+  }
+
+  private releaseOwnedFile(
+    filePath: string,
+    nonceField: 'lockNonce' | 'recoverNonce' | 'reapNonce',
+    expectedNonce: string
+  ): void {
+    try {
+      if (!fs.existsSync(filePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+      if (
+        parsed.pid === process.pid &&
+        parsed.hostname === os.hostname() &&
+        parsed[nonceField] === expectedNonce
+      ) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // Melhor esforço: nunca remover arquivo que não pertença comprovadamente a este processo/nonce
+    }
+  }
+
+  private writeExclusiveLock(payload: LockFilePayload): void {
+    this.writeExclusiveFile(this.lockPath, payload);
     this.acquired = true;
     this.ownedNonce = payload.lockNonce;
   }
 
-  public acquire(): void {
+  private acquireRecoverLock(recoverLockPath: string, targetLockNonce: string): RecoverLockPayload {
+    const myRecoverPayload: RecoverLockPayload = {
+      pid: process.pid,
+      processStartTime: PROCESS_START_TIME_ISO,
+      hostname: os.hostname(),
+      startedAtUtc: new Date().toISOString(),
+      recoverNonce: crypto.randomUUID(),
+      targetLockNonce,
+    };
+
+    try {
+      this.writeExclusiveFile(recoverLockPath, myRecoverPayload);
+      return myRecoverPayload;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== 'EEXIST') throw err;
+    }
+
+    let existingRecover: Partial<RecoverLockPayload> | null = null;
+    try {
+      existingRecover = JSON.parse(fs.readFileSync(recoverLockPath, 'utf8')) as Partial<RecoverLockPayload>;
+    } catch (readErr: unknown) {
+      if ((readErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        this.writeExclusiveFile(recoverLockPath, myRecoverPayload);
+        return myRecoverPayload;
+      }
+      throw new Error(
+        `LOCK_HELD_RECOVERY_UNVERIFIABLE: ${recoverLockPath} existe e não pôde ser verificado.`
+      );
+    }
+
+    if (
+      !existingRecover ||
+      existingRecover.hostname !== os.hostname() ||
+      typeof existingRecover.pid !== 'number' ||
+      typeof existingRecover.processStartTime !== 'string' ||
+      typeof existingRecover.recoverNonce !== 'string'
+    ) {
+      throw new Error(
+        `LOCK_HELD_RECOVERY_UNVERIFIABLE: ${recoverLockPath} pertence a outro host ou é inválido.`
+      );
+    }
+
+    if (
+      (existingRecover.pid === process.pid && existingRecover.processStartTime === PROCESS_START_TIME_ISO) ||
+      isLocalProcessAlive(existingRecover.pid)
+    ) {
+      throw new Error(
+        `LOCK_HELD_RECOVERY_IN_PROGRESS: recuperação concorrente ativa para ${this.lockPath} (pid=${existingRecover.pid}).`
+      );
+    }
+
+    // O .recover.lock pertence a um processo local morto: adquirir lock atômico de ceifa (.reap.<nonce>.lock)
+    const deadRecoverNonce = existingRecover.recoverNonce;
+    const reapPath = `${recoverLockPath}.reap.${deadRecoverNonce}.lock`;
+    const myReapPayload: ReapLockPayload = {
+      pid: process.pid,
+      processStartTime: PROCESS_START_TIME_ISO,
+      hostname: os.hostname(),
+      startedAtUtc: new Date().toISOString(),
+      reapNonce: crypto.randomUUID(),
+      targetRecoverNonce: deadRecoverNonce,
+    };
+
+    try {
+      this.writeExclusiveFile(reapPath, myReapPayload);
+    } catch (reapErr: unknown) {
+      const reapCode = (reapErr as NodeJS.ErrnoException | undefined)?.code;
+      if (reapCode !== 'EEXIST') throw reapErr;
+
+      let existingReap: Partial<ReapLockPayload> | null = null;
+      try {
+        existingReap = JSON.parse(fs.readFileSync(reapPath, 'utf8')) as Partial<ReapLockPayload>;
+      } catch (readReapErr: unknown) {
+        if ((readReapErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+          this.writeExclusiveFile(reapPath, myReapPayload);
+          existingReap = null;
+        } else {
+          throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: ceifa concorrente não verificável em ${reapPath}.`);
+        }
+      }
+
+      if (existingReap) {
+        const reapAlive =
+          existingReap.hostname === os.hostname() &&
+          typeof existingReap.pid === 'number' &&
+          ((existingReap.pid === process.pid && existingReap.processStartTime === PROCESS_START_TIME_ISO) ||
+            isLocalProcessAlive(existingReap.pid));
+        if (reapAlive || existingReap.hostname !== os.hostname() || typeof existingReap.reapNonce !== 'string') {
+          throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: recuperação concorrente já ceifando ${recoverLockPath}.`);
+        }
+        // Limpeza única e limitada de reap lock órfão de processo morto usando rename antes de unlink
+        const reReadReap = JSON.parse(fs.readFileSync(reapPath, 'utf8')) as Partial<ReapLockPayload>;
+        if (reReadReap.reapNonce !== existingReap.reapNonce) {
+          throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: ${reapPath} mudou de proprietário.`);
+        }
+        const deadReapTombstone = `${reapPath}.dead.${crypto.randomUUID()}`;
+        try {
+          fs.renameSync(reapPath, deadReapTombstone);
+          fs.unlinkSync(deadReapTombstone);
+        } catch {
+          throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: corrida ao limpar ${reapPath}.`);
+        }
+        try {
+          this.writeExclusiveFile(reapPath, myReapPayload);
+        } catch (retryErr: unknown) {
+          if ((retryErr as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
+            throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: recuperação concorrente venceu ${reapPath}.`);
+          }
+          throw retryErr;
+        }
+      }
+    }
+
+    try {
+      let reReadRecover: Partial<RecoverLockPayload> | null = null;
+      try {
+        reReadRecover = JSON.parse(fs.readFileSync(recoverLockPath, 'utf8')) as Partial<RecoverLockPayload>;
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+          throw new Error(`LOCK_HELD_RECOVERY_UNVERIFIABLE: erro ao reler ${recoverLockPath}.`);
+        }
+      }
+
+      if (reReadRecover) {
+        if (reReadRecover.recoverNonce !== deadRecoverNonce) {
+          throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: ${recoverLockPath} foi assumido por outro recuperador.`);
+        }
+        fs.unlinkSync(recoverLockPath);
+      }
+
+      try {
+        this.writeExclusiveFile(recoverLockPath, myRecoverPayload);
+        return myRecoverPayload;
+      } catch (createErr: unknown) {
+        if ((createErr as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
+          throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: corrida ao recriar ${recoverLockPath}.`);
+        }
+        throw createErr;
+      }
+    } finally {
+      this.releaseOwnedFile(reapPath, 'reapNonce', myReapPayload.reapNonce);
+    }
+  }
+
+  public acquire(options?: AcquireLockOptions): void {
     if (this.acquired) return;
     fs.mkdirSync(path.dirname(this.lockPath), { recursive: true });
     const payload = this.buildPayload();
+    const recoverLockPath = `${this.lockPath}.recover.lock`;
+
+    // Se um .recover.lock já existe (ex.: queda após unlink do lock primário), serializar via acquireRecoverLock
+    if (fs.existsSync(recoverLockPath)) {
+      const recoverPayload = this.acquireRecoverLock(recoverLockPath, 'orphaned-recover-lock');
+      try {
+        options?.onRecoveryStage?.('acquired_recover_lock');
+        if (!fs.existsSync(this.lockPath)) {
+          this.writeExclusiveLock(payload);
+          return;
+        }
+        // Lock primário ainda existe: validar proprietário e recuperar se morto
+        const existingPrimary = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
+        if (
+          !existingPrimary ||
+          existingPrimary.hostname !== os.hostname() ||
+          typeof existingPrimary.pid !== 'number' ||
+          typeof existingPrimary.processStartTime !== 'string' ||
+          typeof existingPrimary.lockNonce !== 'string'
+        ) {
+          throw new Error(
+            `LOCK_HELD_FOREIGN_OR_UNVERIFIABLE: ${this.lockPath} pertence a outro host ou proprietário não verificável.`
+          );
+        }
+        if (
+          (existingPrimary.pid === process.pid && existingPrimary.processStartTime === PROCESS_START_TIME_ISO) ||
+          isLocalProcessAlive(existingPrimary.pid)
+        ) {
+          throw new Error(
+            `LOCK_HELD: ${this.lockPath} está ativo (pid=${existingPrimary.pid}, role=${existingPrimary.ownerRole ?? 'unknown'}).`
+          );
+        }
+        fs.unlinkSync(this.lockPath);
+        options?.onRecoveryStage?.('unlinked_primary');
+        this.writeExclusiveLock(payload);
+        return;
+      } finally {
+        this.releaseOwnedFile(recoverLockPath, 'recoverNonce', recoverPayload.recoverNonce);
+      }
+    }
 
     try {
       this.writeExclusiveLock(payload);
@@ -75,73 +306,79 @@ export class ExclusiveFileLock {
       }
     }
 
-    // Lock já existe: usar lock auxiliar atômico de recuperação (.recover.lock) para evitar corrida entre 2 recuperadores
-    const recoverLockPath = `${this.lockPath}.recover.lock`;
-    let recoverFd: number;
+    // Ler e validar o lock primário antes de tentar adquirir o .recover.lock
+    let existing: Partial<LockFilePayload> | null = null;
     try {
-      recoverFd = fs.openSync(recoverLockPath, 'wx');
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code;
-      if (code === 'EEXIST') {
-        throw new Error(`LOCK_HELD_RECOVERY_IN_PROGRESS: recuperação concorrente já em andamento para ${this.lockPath}.`);
-      }
-      throw err;
-    }
-
-    try {
-      fs.writeFileSync(recoverFd, JSON.stringify({ pid: process.pid, processStartTime: PROCESS_START_TIME_ISO }), 'utf8');
-      fs.closeSync(recoverFd);
-
-      let existing: Partial<LockFilePayload> | null = null;
-      try {
-        existing = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
-      } catch (readErr: unknown) {
-        if ((readErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-          // O proprietário acabou de liberar o lock normalmente; tentar adquirir
+      existing = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
+    } catch (readErr: unknown) {
+      if ((readErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        try {
           this.writeExclusiveLock(payload);
           return;
+        } catch (retryErr: unknown) {
+          if ((retryErr as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
+            throw new Error(`LOCK_HELD: ${this.lockPath} foi adquirido por outro processo.`);
+          }
+          throw retryErr;
         }
-        throw new Error(`LOCK_HELD_UNVERIFIABLE: ${this.lockPath} existe e não pôde ser verificado.`);
+      }
+      throw new Error(`LOCK_HELD_UNVERIFIABLE: ${this.lockPath} existe e não pôde ser verificado.`);
+    }
+
+    if (
+      !existing ||
+      existing.hostname !== os.hostname() ||
+      typeof existing.pid !== 'number' ||
+      typeof existing.processStartTime !== 'string' ||
+      typeof existing.lockNonce !== 'string'
+    ) {
+      throw new Error(
+        `LOCK_HELD_FOREIGN_OR_UNVERIFIABLE: ${this.lockPath} pertence a outro host ou proprietário não verificável.`
+      );
+    }
+
+    if (
+      (existing.pid === process.pid && existing.processStartTime === PROCESS_START_TIME_ISO) ||
+      isLocalProcessAlive(existing.pid)
+    ) {
+      throw new Error(
+        `LOCK_HELD: ${this.lockPath} está ativo (pid=${existing.pid}, role=${existing.ownerRole ?? 'unknown'}).`
+      );
+    }
+
+    // Lock primário pertence a processo morto: adquirir .recover.lock com identidade, nonce e recuperação segura de crash
+    const recoverPayload = this.acquireRecoverLock(recoverLockPath, existing.lockNonce);
+
+    try {
+      options?.onRecoveryStage?.('acquired_recover_lock');
+
+      let reRead: Partial<LockFilePayload> | null = null;
+      try {
+        reRead = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
+      } catch (reReadErr: unknown) {
+        if ((reReadErr as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+          try {
+            this.writeExclusiveLock(payload);
+            return;
+          } catch (retryErr: unknown) {
+            if ((retryErr as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
+              throw new Error(`LOCK_HELD: ${this.lockPath} foi adquirido concorrentemente.`);
+            }
+            throw retryErr;
+          }
+        }
+        throw new Error(`LOCK_HELD_UNVERIFIABLE: ${this.lockPath} não pôde ser relido durante recuperação.`);
       }
 
-      if (
-        !existing ||
-        existing.hostname !== os.hostname() ||
-        typeof existing.pid !== 'number' ||
-        typeof existing.processStartTime !== 'string' ||
-        typeof existing.lockNonce !== 'string'
-      ) {
-        throw new Error(
-          `LOCK_HELD_FOREIGN_OR_UNVERIFIABLE: ${this.lockPath} pertence a outro host ou proprietário não verificável.`
-        );
-      }
-
-      if (existing.pid === process.pid && existing.processStartTime === PROCESS_START_TIME_ISO) {
-        throw new Error(
-          `LOCK_HELD: ${this.lockPath} está ativo no processo atual (pid=${existing.pid}, role=${existing.ownerRole ?? 'unknown'}).`
-        );
-      }
-
-      if (isLocalProcessAlive(existing.pid)) {
-        throw new Error(
-          `LOCK_HELD: ${this.lockPath} está ativo (pid=${existing.pid}, role=${existing.ownerRole ?? 'unknown'}).`
-        );
-      }
-
-      // Confirmar o mesmo lockNonce antes de remover o lock abandonado
-      const reRead = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as Partial<LockFilePayload>;
-      if (reRead.lockNonce !== existing.lockNonce) {
+      if (reRead.lockNonce !== existing.lockNonce || (typeof reRead.pid === 'number' && isLocalProcessAlive(reRead.pid))) {
         throw new Error(`LOCK_HELD: ${this.lockPath} mudou de proprietário durante a verificação.`);
       }
 
       fs.unlinkSync(this.lockPath);
+      options?.onRecoveryStage?.('unlinked_primary');
       this.writeExclusiveLock(payload);
     } finally {
-      try {
-        if (fs.existsSync(recoverLockPath)) fs.unlinkSync(recoverLockPath);
-      } catch {
-        // ignore
-      }
+      this.releaseOwnedFile(recoverLockPath, 'recoverNonce', recoverPayload.recoverNonce);
     }
   }
 

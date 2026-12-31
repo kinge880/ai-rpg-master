@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { GauntletHarness } from './harness.mjs';
@@ -246,15 +247,24 @@ async function main() {
 
   if (!isBaseline) {
     const root = path.resolve(process.cwd());
-    fs.writeFileSync(path.join(root, 'GAUNTLET_RESULTS.json'), JSON.stringify(summary, null, 2), 'utf8');
+    const modeUpper = mode.toUpperCase();
+    const modeJsonName = `GAUNTLET_${modeUpper}_RESULTS.json`;
+    const modeReportName = `GAUNTLET_${modeUpper}_REPORT.md`;
+    const modeJsonStr = JSON.stringify(summary, null, 2);
+    const resultsSha256 = crypto.createHash('sha256').update(modeJsonStr, 'utf8').digest('hex');
 
-    const reportLines = [
-      `# GAUNTLET-01 — Relatório Técnico (${mode.toUpperCase()})`,
+    fs.writeFileSync(path.join(root, modeJsonName), modeJsonStr, 'utf8');
+    fs.writeFileSync(path.join(root, 'GAUNTLET_RESULTS.json'), modeJsonStr, 'utf8');
+
+    const modeReportLines = [
+      `# GAUNTLET-01 — Relatório Técnico (${modeUpper})`,
       '',
       `- **Cenário:** A Vigília de Ferro — Fortaleza de Khar-Dûm`,
+      `- **Modo:** ${mode}`,
       `- **Backend Efetivo:** ${summary.backendEfetivo}`,
       `- **Checks:** ${passedChecks}/${totalChecks} aprovados (${failedChecks.length} falhas)`,
       `- **Data:** ${summary.finishedAt}`,
+      `- **Results SHA-256:** \`${resultsSha256}\``,
       '',
       '| Ato | Título | Status | Aprovados |',
       '|---|---|---|---|',
@@ -262,39 +272,78 @@ async function main() {
         (a) => `| ${a.actId} | ${a.title} | ${a.passed ? 'APROVADO' : 'REPROVADO'} | ${a.passedChecks}/${a.totalChecks} |`
       ),
     ];
-    fs.writeFileSync(path.join(root, 'GAUNTLET_REPORT.md'), reportLines.join('\n'), 'utf8');
+    fs.writeFileSync(path.join(root, modeReportName), modeReportLines.join('\n'), 'utf8');
 
-    const failLines = [
-      `# GAUNTLET-01 — Registro de Falhas (${mode.toUpperCase()})`,
+    // Índice consolidado preservando todos os modos executados
+    const knownModes = ['DETERMINISTIC', 'STRESS', 'LIVE'];
+    const consolidatedRuns = [];
+    for (const m of knownModes) {
+      const fPath = path.join(root, `GAUNTLET_${m}_RESULTS.json`);
+      if (!fs.existsSync(fPath)) continue;
+      try {
+        const raw = fs.readFileSync(fPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        const sha = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
+        consolidatedRuns.push({
+          mode: m,
+          reportFile: `GAUNTLET_${m}_REPORT.md`,
+          resultsFile: `GAUNTLET_${m}_RESULTS.json`,
+          sha256: sha,
+          summary: parsed,
+        });
+      } catch {
+        // ignore
+      }
+    }
+
+    const indexLines = [
+      '# GAUNTLET-01 — Índice Consolidado de Execuções',
       '',
-      failedChecks.length === 0
-        ? 'Nenhuma falha registrada nesta execução.'
-        : failedChecks
-            .map((f) => `- **[${f.actId} / ${f.id}] (${f.category})** ${f.name}: \`${f.details}\``)
+      '- **Cenário:** A Vigília de Ferro — Fortaleza de Khar-Dûm',
+      `- **Backend Efetivo:** ${summary.backendEfetivo}`,
+      `- **Última Execução:** ${modeUpper} (${summary.finishedAt})`,
+      '',
+      '| Modo | Status | Checks | Data | SHA-256 (Resultados) | Relatório |',
+      '|---|---|---|---|---|---|',
+      ...consolidatedRuns.map((r) => {
+        const st = r.summary.failedCount === 0 ? 'APROVADO' : 'REPROVADO';
+        return `| ${r.mode} | ${st} | ${r.summary.passedChecks}/${r.summary.totalChecks} | ${r.summary.finishedAt} | \`${r.sha256.slice(0, 16)}...\` | [${r.reportFile}](./${r.reportFile}) |`;
+      }),
+    ];
+    fs.writeFileSync(path.join(root, 'GAUNTLET_REPORT.md'), indexLines.join('\n'), 'utf8');
+
+    const allFailures = consolidatedRuns.flatMap((r) =>
+      (r.summary.failedChecks || []).map((f) => ({ mode: r.mode, ...f }))
+    );
+    const failLines = [
+      '# GAUNTLET-01 — Registro Consolidado de Falhas',
+      '',
+      allFailures.length === 0
+        ? 'Nenhuma falha registrada nas execuções consolidadas.'
+        : allFailures
+            .map((f) => `- **[${f.mode} / ${f.actId} / ${f.id}] (${f.category})** ${f.name}: \`${f.details}\``)
             .join('\n'),
     ];
     fs.writeFileSync(path.join(root, 'GAUNTLET_FAILURES.md'), failLines.join('\n'), 'utf8');
 
-    const stressCheck = acts.flatMap((a) => a.checks).find((c) => c.id === 'STRESS-01');
-    const a03Check = acts.flatMap((a) => a.checks).find((c) => c.id === 'A03-01');
-    const metricLines = [
-      `# GAUNTLET-01 — Métricas Quantitativas (${mode.toUpperCase()})`,
-      '',
-      `- **Backend de Memória:** ${summary.backendEfetivo}`,
-      a03Check ? `- **Memória (ATO 03):** ${a03Check.details}` : '',
-      stressCheck ? `- **Stress (500 ops / 1000 ev):** ${stressCheck.details}` : '',
-      ...(tokenStats.length
-        ? [
-            '',
-            '## Tokens & Latência Real (NVIDIA NIM)',
-            '| Turno | Latência | Estimated (TotalReq) | Actual InputTokens |',
-            '|---|---:|---:|---:|',
-            ...tokenStats.map(
-              (t) => `| ${t.label} | ${t.latencyMs}ms | ${t.totalRequestEstimatedTokens ?? '-'} | ${t.actualInputTokens ?? '-'} |`
-            ),
-          ]
-        : []),
-    ].filter(Boolean);
+    const metricLines = ['# GAUNTLET-01 — Métricas Quantitativas Consolidadas', ''];
+    for (const r of consolidatedRuns) {
+      const rActs = r.summary.acts || [];
+      const rStress = rActs.flatMap((a) => a.checks || []).find((c) => c.id === 'STRESS-01');
+      const rA03 = rActs.flatMap((a) => a.checks || []).find((c) => c.id === 'A03-01');
+      const rInj = rActs.flatMap((a) => a.checks || []).find((c) => c.id === 'INJ-01');
+      metricLines.push(`## ${r.mode} (${r.summary.passedChecks}/${r.summary.totalChecks})`);
+      if (rA03) metricLines.push(`- **Memória (ATO 03):** ${rA03.details}`);
+      if (rStress) metricLines.push(`- **Stress (500 ops / 1000 ev):** ${rStress.details}`);
+      if (rInj) metricLines.push(`- **Prompt Injection (INJ-01):** ${rInj.details}`);
+      if (r.summary.tokenStats?.length) {
+        metricLines.push('', '| Turno | Latência | Estimated (TotalReq) | Actual InputTokens |', '|---|---:|---:|---:|');
+        for (const t of r.summary.tokenStats) {
+          metricLines.push(`| ${t.label} | ${t.latencyMs}ms | ${t.totalRequestEstimatedTokens ?? '-'} | ${t.actualInputTokens ?? '-'} |`);
+        }
+      }
+      metricLines.push('');
+    }
     fs.writeFileSync(path.join(root, 'GAUNTLET_METRICS.md'), metricLines.join('\n'), 'utf8');
   }
 

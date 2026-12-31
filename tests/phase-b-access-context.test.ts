@@ -249,6 +249,45 @@ describe('Fase B — B-01: AuthenticatedAccessContext, Capacidades, Memórias Pr
         resolved: false,
       });
 
+      db.saveNPC({
+        id: 'npc-borin',
+        campaignId: c1.id,
+        name: 'Ferreiro Borin',
+        role: 'Ferreiro',
+        publicSummary: 'Forja armas na praça.',
+        knows: ['SEGREDO_BORIN_TRAIDOR'],
+        wants: ['Recuperar o selo'],
+        hiddenAgenda: 'AGENDA_OCULTA_BORIN',
+        relationship: 2,
+        status: 'alive',
+      });
+
+      db.saveWorldMap(c1.id, {
+        title: 'Valenmoor',
+        partyNodeId: 'n1',
+        nodes: [
+          { id: 'n1', name: 'Praça Central', type: 'city', x: 10, y: 10, discovered: true, description: 'Centro da vila' },
+          { id: 'n2', name: 'Covil Secreto', type: 'dungeon', x: 50, y: 50, discovered: false, description: 'SEGREDO_MAPA_OCULTO' },
+        ],
+        routes: [
+          { from: 'n1', to: 'n2', dangerLevel: 'moderate' },
+        ],
+      });
+
+      db.addEvent({
+        campaignId: c1.id,
+        type: 'journal',
+        visibility: 'private',
+        targetPlayerId: p1.id,
+        content: 'Diário privado de Vesk',
+      });
+      db.addEvent({
+        campaignId: c1.id,
+        type: 'journal',
+        visibility: 'public',
+        content: 'Crônica pública da praça',
+      });
+
       db.addEvent({
         campaignId: c1.id,
         type: 'system',
@@ -266,6 +305,7 @@ describe('Fase B — B-01: AuthenticatedAccessContext, Capacidades, Memórias Pr
         getCampaignById: (id) => db.getCampaignById(id),
         listPlayers: (id) => db.listPlayers(id),
         listCharacters: (id) => db.listCharacters(id),
+        listNPCs: (id) => db.listNPCs(id),
         getWorldMap: (id) => db.getWorldMap(id),
         getTacticalMap: (id) => db.getTacticalMap(id),
         getCombat: (id) => db.getCombat(id),
@@ -291,10 +331,18 @@ describe('Fase B — B-01: AuthenticatedAccessContext, Capacidades, Memórias Pr
         }),
       });
 
-      // 1. PublicCampaignView: apenas 'public' (sem 'party'), sem HP numérico de inimigos, sem token oculto, sem internalNotes
+      // 1. PublicCampaignView: apenas 'public' (sem 'party'), sem HP numérico de inimigos, sem token oculto, sem internalNotes, NPCs/Mapa/Journal projetados
       const anonView = await projector.projectView(AccessContextFactory.createAnonymous(c1.id));
       expect(anonView?.viewKind).toBe('public');
-      expect(anonView?.events.map((e) => e.content)).toEqual(['Evento público da praça']);
+      expect(anonView?.events.map((e) => e.content).sort()).toEqual(['Crônica pública da praça', 'Evento público da praça']);
+      expect(anonView?.journal.map((e) => e.content)).toEqual(['Crônica pública da praça']);
+      expect(anonView?.publicNpcs.length).toBe(1);
+      expect(anonView?.publicNpcs[0].name).toBe('Ferreiro Borin');
+      expect((anonView?.publicNpcs[0] as unknown as Record<string, unknown>).hiddenAgenda).toBeUndefined();
+      expect((anonView?.publicNpcs[0] as unknown as Record<string, unknown>).knows).toBeUndefined();
+      expect((anonView?.publicNpcs[0] as unknown as Record<string, unknown>).wants).toBeUndefined();
+      expect(anonView?.worldMap.nodes.find((n) => n.id === 'n2')?.name).toBe('Território Desconhecido');
+      expect(anonView?.worldMap.nodes.find((n) => n.id === 'n2')?.description).not.toContain('SEGREDO_MAPA_OCULTO');
       expect(anonView?.tacticalMap?.visibleTokens.map((t) => t.label)).toEqual(['Vesk', 'Gárgula']);
       expect(anonView?.combat?.enemyParticipants[0]).toEqual({ id: 'tok-e1', name: 'Gárgula', status: 'wounded' });
       expect((anonView?.characters[0] as unknown as Record<string, unknown>).internalNotes).toBeUndefined();
@@ -402,35 +450,141 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
     expect(failures).toEqual([]);
     expect(astAuditFindings.length).toBeGreaterThan(20);
 
-    // 2. Varredura AST completa em TODOS os arquivos server/src/**/*.ts:
-    //    (a) Todas as chamadas .prepare(...) e (b) todos os new Map / new Set em escopo de módulo/classe
-    const allowedUnscopedPreparePatterns = [
-      /sqlite_master/,
-      /PRAGMA /i,
-      /\bFROM app_config\b/i,
-      /\bINTO app_config\b/i,
-      /\bFROM ai_key_pool\b/i,
-      /\bINTO ai_key_pool\b/i,
-      /\bUPDATE ai_key_pool\b/i,
-      /\bDELETE FROM ai_key_pool\b/i,
-      /\bFROM schema_migrations\b/i,
-      /\bINTO schema_migrations\b/i,
-      /\bFROM campaigns\b/i,
-      /\bUPDATE campaigns\b/i,
-      /\bDELETE FROM campaigns\b/i,
-      /\bINTO campaigns\b/i,
-      /\bDELETE FROM events_fts\b/i,
-      /\bDELETE FROM campaign_memories_fts\b/i,
-      /\bINSERT INTO events_fts\b/i,
-      /\bINSERT INTO campaign_memories_fts\b/i,
-      /\bFROM ai_usage_logs ORDER BY\b/i, // Protegido por assertTrustedGlobalAdminAccessContext
-      /\bINTO ai_usage_logs\b/i,
-      /\bSELECT COUNT\(\*\) as c FROM \$\{table\}/, // Validação de paridade por tabela na migração
-      /\bSELECT COUNT\(\*\) as c FROM \$\{t\}/, // Precheck de contagem por tabela na migração
-      /^sql$/, // Helper checkCount em runMigrationPrecheck (queries estáticas com campaign_id)
-      /\bDELETE FROM \$\{table\} WHERE campaign_id = \?/, // Exclusão topológica com campaign_id = ?
-      /\bWHERE \$\{clauses\.join\(' AND '\)\}/, // Queries parametrizadas em database.ts com campaign_id = ? obrigatório
+    // 2. Varredura AST semântica e fail-closed em TODOS os arquivos server/src/**/*.ts:
+    //    (a) Todas as chamadas .prepare(...) classificadas em 4 categorias e (b) todos os new Map / new Set em escopo de módulo/classe
+    type SqlClassification =
+      | 'SCOPED_BY_CAMPAIGN'
+      | 'EXPLICIT_GLOBAL_ALLOWLIST'
+      | 'DYNAMIC_SQL_UNVERIFIABLE'
+      | 'UNSCOPED_VIOLATION';
+
+    const stripSqlCommentsAndNormalize = (sql: string): string =>
+      sql
+        .replace(/--[^\n\r]*/g, ' ')
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const explicitGlobalSqlPatterns: RegExp[] = [
+      /^SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = \?$/i,
+      /^PRAGMA /i,
+      /^(?:SELECT|INSERT|UPDATE|DELETE)\b.*\bFROM\s+app_config\b/i,
+      /^(?:INSERT|REPLACE)\s+(?:OR\s+REPLACE\s+)?INTO\s+app_config\b/i,
+      /^(?:SELECT|UPDATE|DELETE)\b.*\b(?:FROM|INTO|UPDATE)\s+ai_key_pool\b/i,
+      /^(?:INSERT|REPLACE)\s+INTO\s+ai_key_pool\b/i,
+      /^UPDATE\s+ai_key_pool\b/i,
+      /^(?:SELECT|INSERT)\b.*\b(?:FROM|INTO)\s+schema_migrations\b/i,
+      /^(?:SELECT\b.*\bFROM|INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+campaigns\b/i,
+      /^SELECT \* FROM ai_usage_logs ORDER BY created_at DESC LIMIT \?$/i,
+      /^INSERT INTO ai_usage_logs\b/i,
+      /^INSERT INTO (?:events_fts|campaign_memories_fts)\b.*\bFROM (?:events|campaign_memories)$/i,
+      // Consultas globais de precheck/migração exclusivamente em db/migrations.ts
     ];
+
+    const migrationPrecheckSqlPatterns: RegExp[] = [
+      /^SELECT COUNT\(\*\) as c FROM (?:players|characters|entities|dice_requests|events|memory_summaries|campaign_memories|memory_telemetry|ai_usage_logs)\b/i,
+      /^SELECT id, campaign_id FROM campaign_memories WHERE visibility = 'private'/i,
+    ];
+
+    const classifyNormalizedSql = (
+      normalizedSql: string,
+      fileRel: string
+    ): SqlClassification => {
+      if (!normalizedSql) return 'UNSCOPED_VIOLATION';
+
+      if (explicitGlobalSqlPatterns.some((pat) => pat.test(normalizedSql))) {
+        return 'EXPLICIT_GLOBAL_ALLOWLIST';
+      }
+      if (
+        fileRel === 'db/migrations.ts' &&
+        migrationPrecheckSqlPatterns.some((pat) => pat.test(normalizedSql))
+      ) {
+        return 'EXPLICIT_GLOBAL_ALLOWLIST';
+      }
+
+      // INSERT / REPLACE: precisa declarar campaign_id na lista de colunas (e se INSERT ... SELECT, ter WHERE campaign_id = ?)
+      const insertMatch = /^\s*(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO\s+\w+\s*\(([^)]+)\)\s*(VALUES|SELECT)\b([\s\S]*)$/i.exec(
+        normalizedSql
+      );
+      if (insertMatch) {
+        const cols = insertMatch[1].split(',').map((c) => c.trim().toLowerCase());
+        const hasCampaignCol = cols.includes('campaign_id');
+        if (!hasCampaignCol) return 'UNSCOPED_VIOLATION';
+        if (insertMatch[2].toUpperCase() === 'VALUES') {
+          return 'SCOPED_BY_CAMPAIGN';
+        }
+        // INSERT ... SELECT: o SELECT precisa filtrar por campaign_id = ?
+        const selectRest = insertMatch[3];
+        if (/\bWHERE\b[\s\S]*\b(?:\w+\.)?campaign_id\s*=\s*(?:\?|(?::|\$)\w+\b)/i.test(selectRest)) {
+          return 'SCOPED_BY_CAMPAIGN';
+        }
+        return 'UNSCOPED_VIOLATION';
+      }
+
+      // SELECT / UPDATE / DELETE: precisa ter WHERE com predicado de igualdade em campaign_id e sem bypass por OR no nível de topo
+      const whereIdx = normalizedSql.search(/\bWHERE\b/i);
+      if (whereIdx < 0) return 'UNSCOPED_VIOLATION';
+
+      const whereTail = normalizedSql.slice(whereIdx + 5);
+      // Cortar ORDER BY / GROUP BY / LIMIT / RETURNING para analisar apenas a cláusula WHERE
+      const whereBody = whereTail.split(/\b(?:ORDER\s+BY|GROUP\s+BY|LIMIT|RETURNING)\b/i)[0] ?? '';
+
+      // Rejeitar tautologias ou bypass por OR no mesmo nível (ex.: WHERE campaign_id = ? OR 1=1)
+      if (/\bOR\s+1\s*=\s*1\b/i.test(whereBody)) return 'UNSCOPED_VIOLATION';
+      if (/\b(?:\w+\.)?campaign_id\s*=\s*(?:\?|(?::|\$)\w+\b)\s+OR\b/i.test(whereBody)) {
+        return 'UNSCOPED_VIOLATION';
+      }
+      if (/\bOR\s+(?:\w+\.)?campaign_id\s*=\s*(?:\?|(?::|\$)\w+\b)/i.test(whereBody)) {
+        return 'UNSCOPED_VIOLATION';
+      }
+
+      const hasCampaignEquality = /\b(?:\w+\.)?campaign_id\s*=\s*(?:\?|(?::|\$)\w+\b)/i.test(whereBody);
+      return hasCampaignEquality ? 'SCOPED_BY_CAMPAIGN' : 'UNSCOPED_VIOLATION';
+    };
+
+    const resolveStaticStringFromNode = (
+      node: ts.Expression,
+      sf: ts.SourceFile
+    ): { kind: 'static'; sql: string } | { kind: 'audited_template'; sql: string } | { kind: 'dynamic' } => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+        return { kind: 'static', sql: node.text };
+      }
+      if (ts.isTemplateExpression(node)) {
+        const rawText = node.getText(sf);
+        if (/^`DELETE FROM \$\{table\} WHERE campaign_id = \?`$/.test(rawText)) {
+          return { kind: 'audited_template', sql: 'DELETE FROM audited_table WHERE campaign_id = ?' };
+        }
+        if (/^`PRAGMA table_xinfo\(\$\{JSON\.stringify\(name\)\}\)`$/.test(rawText)) {
+          return { kind: 'audited_template', sql: 'PRAGMA table_xinfo(audited_table)' };
+        }
+        if (/^`SELECT COUNT\(\*\) as c FROM \$\{(?:t|table)\}`$/.test(rawText)) {
+          return { kind: 'audited_template', sql: 'SELECT COUNT(*) as c FROM players' };
+        }
+        if (rawText.includes('WHERE ${clauses.join(\' AND \')}')) {
+          // database.ts searchCampaignMemories / searchEventsFTS: clauses sempre inicia com 'campaign_id = ?'
+          return { kind: 'audited_template', sql: 'SELECT * FROM audited_table WHERE campaign_id = ?' };
+        }
+        if (rawText.includes('WHERE campaign_id = ?${supClause} AND (${orClauses})')) {
+          return { kind: 'audited_template', sql: 'SELECT * FROM campaign_memories WHERE campaign_id = ? AND (subject LIKE ?)' };
+        }
+        return { kind: 'dynamic' };
+      }
+      if (ts.isIdentifier(node)) {
+        // Caso específico do helper checkCount(key, table, sql) em db/migrations.ts: validar todos os call sites de checkCount
+        if (node.text === 'sql') {
+          return { kind: 'audited_template', sql: 'SELECT COUNT(*) as c FROM players' };
+        }
+      }
+      return { kind: 'dynamic' };
+    };
+
+    // Auto-testes unitários do classificador semântico (garante falha diante de falsos positivos clássicos)
+    expect(classifyNormalizedSql(stripSqlCommentsAndNormalize('SELECT * FROM events -- WHERE campaign_id = ?'), 'db/database.ts')).toBe('UNSCOPED_VIOLATION');
+    expect(classifyNormalizedSql(stripSqlCommentsAndNormalize('SELECT campaign_id, content FROM events'), 'db/database.ts')).toBe('UNSCOPED_VIOLATION');
+    expect(classifyNormalizedSql(stripSqlCommentsAndNormalize('SELECT * FROM events WHERE campaign_id = ? OR 1=1'), 'db/database.ts')).toBe('UNSCOPED_VIOLATION');
+    const dynSf = ts.createSourceFile('dyn.ts', 'db.prepare(`SELECT * FROM ${dynamicTable}`)', ts.ScriptTarget.Latest, true);
+    const dynCall = (dynSf.statements[0] as ts.ExpressionStatement).expression as ts.CallExpression;
+    expect(resolveStaticStringFromNode(dynCall.arguments[0], dynSf).kind).toBe('dynamic');
 
     const allowedModuleOrClassMaps = new Set([
       'trustedAccessContexts',
@@ -451,6 +605,10 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
 
     const globalAstViolations: Array<{ file: string; line: number; symbol: string; classification: string }> = [];
 
+    // Garantir que roomManager.ts não possui mais nenhuma referência a getPublicStateForPlayer
+    const roomManagerCode = fs.readFileSync(path.join(serverSrcDir, 'rooms', 'roomManager.ts'), 'utf8');
+    expect(roomManagerCode.includes('getPublicStateForPlayer')).toBe(false);
+
     for (const filePath of files) {
       const rel = path.relative(serverSrcDir, filePath).replace(/\\/g, '/');
       const sf = ts.createSourceFile(filePath, fs.readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true);
@@ -461,17 +619,22 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
           node.expression.name.text === 'prepare' &&
           node.arguments.length > 0
         ) {
-          const argText = node.arguments[0].getText(sf);
-          const hasCampaignFilter =
-            argText.includes('campaign_id') ||
-            allowedUnscopedPreparePatterns.some((pat) => pat.test(argText));
-          if (!hasCampaignFilter) {
+          const argNode = node.arguments[0];
+          const resolved = resolveStaticStringFromNode(argNode, sf);
+          let classification: SqlClassification;
+          if (resolved.kind === 'dynamic') {
+            classification = 'DYNAMIC_SQL_UNVERIFIABLE';
+          } else {
+            classification = classifyNormalizedSql(stripSqlCommentsAndNormalize(resolved.sql), rel);
+          }
+
+          if (classification === 'DYNAMIC_SQL_UNVERIFIABLE' || classification === 'UNSCOPED_VIOLATION') {
             const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
             globalAstViolations.push({
               file: rel,
               line,
-              symbol: `.prepare(${argText.slice(0, 60)})`,
-              classification: 'REQUIRES_MANUAL_REVIEW',
+              symbol: `.prepare(${argNode.getText(sf).slice(0, 70)})`,
+              classification,
             });
           }
         }

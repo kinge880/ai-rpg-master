@@ -30,6 +30,7 @@ const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
   quest_active: { label: 'Nova missão', icon: Flag },
   quest_done: { label: 'Missão concluída', icon: Trophy },
   quest_failed: { label: 'Missão perdida', icon: Flag },
+  fight: { label: 'Fim da luta', icon: Swords },
   level_up: { label: 'Subiu de nível', icon: Star },
 };
 
@@ -42,6 +43,23 @@ const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ 
       <section aria-label={label} className="rounded-xl border border-lamp/60 bg-night p-5 text-slate-100">
         <h3 className="flex items-center gap-2.5 font-display text-xl font-semibold text-lamp"><Icon className="size-5" aria-hidden="true" /> {label}</h3>
         <p className="story-text mt-2">{event.content}</p>
+      </section>
+    );
+  }
+  if (meta.card === 'fight') {
+    const rows = (meta.detail ?? '').split('\n').filter(Boolean).map((line) => line.split(/: (.*)/));
+    return (
+      <section aria-label={label} className="rounded-xl border border-ember/60 bg-night p-4 text-slate-100">
+        <p className="flex items-center gap-2 text-sm text-slate-400"><Icon className="size-4 text-ember" aria-hidden="true" /> {label}</p>
+        <h3 className="mt-1 font-display text-xl leading-tight font-semibold">{event.content}</h3>
+        <dl className="mt-3 space-y-1.5 text-sm">
+          {rows.map(([who, did]) => <div key={who} className="flex gap-3"><dt className="w-24 shrink-0 font-semibold break-words">{who}</dt><dd className="min-w-0 text-slate-300">{did}</dd></div>)}
+        </dl>
+        {meta.reward && (
+          <div className="mt-3 border-t border-line pt-3 text-sm font-semibold text-lamp-soft">
+            {meta.reward.split('\n').map((line, i) => <p key={i} className="flex items-center gap-2"><Coins className="size-4 shrink-0" aria-hidden="true" /> {line}</p>)}
+          </div>
+        )}
       </section>
     );
   }

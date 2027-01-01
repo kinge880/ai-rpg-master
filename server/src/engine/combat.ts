@@ -3,75 +3,74 @@ import type {
   Character,
   CombatInitiativeEntry,
   CombatState,
+  Scenery,
   TacticalMapState,
-  TacticalTileType,
   TacticalToken,
 } from '@rpg/shared';
 import { rollDice, rollDiceExpression } from './dice.js';
+import { drawScenery, startingCells } from './scenery.js';
+import { normalizeText } from './transactions.js';
 
-export function createDefaultDungeonMap(
-  title: string,
-  characters: Character[],
-  enemies: Array<{ name: string; hp: number; defense: number; attackBonus?: number; damageDice?: string }>
-): TacticalMapState {
-  const width = 10;
-  const height = 8;
-  const tiles: TacticalTileType[][] = Array.from({ length: height }, (_, y) =>
-    Array.from({ length: width }, (_, x) => {
-      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) return 'wall';
-      if ((x === 3 && y === 3) || (x === 6 && y === 4)) return 'pillar';
-      return 'floor';
-    })
-  );
+export interface EnemySetup {
+  name: string;
+  hp: number;
+  defense: number;
+  attackBonus?: number;
+  damageDice?: string;
+  ranged?: boolean;
+}
 
-  const tokens: TacticalToken[] = [];
+const SHOOTER = /\b(arqueir|besteir|atirador|franco|mago|maga|brux|feiticeir|xama|conjurador|pistoleir|sniper|drone|torreta)/;
 
-  characters.forEach((c, idx) => {
-    const initials = c.name
-      .split(' ')
-      .map((p) => p[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
-    tokens.push({
-      id: `char-${c.id}`,
-      name: c.name,
-      kind: 'player',
-      x: 1 + (idx % 2),
-      y: 2 + Math.floor(idx / 2) * 2,
-      hpCurrent: c.hpCurrent,
-      hpMax: c.hpMax,
-      defense: c.defense,
-      color: c.avatarColor,
-      avatarInitials: initials || 'PJ',
-      characterId: c.id,
-    });
-  });
+const initialsOf = (name: string, fallback: string) =>
+  name
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase() || fallback;
+
+export function createBattleMap(title: string, scenery: Scenery, characters: Character[], enemies: EnemySetup[]): TacticalMapState {
+  const tiles = drawScenery(scenery);
+  const taken = new Set<string>();
+  const place = (side: 'left' | 'right') => {
+    const cells = startingCells(tiles, side);
+    const cell = cells.find((c) => !taken.has(`${c.x},${c.y}`)) ?? cells[0];
+    taken.add(`${cell.x},${cell.y}`);
+    return cell;
+  };
+
+  const tokens: TacticalToken[] = characters.map((c) => ({
+    id: `char-${c.id}`,
+    name: c.name,
+    kind: 'player',
+    ...place('left'),
+    hpCurrent: c.hpCurrent,
+    hpMax: c.hpMax,
+    defense: c.defense,
+    color: c.avatarColor,
+    avatarInitials: initialsOf(c.name, 'PJ'),
+    characterId: c.id,
+  }));
 
   enemies.forEach((e, idx) => {
-    const initials = e.name
-      .split(' ')
-      .map((p) => p[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
     tokens.push({
       id: `enemy-${idx + 1}-${crypto.randomUUID().slice(0, 4)}`,
       name: e.name,
       kind: 'enemy',
-      x: Math.min(width - 2, 7 + (idx % 2)),
-      y: 1 + Math.min(height - 3, idx * 2 + 1),
+      ...place('right'),
       hpCurrent: e.hp,
       hpMax: e.hp,
       defense: e.defense,
       color: '#dc2626',
-      avatarInitials: initials || 'IN',
+      avatarInitials: initialsOf(e.name, 'IN'),
       attackBonus: e.attackBonus ?? 3,
       damageDice: e.damageDice ?? '1d6+1',
+      reach: (e.ranged ?? SHOOTER.test(normalizeText(e.name))) ? 8 : 1,
     });
   });
 
-  return { title, width, height, tiles, tokens };
+  return { title, scenery, width: tiles[0].length, height: tiles.length, tiles, tokens };
 }
 
 export function startCombatState(
@@ -113,10 +112,13 @@ export function advanceTurn(combat: CombatState): CombatState {
     nextIndex = 0;
     round += 1;
   }
+  // O movimento volta quando a própria vez termina: inimigos em fila agem todos na vez do primeiro.
+  const { [combat.initiativeOrder[combat.currentTurnIndex].tokenId]: _spent, ...moved } = combat.moved ?? {};
   return {
     ...combat,
     round,
     currentTurnIndex: nextIndex,
+    moved,
   };
 }
 

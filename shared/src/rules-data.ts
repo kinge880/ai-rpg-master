@@ -474,13 +474,15 @@ export interface EquipmentStats {
   critRange?: number;
   critMultiplier?: number;
   defenseBonus?: number;
+  range?: string;
 }
 
-const weapon = (damageDice: string, critRange = 20, critMultiplier = 2): EquipmentStats => ({
+const weapon = (damageDice: string, critRange = 20, critMultiplier = 2, range = '1,5m'): EquipmentStats => ({
   type: 'weapon',
   damageDice,
   critRange,
   critMultiplier,
+  range,
 });
 const armor = (defenseBonus: number): EquipmentStats => ({
   type: 'armor',
@@ -493,23 +495,23 @@ export const EQUIPMENT_CATALOG: Record<string, EquipmentStats> = {
   'Armadura de Aço': armor(5),
   'Armadura de Talas': armor(6),
   'Armadura de Batalha': armor(8),
-  'Adaga': weapon('1d4', 19, 2),
-  'Foice': weapon('2d4', 20, 4),
-  'Arco e Flechas de Guerra': weapon('1d8', 20, 3),
+  'Adaga': weapon('1d4', 19, 2, '1,5m / 9m'),
+  'Foice': weapon('2d4', 20, 4, '3m'),
+  'Arco e Flechas de Guerra': weapon('1d8', 20, 3, '50m'),
   'Espada Gládios': weapon('1d6', 19, 3),
   'Espada Longa': weapon('1d8+1', 19, 2),
   'Espada Katana': weapon('1d10', 19, 2),
   'Espada Bastarda': weapon('1d10', 19, 2),
   'Espada Árabe': weapon('2d4', 18, 2),
   'Garras': weapon('2d4', 20, 3),
-  'Lança': weapon('1d10', 20, 3),
+  'Lança': weapon('1d10', 20, 3, '3m / 9m'),
   'Cajado': weapon('1d6', 20, 2),
   'Maça': weapon('1d8', 20, 2),
-  'Chicote': weapon('1d6', 20, 3),
+  'Chicote': weapon('1d6', 20, 3, '4,5m'),
   'Sabre': weapon('1d8', 20, 3),
   'Machado': weapon('1d10', 20, 3),
   'Martelo': weapon('1d10', 20, 2),
-  'Montante de Aço': weapon('2d8', 19, 2),
+  'Montante de Aço': weapon('2d8', 19, 2, '3m'),
 };
 
 /** Estilos de ilustração prontos. `campaign.visualStyle` aceita um destes ids ou uma descrição livre. */

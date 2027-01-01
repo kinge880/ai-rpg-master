@@ -89,6 +89,14 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
           </div>
         )}
 
+        {Boolean(character.effects?.length) && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {character.effects!.map((e) => (
+              <span key={e.name} className="rounded-2xl border border-emerald-500/40 bg-emerald-950/70 px-3 py-1 text-sm font-semibold text-emerald-200">{e.name}, até a rodada {e.untilRound}</span>
+            ))}
+          </div>
+        )}
+
         {character.conditions.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mt-3">
             {character.conditions.map((cond) => {

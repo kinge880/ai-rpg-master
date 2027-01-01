@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 import {
   advanceTurn,
-  createDefaultDungeonMap,
+  createBattleMap,
   moveTokenOnGrid,
   resolveTokenAttack,
   startCombatState,
@@ -18,7 +18,7 @@ describe('Motor de Combate Tático', () => {
       race: 'Elfa',
     });
 
-    const map = createDefaultDungeonMap('Cripta Antiga', [hero], [
+    const map = createBattleMap('Cripta Antiga', 'masmorra', [hero], [
       { name: 'Esqueleto', hp: 10, defense: 12 },
     ]);
     expect(map.tokens.length).toBe(2);

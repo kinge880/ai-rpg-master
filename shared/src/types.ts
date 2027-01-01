@@ -72,6 +72,7 @@ export interface Character {
   abilities: Ability[];
   inventory: InventoryItem[];
   conditions: string[];
+  effects?: TimedEffect[];
   gold: number;
   avatarColor: string;
   portraitUrl?: string;
@@ -179,6 +180,18 @@ export interface WorldMapState {
   partyNodeId?: string;
 }
 
+export type Scenery = 'masmorra' | 'floresta' | 'taverna' | 'caverna' | 'rua' | 'navio' | 'instalacao';
+
+/** Bônus ou penalidade com prazo. Vale até a rodada indicada e some com o fim do combate. */
+export interface TimedEffect {
+  name: string;
+  untilRound: number;
+  fortitude?: number;
+  reflexos?: number;
+  vontade?: number;
+  attack?: number;
+}
+
 export type TacticalTileType = 'floor' | 'wall' | 'water' | 'hazard' | 'pillar' | 'door';
 
 export interface TacticalToken {
@@ -196,6 +209,9 @@ export interface TacticalToken {
   attackBonus?: number;
   damageDice?: string;
   conditions?: string[];
+  /** Alcance do ataque em casas. Sem valor, luta corpo a corpo. */
+  reach?: number;
+  effects?: TimedEffect[];
 }
 
 export type EnemyHealthStatus = 'healthy' | 'wounded' | 'critical' | 'down';
@@ -214,10 +230,13 @@ export interface TacticalTokenView {
   hpCurrent?: number;
   hpMax?: number;
   defense?: number;
+  /** Nomes do que o afeta agora, como Abalado. */
+  affected?: string[];
 }
 
 export interface TacticalMapView {
   title: string;
+  scenery?: Scenery;
   width: number;
   height: number;
   tiles: TacticalTileType[][];
@@ -226,6 +245,7 @@ export interface TacticalMapView {
 
 export interface TacticalMapState {
   title: string;
+  scenery?: Scenery;
   width: number;
   height: number;
   tiles: TacticalTileType[][];
@@ -248,6 +268,17 @@ export interface CombatState {
   round: number;
   currentTurnIndex: number;
   initiativeOrder: CombatInitiativeEntry[];
+  /** Casas já andadas por peça. Zera quando a vez dela termina. */
+  moved?: Record<string, number>;
+  /** Placar da luta por peça, para o resumo do fim. */
+  tally?: Record<string, FightTally>;
+}
+
+export interface FightTally {
+  damage: number;
+  hits: number;
+  healed: number;
+  downed: string[];
 }
 
 export interface DiceRollRequest {

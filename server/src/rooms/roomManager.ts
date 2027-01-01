@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import type { AttributeKey, DieType, ExplorationRoundState, ThemeVoteState } from '@rpg/shared';
+import { abilityEffect, isHealingItem } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { AIOrchestrator } from '../ai/orchestrator.js';
@@ -271,7 +272,38 @@ export class RoomManager {
     const named = foes.filter((t) => plain.includes(` ${normalizeText(t.name)} `));
     const target = named.length === 1 ? named[0] : named.length === 0 && foes.length === 1 && (ability || / (?:atac|golpe)/.test(plain)) ? foes[0] : undefined;
     if (!target) return false;
-    return this.world.resolveCombatAttack({ campaignId, attackerName: char.name, targetName: target.name, abilityName: ability?.name, askPlayer: true }).ok;
+    const spare = ability ? [] : char.inventory.filter((i) => i.type === 'weapon' && !i.equipped && plain.includes(` com ${normalizeText(i.name)} `));
+    if (spare.length === 1) this.world.updateCharacterState({ campaignId, characterName: char.name, equipItemName: spare[0].name });
+    return this.world.resolveCombatAttack({ campaignId, attackerName: char.name, targetName: target.name, abilityName: ability?.name, askPlayer: true, onlyInReach: true }).ok;
+  }
+
+  /**
+   * "Uso Curar Ferimentos Leves em Ana", escrito só assim, também dispensa interpretação: o servidor aplica o efeito.
+   * Qualquer palavra a mais deixa a frase com o Mestre.
+   */
+  private readDirectUse(campaignId: string, playerId: string, text: string) {
+    const char = this.db.getCharacterByPlayerId(campaignId, playerId);
+    const plain = normalizeText(text);
+    if (!char || !plain.startsWith('uso ')) return undefined;
+    const names = (this.db.getTacticalMap(campaignId)?.tokens ?? []).map((t) => t.name);
+    const match = <T extends { name: string }>(entries: T[]) => {
+      for (const entry of entries) {
+        const start = `uso ${normalizeText(entry.name)}`;
+        if (plain === start) return { entry, targetName: undefined };
+        const targetName = names.find((n) => [' em ', ' contra '].some((link) => plain === `${start}${link}${normalizeText(n)}`));
+        if (targetName) return { entry, targetName };
+      }
+      return undefined;
+    };
+    const ability = match(char.abilities.filter((a) => abilityEffect(a)));
+    const potion = ability ? undefined : match(char.inventory.filter(isHealingItem));
+    const use = (check: boolean) =>
+      ability
+        ? this.world.useAbilityForCharacter({ campaignId, characterName: char.name, abilityName: ability.entry.name, targetName: ability.targetName, check })
+        : this.world.useHealingItem({ campaignId, characterName: char.name, itemName: potion!.entry.name, targetName: potion!.targetName, check });
+    if (!ability && !potion) return undefined;
+    const effect = ability && abilityEffect(ability.entry);
+    return { use, quick: Boolean(effect && 'quick' in effect && effect.quick) };
   }
 
   private setupListeners(): void {
@@ -439,6 +471,14 @@ export class RoomManager {
             return;
           }
 
+          const direct = campaign?.phase !== 'paused' && visibility === 'public' ? this.readDirectUse(campaignId, playerId, payload.text) : undefined;
+          const refusal = direct?.use(true);
+          if (refusal && !refusal.ok) {
+            if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
+            socket.emit('error:message', refusal.summary);
+            return;
+          }
+
           this.turns.forget(campaignId);
           let ev;
           try {
@@ -465,7 +505,20 @@ export class RoomManager {
             }
 
             const key = this.turnKey(campaignId);
-            if (campaign?.phase !== 'paused' && key && this.askDirectAttack(campaignId, playerId, payload.text)) {
+            const used = direct?.use(false);
+            if (used && direct?.quick) {
+              // Ação rápida: o efeito já vale e o turno continua com o jogador.
+              this.broadcastStateSync(campaignId);
+            } else if (used) {
+              this.broadcastStateSync(campaignId);
+              await this.runScene(campaignId, async () => {
+                await this.narrate(
+                  campaignId,
+                  `${used.summary} O efeito já está na ficha: não chame ferramenta para ele. Narre o que ${actorName} fez em um ou dois parágrafos curtos, sem números.`
+                );
+                await this.settleCombat(campaignId, key);
+              });
+            } else if (campaign?.phase !== 'paused' && key && this.askDirectAttack(campaignId, playerId, payload.text)) {
               this.playedTurns.set(campaignId, key);
               this.broadcastStateSync(campaignId);
             } else if (campaign && campaign.phase !== 'paused') {
@@ -794,6 +847,10 @@ export class RoomManager {
             socket.emit('error:message', `Aguarde o turno do inimigo (${currentEntry.name}).`);
             return;
           }
+        }
+        if (combat?.active && this.awaitedRolls(campaignId).some((r) => r.targetPlayerId === playerId)) {
+          socket.emit('error:message', 'Role o dado antes de andar.');
+          return;
         }
         const res = this.world.movePlayerToken(campaignId, playerId, payload.x, payload.y);
         if (!res.ok) {

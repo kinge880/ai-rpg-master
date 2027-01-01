@@ -905,6 +905,12 @@ export class GameDatabase {
     return full;
   }
 
+  public updateEventMetadata(campaignId: string, eventId: string, metadata: Record<string, unknown>): void {
+    this.db
+      .prepare('UPDATE events SET metadata_json = ? WHERE campaign_id = ? AND id = ?')
+      .run(JSON.stringify(metadata), assertCampaignId(campaignId), eventId);
+  }
+
   public listEvents(campaignId: string, limit = 100): GameEvent[] {
     const rows = this.db
       .prepare('SELECT * FROM events WHERE campaign_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')

@@ -1,9 +1,12 @@
 import React, { useRef } from 'react';
 import { Tv, Volume2, VolumeX } from 'lucide-react';
+import { voiceNarration } from '@rpg/shared';
 import { audioManager, type Narratable } from '../audio/audioManager';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 
-/** Liga e desliga a voz em um toque. A escolha vale para todas as cenas e mesas deste aparelho. */
+const SOUND = voiceNarration.enabled ? 'Voz do Mestre' : 'Som ambiente';
+
+/** Liga e desliga o som em um toque: a voz do Mestre, quando ela existe, e o som ambiente. A escolha vale para todas as cenas e mesas deste aparelho. */
 export const AudioControl: React.FC<{ className?: string; labelClassName?: string }> = ({ className = '', labelClassName = '' }) => {
   const voice = useVoiceNarrator();
   const onTv = voice.enabled && voice.elsewhere;
@@ -14,9 +17,9 @@ export const AudioControl: React.FC<{ className?: string; labelClassName?: strin
   return (
     <button
       type="button"
-      aria-label={onTv ? 'Som na TV. Ouvir também aqui' : voice.blocked ? 'Tocar a voz do Mestre' : 'Voz do Mestre'}
+      aria-label={onTv ? 'Som na TV. Ouvir também aqui' : voice.blocked ? 'Tocar a voz do Mestre' : SOUND}
       aria-pressed={voice.enabled}
-      title={onTv ? 'O som está na TV. Toque para ouvir também aqui.' : voice.enabled ? 'Voz ligada em todas as mesas. Toque para silenciar.' : 'Voz desligada em todas as mesas. Toque para ouvir.'}
+      title={onTv ? 'O som está na TV. Toque para ouvir também aqui.' : voice.enabled ? `${SOUND}: ligado em todas as mesas. Toque para silenciar.` : `${SOUND}: desligado em todas as mesas. Toque para ouvir.`}
       onPointerDown={() => (wasBlocked.current = voice.blocked)}
       onClick={() => {
         voice.setEnabled(onTv || wasBlocked.current || !voice.enabled);
@@ -38,7 +41,7 @@ export const AudioControl: React.FC<{ className?: string; labelClassName?: strin
 /** Primeira mesa neste aparelho: a pessoa escolhe antes de qualquer som tocar. */
 export const AudioInvite: React.FC<{ narration?: Narratable; campaignId: string }> = ({ narration, campaignId }) => {
   const voice = useVoiceNarrator();
-  if (voice.elsewhere) return null;
+  if (!voiceNarration.enabled || voice.elsewhere) return null;
   if (voice.preference === null) {
     return (
       <section aria-label="Escolha do som" className="mx-4 mt-3 rounded-xl border border-lamp/40 bg-raised p-4">

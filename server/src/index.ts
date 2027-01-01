@@ -19,6 +19,7 @@ import { getLanIp, registerApiRoutes } from './routes/api.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { StoryStore } from './library/storyStore.js';
 import { ImageGenerator } from './media/imageGenerator.js';
+import { voiceNarration } from '@rpg/shared';
 import { isLocalVoiceInstalled, startLocalVoice } from './media/localVoice.js';
 import { HostGate, isForeignPage, resolveAdminToken } from './auth/adminAuth.js';
 import { WikiEngine } from './wiki/wikiEngine.js';
@@ -259,8 +260,9 @@ if (isDirectRun) {
 
     // Medido em uma RTX 3060 de 12 GB: a voz ocupa cerca de 6 GB e, com o ComfyUI aberto, uma imagem passou de 3 s para mais de 2 minutos.
     const roomForBoth = imageCfg.imageProvider !== 'comfyui' || gpuMemoryMb() >= 16_000;
-    if (isLocalVoiceInstalled() && !roomForBoth) console.log('[Voz] A placa não comporta voz e imagens juntas: a voz vem da internet enquanto o ComfyUI estiver ligado.');
-    if (isLocalVoiceInstalled() && roomForBoth) {
+    const localVoice = voiceNarration.enabled && isLocalVoiceInstalled();
+    if (localVoice && !roomForBoth) console.log('[Voz] A placa não comporta voz e imagens juntas: a voz vem da internet enquanto o ComfyUI estiver ligado.');
+    if (localVoice && roomForBoth) {
       app.db.adoptLocalVoice();
       if (app.db.getInternalAIConfig().voiceProvider === 'local') startLocalVoice();
     }

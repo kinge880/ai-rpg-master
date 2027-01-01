@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CampaignPublicState, GameEvent } from '@rpg/shared';
+import { voiceNarration, type CampaignPublicState, type GameEvent } from '@rpg/shared';
 import { audioManager, type PreparedVoice } from '../audio/audioManager';
 import { preloadImage } from '../lib/images';
 
@@ -64,7 +64,7 @@ export function useSyncedScene(live: CampaignPublicState | null): { state: Campa
     if (job.current?.narrationId === narration.id) return;
 
     job.current?.voice?.discard();
-    const voice = audioManager.getState().active ? audioManager.prepare(narration, { campaignId: live.campaign.id }) : undefined;
+    const voice = voiceNarration.enabled && audioManager.getState().active ? audioManager.prepare(narration, { campaignId: live.campaign.id }) : undefined;
     const mine = { narrationId: narration.id, voice };
     job.current = mine;
     setPreparing(true);
@@ -90,7 +90,7 @@ export function useSyncedScene(live: CampaignPublicState | null): { state: Campa
   const opening = shown?.events.filter(isNarration);
   const openingEvent = opening?.length === 1 ? opening[0] : undefined;
   useEffect(() => {
-    if (!openingEvent || !shown) return;
+    if (!voiceNarration.enabled || !openingEvent || !shown) return;
     const playOpening = () => {
       const { active, status } = audioManager.getState();
       if (!active || status !== 'idle' || !firstTimeHearing(openingEvent.id)) return;

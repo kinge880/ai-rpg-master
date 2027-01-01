@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { voiceNarration } from '@rpg/shared';
 import { createAppServer } from '../server/src/index.js';
 import { cleanNarrationText } from '../server/src/media/voiceGenerator.js';
 
 describe('Narração por Voz (TTS)', () => {
+  const shipped = voiceNarration.enabled;
+  beforeAll(() => void (voiceNarration.enabled = true));
+  afterAll(() => void (voiceNarration.enabled = shipped));
+
   it('remove marcações markdown e caracteres especiais do texto antes de narrar', () => {
     const raw = '## **Capítulo I**\nVocê vê *runas* brilhando `azul` na [porta](https://x.y) 🎲.';
     const clean = cleanNarrationText(raw);

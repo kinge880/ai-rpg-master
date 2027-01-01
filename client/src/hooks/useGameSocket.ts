@@ -18,6 +18,9 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   const [gmTyping, setGmTyping] = useState(false);
   const [lastRoll, setLastRoll] = useState<DiceRollResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  /** A mesa foi apagada enquanto este aparelho estava nela. */
+  const [closed, setClosed] = useState('');
+  const errorTimer = useRef<ReturnType<typeof setTimeout>>();
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
@@ -25,6 +28,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     setGmTyping(false);
     setLastRoll(null);
     setErrorMsg(null);
+    setClosed('');
     if (!opts.campaignId) return;
     if (!opts.admin && !opts.playerToken && !opts.tvRoom) return;
 
@@ -70,11 +74,17 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     socket.on('roll:resolved', (res: DiceRollResult) => setLastRoll(res));
     socket.on('error:message', (msg: string) => {
       setErrorMsg(msg);
-      setTimeout(() => setErrorMsg(null), 5000);
+      clearTimeout(errorTimer.current);
+      errorTimer.current = setTimeout(() => setErrorMsg(null), 5000);
+    });
+    socket.on('table:closed', (msg: string) => {
+      setClosed(msg);
+      socket.disconnect();
     });
 
     return () => {
       stopWatchingAudio();
+      clearTimeout(errorTimer.current);
       socket.disconnect();
       socketRef.current = null;
     };
@@ -112,6 +122,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     proficientSkills?: string[];
     portraitUrl?: string;
   }) => {
+    setErrorMsg(null);
     socketRef.current?.emit('player:create_character', payload);
   };
 
@@ -203,6 +214,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     gmTyping,
     lastRoll,
     errorMsg,
+    closed,
     sendAction,
     tableTalk,
     rollDice,

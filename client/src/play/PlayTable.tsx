@@ -65,6 +65,8 @@ interface PlayTableProps {
   errorMsg: string | null;
   actions: PlayActions;
   onLeave: () => void;
+  /** Quem perdeu o personagem entra com outro. */
+  onNewHero: () => void;
 }
 
 type Panel = 'ficha' | 'missoes' | 'mapa' | 'codice' | 'ajustes';
@@ -110,7 +112,7 @@ const Vital: React.FC<{ label: string; value: number; max: number; tone: string;
  * A mesa inteira em uma tela: a história fica sempre à vista. Ficha, mapa e códice abrem por cima
  * no celular e ao lado no computador; escolher algo neles devolve o jogador à história com o texto pronto.
  */
-export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, lastRoll, errorMsg, actions, onLeave }) => {
+export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, lastRoll, errorMsg, actions, onLeave, onNewHero }) => {
   const scene = useSyncedScene(live);
   useTableSound(scene.state, false, live.comfortPause);
   const state = scene.state ?? live;
@@ -118,6 +120,9 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
   const gmTyping = writing || scene.preparing;
   const me = state.myCharacter;
   const inCombat = Boolean(state.combat?.active);
+  const myTurn = state.combat?.initiativeOrder[state.combat.currentTurnIndex]?.playerId === state.myPlayerId;
+  const dead = Boolean(me?.conditions.includes('Morto'));
+  const partyDown = state.characters.length > 0 && state.characters.every((c) => c.hpCurrent <= 0);
   const withDice = state.campaign.playMode !== 'story';
   const [panel, setPanel] = useState<Panel | null>(() => (isWide() ? 'ficha' : null));
   const [draft, setDraft] = useState('');
@@ -209,7 +214,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
     ev.metadata?.card === 'level_up' && ev.actorName === me?.name && (me?.attributePoints || me?.abilityPicks) ? (
       <button type="button" onClick={() => setPanel('ficha')} className="btn btn-primary mt-3">Evoluir o personagem</button>
     ) : undefined;
-  const choices = state.showSuggestedActions === false || inCombat || pending || awaitedDice.length > 0 || shownRoll || !connected || state.campaign.phase !== 'active' || state.explorationRound?.actedPlayerIds.includes(state.myPlayerId)
+  const choices = state.showSuggestedActions === false || (me && me.hpCurrent <= 0) || inCombat || pending || awaitedDice.length > 0 || shownRoll || !connected || state.campaign.phase !== 'active' || state.explorationRound?.actedPlayerIds.includes(state.myPlayerId)
     ? []
     : (state.campaign.suggestedActions ?? []).slice(0, 3);
 
@@ -303,6 +308,12 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
             <ThemeVote state={state} onVote={actions.voteTheme} onSubmit={actions.submitNewTheme} />
             {finished ? (
               <StoryEnd state={state} onFate={actions.editFate} onReopen={actions.reopenStory} />
+            ) : me && !shownRoll && state.campaign.phase === 'active' && (dead || (me.hpCurrent <= 0 && (partyDown || (inCombat && myTurn)))) ? (
+              <div role="status" className="space-y-2 p-4">
+                <p className="font-display text-xl font-semibold">{dead ? `${me.name} morreu` : `${me.name} está caído`}</p>
+                <p className="text-sm text-slate-300">{dead && inCombat && !partyDown ? 'Quando a luta terminar, você pode trazer outro personagem.' : dead && !inCombat ? 'A história continua. Outro personagem entra no mesmo nível, com os itens de missão que você levava.' : partyDown ? 'Ninguém do grupo está de pé. O Mestre conta o que acontece agora.' : 'Passe a vez e espere por socorro.'}</p>
+                <button type="button" disabled={!connected || gmTyping || (inCombat && !myTurn && !partyDown)} onClick={dead && !inCombat ? onNewHero : actions.passTurn} className="btn btn-primary w-full">{dead && !inCombat ? 'Trazer outro personagem' : 'Continuar'}</button>
+              </div>
             ) : shownRoll || (withDice && pending) ? (
               <RollStage
                 key={shownRoll ? 'resultado' : pending?.id}
@@ -340,6 +351,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 round={state.explorationRound}
                 players={state.players}
                 onPassTurn={actions.passTurn}
+                onDefend={() => { actions.setStance('total_defense'); actions.passTurn(); }}
                 onResolveRound={actions.resolveRound}
               />
             )}
@@ -361,7 +373,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
               <div className="space-y-6">
                 <CharacterSheet
                   character={me}
-                  onChangeStance={withDice && inCombat ? actions.setStance : undefined}
+                  onChangeStance={withDice && inCombat && myTurn ? actions.setStance : undefined}
                   onUse={(name) => compose(`Uso ${name}${aim(name)}`)}
                   onEquip={actions.equipItem}
                   onDrop={actions.dropItem}

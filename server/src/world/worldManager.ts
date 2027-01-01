@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { GeneratedPremise } from '../ai/premiseGenerator.js';
 import type {
   AdminXRayState,
   AttributeKey,
@@ -116,6 +117,11 @@ function invalidQuantity(quantity: number | undefined): boolean {
 
 /** Mais que isto vira lista, não mundo vivo. */
 const MAX_DISTANT_THREATS = 3;
+
+const skillId = (skill?: string): string | undefined => {
+  const asked = normalizeText(skill ?? '');
+  return SKILLS.find((s) => normalizeText(s.id) === asked || normalizeText(s.name) === asked)?.id ?? skill;
+};
 
 export class WorldManager {
   /** Jogador que está em um turno secreto, por campanha: os registros desse turno são só dele. */
@@ -276,7 +282,8 @@ export class WorldManager {
       targetCharacterName: char.name,
       reason: params.reason,
       attribute: params.attribute,
-      skill: params.skill,
+      // A ficha guarda o identificador da perícia; o Mestre costuma escrever o nome.
+      skill: skillId(params.skill),
       dc: params.dc,
       die: params.die ?? 'd20',
       advantage: params.advantage,
@@ -1020,6 +1027,7 @@ export class WorldManager {
     }
 
     const opening = !this.db.getCombat(params.campaignId)?.active;
+    if (opening && this.partyDown(params.campaignId)) return refuse('Operação rejeitada: o grupo inteiro está caído. Conte o que vem depois, sem abrir outra luta.');
     if (opening) {
       // O mapa de um combate encerrado não serve de referência: só as fichas dizem quem existe.
       const targetIsCharacter = Boolean(this.findCharacter(params.campaignId, params.targetName));
@@ -1550,6 +1558,47 @@ export class WorldManager {
     return nextMap;
   }
 
+  /** O grupo tem fichas e ninguém está de pé. */
+  public partyDown(campaignId: string): boolean {
+    const heroes = this.db.listCharacters(campaignId);
+    return heroes.length > 0 && heroes.every((c) => c.hpCurrent <= 0);
+  }
+
+  /** Depois de uma derrota, quem não morreu volta com 1 PV: sem isso, ninguém mais poderia agir. */
+  public wakeSurvivors(campaignId: string): void {
+    for (const c of this.db.listCharacters(campaignId)) {
+      if (c.hpCurrent > 0 || c.conditions.includes('Morto')) continue;
+      this.updateCharacterState({ campaignId, characterName: c.name, hpDelta: 1 - c.hpCurrent });
+    }
+  }
+
+  /** Outro herói no lugar de quem morreu: chega no mesmo nível e com o que importa para a missão. O anterior vira parte do mundo. */
+  public replaceFallen(fallen: Character, next: Character): Character {
+    const { campaignId } = fallen;
+    let xp = 0;
+    for (let level = 1; level < fallen.level; level++) xp += level * 100;
+    const grown = applyXpChange(next, xp).character;
+    const hero = syncCharacterDefenses({ ...grown, hpCurrent: grown.hpMax, peCurrent: grown.peMax, inventory: [...grown.inventory, ...fallen.inventory.filter((i) => i.type === 'quest')] });
+    this.db.runInTransaction(campaignId, () => {
+      this.db.saveNPC({
+        id: `heroi-${fallen.id}`,
+        campaignId,
+        name: fallen.name,
+        role: `${fallen.archetype}, herói caído`,
+        publicSummary: `Fez parte do grupo até morrer. ${fallen.appearance ?? ''}`.trim(),
+        knows: [],
+        wants: [],
+        hiddenAgenda: '',
+        relationship: 0,
+        status: 'dead',
+        portraitUrl: fallen.portraitUrl,
+      });
+      this.db.deleteCharacter(campaignId, fallen.id);
+      this.db.saveCharacter(hero);
+    });
+    return hero;
+  }
+
   /** Avança para o próximo participante apto; encerra o combate quando nenhum inimigo resta de pé. */
   public nextCombatTurn(campaignId: string) {
     const combat = this.db.getCombat(campaignId);
@@ -1558,15 +1607,16 @@ export class WorldManager {
     const defeated = new Set(enemies.filter((t) => t.hpCurrent <= 0).map((t) => t.id));
     if (enemies.length > 0 && defeated.size === enemies.length) return this.endCombat(campaignId);
 
-    // Caídos perdem a vez enquanto alguém do grupo estiver de pé; sem ninguém de pé, a mesa ainda pode passar turnos.
+    // Caídos perdem a vez; sem ninguém do grupo de pé, a luta acaba.
     const characters = this.db.listCharacters(campaignId);
     const canAct = (id?: string) => {
       const c = characters.find((ch) => ch.id === id);
       return Boolean(c && c.hpCurrent > 0 && !c.conditions.includes('Morto'));
     };
-    const someoneStanding = combat.initiativeOrder.some((e) => e.kind === 'player' && canAct(e.characterId));
+    const heroes = combat.initiativeOrder.filter((e) => e.kind === 'player');
+    if (heroes.length > 0 && !heroes.some((e) => canAct(e.characterId))) return this.endCombat(campaignId);
     const skips = (entry: (typeof combat.initiativeOrder)[number]) =>
-      defeated.has(entry.tokenId) || (someoneStanding && entry.kind === 'player' && !canAct(entry.characterId));
+      defeated.has(entry.tokenId) || (entry.kind === 'player' && !canAct(entry.characterId));
 
     let next = advanceTurn(combat);
     for (let i = 1; i < combat.initiativeOrder.length; i++) {
@@ -1591,8 +1641,11 @@ export class WorldManager {
     }
     const starting = after.initiativeOrder[after.currentTurnIndex];
     const char = starting.characterId ? this.db.getCharacterById(campaignId, starting.characterId) : undefined;
-    const lasting = char?.effects?.filter((e) => e.untilRound > after.round);
-    if (char && lasting && lasting.length < char.effects!.length) this.db.saveCharacter(syncCharacterDefenses({ ...char, effects: lasting }));
+    // A postura vale uma rodada: na própria vez, o jogador escolhe de novo.
+    const lasting = char?.effects?.filter((e) => e.untilRound > after.round) ?? [];
+    if (char && (char.stance !== 'normal' || lasting.length < (char.effects?.length ?? 0))) {
+      this.db.saveCharacter(syncCharacterDefenses({ ...char, effects: lasting, stance: 'normal' }));
+    }
   }
 
   public endCombat(campaignId: string) {
@@ -1601,7 +1654,7 @@ export class WorldManager {
     const ended = { ...combat, active: false };
     this.db.saveCombat(campaignId, ended);
     for (const c of this.db.listCharacters(campaignId)) {
-      if (c.effects?.length) this.db.saveCharacter(syncCharacterDefenses({ ...c, effects: [] }));
+      if (c.effects?.length || c.stance !== 'normal') this.db.saveCharacter(syncCharacterDefenses({ ...c, effects: [], stance: 'normal' }));
     }
 
     const tokens = this.db.getTacticalMap(campaignId)?.tokens ?? [];
@@ -1631,6 +1684,35 @@ export class WorldManager {
       },
     });
     return ended;
+  }
+
+  /** Outra história na mesma mesa: os heróis chegam inteiros a um mundo que não guarda nada da anterior. */
+  public beginNewStory(campaignId: string, premise: GeneratedPremise): void {
+    const old = this.db.getCampaignById(campaignId)?.title;
+    const since = new Date().toISOString();
+    this.db.clearStory(campaignId, since);
+    this.db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `${old ? `"${old}" ficou para trás. ` : ''}Começa outra história: ${premise.title}.` });
+    for (const c of this.db.listCharacters(campaignId)) {
+      if (c.conditions.includes('Morto')) continue;
+      this.db.saveCharacter(syncCharacterDefenses({ ...c, hpCurrent: c.hpMax, peCurrent: c.peMax, conditions: [], effects: [], stance: 'normal' }));
+    }
+    this.db.updateCampaignMeta(campaignId, {
+      title: premise.title,
+      theme: premise.theme,
+      publicBriefing: premise.publicBriefing,
+      currentScene: premise.openingScene,
+      objectives: [],
+      tensionLevel: 1,
+      atmosphere: 'Expectativa e descoberta',
+      suggestedActions: premise.suggestedActions,
+      sceneImageUrl: '',
+      sceneImagePrompt: premise.imagePrompt,
+      phase: 'active',
+    });
+    this.db.updateCampaignSecrets(campaignId, { worldBible: premise.worldBible });
+    this.db.saveWorldMap(campaignId, { title: `Mapa de ${premise.title}`, theme: premise.theme, nodes: [], routes: [] });
+    this.updateWorldMap({ campaignId, addOrUpdateNodes: premise.mapNodes, partyNodeId: premise.mapNodes[0]?.id });
+    this.db.addEvent({ campaignId, type: 'narration', visibility: 'public', actorName: 'Mestre', content: premise.openingNarration });
   }
 
   public advancePhase(campaignId: string, phase: CampaignPhase) {

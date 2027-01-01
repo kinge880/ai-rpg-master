@@ -30,10 +30,13 @@ import { VoiceGenerator } from '../media/voiceGenerator.js';
 import { localVoiceStatus, startLocalVoice } from '../media/localVoice.js';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
-import { isAdminRequestAuthorized, resolveAdminToken } from '../auth/adminAuth.js';
+import { HostGate, isLoopbackAddress, resolveAdminToken } from '../auth/adminAuth.js';
+import { rateLimit } from '../net/rateLimit.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { cameFromOutside, type OutsideAccess } from '../net/outsideAccess.js';
 import { getMemoryTelemetry } from '../memory/telemetry.js';
+
+const TOO_MANY_PINS = 'PIN errado muitas vezes. Espere dez minutos, ou abra o painel no próprio computador do jogo.';
 
 export function getLanIp(): string {
   const nets = os.networkInterfaces();
@@ -64,14 +67,16 @@ export function registerApiRoutes(
   port: number,
   imageGen?: ImageGenerator,
   ai?: AIOrchestrator,
-  authOptions?: { adminToken?: string; requireLocalAdminAuth?: boolean; wiki?: WikiEngine; securePort?: () => number | undefined; outside?: OutsideAccess }
+  authOptions?: { gate?: HostGate; wiki?: WikiEngine; securePort?: () => number | undefined; outside?: OutsideAccess }
 ): void {
   const joinCode = async (roomCode: string) => {
     const joinUrl = `http://${getLanIp()}:${port}/play/${roomCode}`;
     const qrDataUrl = await QRCode.toDataURL(joinUrl, { margin: 2, width: 320, color: { dark: '#0b0d12', light: '#ffffff' } });
     return { joinUrl, roomCode, qrDataUrl };
   };
-  const expectedAdminToken = resolveAdminToken(authOptions?.adminToken);
+  const gate = authOptions?.gate ?? new HostGate(resolveAdminToken());
+  // Rotas abertas aos jogadores: um aparelho só não pode gastar a cota de IA da casa.
+  const fewAiRequests = { preHandler: rateLimit(30, 10 * 60_000) };
 
   fastify.addHook('onRequest', async (req, reply) => {
     // A rota encontrada, e não o texto do endereço: "/api/%61dmin" chega à mesma rota.
@@ -89,31 +94,18 @@ export function registerApiRoutes(
         ? authHeader.slice(7).trim()
         : undefined;
     const headerToken = (typeof rawHeader === 'string' ? rawHeader : undefined) || bearer;
-    const forwardedFor =
-      typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for']
-        : undefined;
-
-    if (
-      !isAdminRequestAuthorized({
-        ip: req.ip,
-        headerToken,
-        forwardedFor,
-        expectedToken: expectedAdminToken,
-        requireLocalAuth: authOptions?.requireLocalAdminAuth,
-        outside: cameFromOutside(req.headers),
-      })
-    ) {
-      return reply.code(401).send({
-        error: 'Acesso administrativo restrito ao anfitrião. Informe o PIN de administrador.',
+    if (!gate.allows({ ip: req.ip, token: headerToken, headers: req.headers })) {
+      const blocked = gate.isBlocked(req.ip);
+      return reply.code(blocked ? 429 : 401).send({
+        error: blocked ? TOO_MANY_PINS : 'Acesso administrativo restrito ao anfitrião. Informe o PIN de administrador.',
       });
     }
   });
 
   fastify.post('/api/admin/auth/verify', async (req, reply) => {
     const body = (req.body || {}) as { pin?: string };
-    const ok = Boolean(body.pin && body.pin.trim() === expectedAdminToken);
-    if (!ok) {
+    if (!gate.checkPin(String(body.pin ?? ''), req.ip)) {
+      if (gate.isBlocked(req.ip)) return reply.code(429).send({ ok: false, error: TOO_MANY_PINS });
       return reply.code(401).send({ ok: false, error: 'PIN de administrador inválido.' });
     }
     return { ok: true };
@@ -130,6 +122,9 @@ export function registerApiRoutes(
       ...(authOptions?.securePort?.() ? { secureUrl: `https://${lanIp}:${authOptions.securePort()}` } : {}),
     };
   });
+
+  // Só quem está sentado no computador do jogo vê o PIN para usar em outro aparelho.
+  fastify.get('/api/admin/auth/pin', async (req) => (isLoopbackAddress(req.ip) ? { pin: gate.pin } : {}));
 
   fastify.get('/api/admin/outside', async () => authOptions?.outside?.status());
   fastify.post('/api/admin/outside', async (req) => {
@@ -333,8 +328,10 @@ export function registerApiRoutes(
 
   fastify.delete('/api/admin/campaigns/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const deleted = db.deleteCampaign(id);
-    if (!deleted) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    if (!db.getCampaignById(id)) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    rooms.closeCampaign(id);
+    db.deleteCampaign(id);
+    authOptions?.wiki?.removeCampaign(id);
     return { ok: true, id };
   });
 
@@ -561,11 +558,12 @@ export function registerApiRoutes(
     const campaign = db.getCampaignByRoomCode(code);
     if (!campaign) return reply.code(404).send({ error: 'Sala não encontrada' });
 
-    if (!body.existingToken && (!body.name || !body.name.trim())) {
+    const name = String(body.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!body.existingToken && !name) {
       return reply.code(400).send({ error: 'Informe seu nome para entrar na sala.' });
     }
 
-    const player = db.joinPlayer(campaign.id, body.name || 'Aventureiro', body.existingToken);
+    const player = db.joinPlayer(campaign.id, name || 'Aventureiro', body.existingToken ? String(body.existingToken) : undefined);
     rooms.broadcastStateSync(campaign.id);
     return {
       campaignId: campaign.id,
@@ -577,7 +575,7 @@ export function registerApiRoutes(
   });
 
   // --- Portrait Preview Generation ---
-  fastify.post('/api/ai/generate-portrait', async (req) => {
+  fastify.post('/api/ai/generate-portrait', fewAiRequests, async (req) => {
     const body = (req.body || {}) as {
       name?: string;
       race?: string;
@@ -599,7 +597,7 @@ export function registerApiRoutes(
   });
 
   // --- AI Build Suggestion (84 Points D20 SF) ---
-  fastify.post('/api/ai/suggest-build', async (req, reply) => {
+  fastify.post('/api/ai/suggest-build', fewAiRequests, async (req, reply) => {
     const body = (req.body || {}) as {
       concept?: string;
       archetypeId?: string;
@@ -721,7 +719,7 @@ export function registerApiRoutes(
   });
 
   // --- Full AI Character + Portrait Generation ---
-  fastify.post('/api/ai/generate-character', async (req, reply) => {
+  fastify.post('/api/ai/generate-character', fewAiRequests, async (req, reply) => {
     const body = (req.body || {}) as {
       campaignId?: string;
       theme?: string;
@@ -861,7 +859,7 @@ export function registerApiRoutes(
   // O mesmo gerador do Mestre: um pedido de áudio que já está em produção é acompanhado, não refeito.
   const voiceGen = ai?.voiceGen ?? new VoiceGenerator(imageGen?.getMediaDir());
 
-  fastify.post('/api/tts/speak', async (req, reply) => {
+  fastify.post('/api/tts/speak', { preHandler: rateLimit(60, 60_000) }, async (req, reply) => {
     const body = (req.body || {}) as {
       text?: string;
       campaignId?: string;
@@ -870,7 +868,7 @@ export function registerApiRoutes(
       voiceStyle?: string;
       rate?: string;
     };
-    const text = (body.text || '').trim();
+    const text = String(body.text ?? '').trim().slice(0, 6000);
     if (!text) {
       return reply.code(400).send({ error: 'Texto obrigatório para narração.' });
     }

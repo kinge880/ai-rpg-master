@@ -596,6 +596,8 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'telemetryByCampaign', // limpo por clearCampaignTelemetry(campaignId)
       'coordinatorActiveGenerations', // indexado por campaignId
       'cacheInvalidationListeners',
+      'pendingSyncs', // só ids de campanha com um envio de estado marcado; esvazia a cada envio
+      'wrong', // HostGate: PINs errados por aparelho, sem dado de campanha
       'scenes', // indexado por campaignId, limpo por clearCampaignRuntimeState
       'revertibleTurns', // indexado por campaignId, limpo por TurnHistory.forget
       'playedTurns', // indexado por campaignId

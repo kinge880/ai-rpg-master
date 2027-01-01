@@ -84,6 +84,21 @@ const SURPRISE_TEMPLATES: Omit<GeneratedPremise, 'source'>[] = [
   },
 ];
 
+/** O que a IA devolve como mapa só vale com nome, posição e identificador próprios. */
+function readNodes(raw: unknown): MapNode[] | undefined {
+  const seen = new Set<string>();
+  const nodes = (Array.isArray(raw) ? raw : []).flatMap((n: Partial<MapNode> | null): MapNode[] => {
+    const id = String(n?.id ?? '').trim();
+    const name = String(n?.name ?? '').trim();
+    if (!id || !name || seen.has(id)) return [];
+    seen.add(id);
+    const at = (v: unknown, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(v)) || (min + max) / 2));
+    return [{ id, name, type: n!.type ?? 'landmark', x: at(n!.x, 60, 940), y: at(n!.y, 60, 640), discovered: n!.discovered === true, description: String(n!.description ?? '') }];
+  });
+  if (nodes[0]) nodes[0].discovered = true;
+  return nodes.length > 0 ? nodes : undefined;
+}
+
 export async function generateCampaignPremise(
   db: GameDatabase,
   ai: AIOrchestrator,
@@ -151,9 +166,9 @@ export async function generateCampaignPremise(
         parsed.imagePrompt ||
         `${parsed.theme || params.theme || 'fantasy'} scene, ${parsed.openingScene || parsed.title}`,
       suggestedActions: Array.isArray(parsed.suggestedActions)
-        ? parsed.suggestedActions.slice(0, 3)
+        ? parsed.suggestedActions.filter((a) => typeof a === 'string').slice(0, 3)
         : ['Explorar os arredores', 'Conversar com o grupo', 'Procurar pistas'],
-      mapNodes: Array.isArray(parsed.mapNodes) ? parsed.mapNodes : SURPRISE_TEMPLATES[0].mapNodes,
+      mapNodes: readNodes(parsed.mapNodes) ?? SURPRISE_TEMPLATES[0].mapNodes,
       source: providerName,
     };
   }

@@ -4,3 +4,4 @@ export * from './library.js';
 export * from './narrators.js';
 export * from './tactics.js';
 export * from './ambience.js';
+export * from './models.js';

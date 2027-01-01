@@ -19,7 +19,7 @@ export async function askMaster(
   const places = db.getWorldMap(campaignId).nodes.filter((n) => n.discovered).map((n) => `${n.name}: ${n.description}`);
   const quests = db.getQuests(campaignId).filter((q) => q.status === 'active').map((q) => q.title);
   const story = db
-    .listEvents(campaignId, 40)
+    .listStoryEvents(campaignId, 40)
     .filter((e) => e.visibility === 'public' || (e.visibility === 'private' && e.targetPlayerId === playerId))
     .slice(-18)
     .map((e) => `${e.actorName ?? 'Mesa'}: ${e.content}`);

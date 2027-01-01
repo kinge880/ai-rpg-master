@@ -1,15 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AttributeKey, Character, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
+import type { Character, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
 import { Dices, Hourglass, SendHorizontal, SkipForward, Swords, X } from 'lucide-react';
 import { VoiceMicButton } from '../components/VoiceMicButton';
 import { ActionCards } from './ActionCards';
 
 const DICE: DieType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'];
-const DEFENSES: Array<[label: string, attribute: AttributeKey, reason: string]> = [
-  ['Esquivar', 'DES', 'Defesa Ativa de Reflexos (Esquiva)'],
-  ['Aguentar', 'CON', 'Defesa Ativa de Fortitude'],
-  ['Resistir', 'SAB', 'Defesa Ativa de Vontade'],
-];
 
 type Mode = 'fazer' | 'falar' | 'grupo' | 'perguntar';
 const MODES: Array<{ id: Mode; label: string; prompt: string }> = [
@@ -23,7 +18,7 @@ interface ComposerProps {
   draft: string;
   onDraft: (text: string) => void;
   onSend: (text: string) => void;
-  onFreeRoll?: (roll: { die: DieType; attribute?: AttributeKey; reason: string }) => void;
+  onFreeRoll?: (roll: { die: DieType; reason: string }) => void;
   onAsk: (text: string) => Promise<{ answer?: string; error?: string }>;
   /** Só existe com mais gente na mesa. */
   onTalk?: (text: string) => void;
@@ -40,6 +35,7 @@ interface ComposerProps {
   round?: ExplorationRoundState;
   players: Player[];
   onPassTurn: () => void;
+  onDefend: () => void;
   onResolveRound: () => void;
 }
 
@@ -148,7 +144,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
       )}
 
       {!blocked && !draft && !diceOpen && !asked && mode === 'fazer' && props.me && combat?.active && tacticalMap && (
-        <ActionCards me={props.me} combat={combat} map={tacticalMap} onAct={(text) => void submit(text, 'fazer')} onMove={props.onMove} />
+        <ActionCards me={props.me} combat={combat} map={tacticalMap} onAct={(text) => void submit(text, 'fazer')} onMove={props.onMove} onDefend={props.onDefend} />
       )}
 
       {diceOpen && onFreeRoll && (
@@ -160,9 +156,6 @@ export const Composer: React.FC<ComposerProps> = (props) => {
           <div className="grid grid-cols-6 gap-1.5">
             {DICE.map((die) => (
               <button key={die} type="button" onClick={() => { setDiceOpen(false); onFreeRoll({ die, reason: `Rolagem livre (${die})` }); }} className="btn btn-quiet px-0 font-display text-lg">{die}</button>
-            ))}
-            {combat?.active && DEFENSES.map(([label, attribute, reason]) => (
-              <button key={label} type="button" onClick={() => { setDiceOpen(false); onFreeRoll({ die: 'd20', attribute, reason }); }} className="btn btn-quiet col-span-2 px-2">{label}</button>
             ))}
           </div>
         </div>

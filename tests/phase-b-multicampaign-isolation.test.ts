@@ -425,7 +425,7 @@ describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimo
             sock.once(
               'state:sync',
               (state: {
-                projectedView?: { viewKind: string };
+                viewKind?: string;
                 campaign: { id: string; title: string };
                 characters: Array<Record<string, unknown>>;
                 ownCharacters?: Array<Record<string, unknown>>;
@@ -435,7 +435,7 @@ describe('Fase B — B-04 & B-05: 4 Campanhas x 4 Jogadores Socket.IO, Homônimo
                 events: Array<{ content: string }>;
               }) => {
                 // Verifica que o projetor está ativo e nenhum campo sensível de terceiros vaza em characters[] ou publicNpcs[]
-                expect(state.projectedView?.viewKind).toBe('player');
+                expect(state.viewKind).toBe('player');
                 expect(state.ownCharacters?.length).toBe(1);
                 expect(state.ownCharacters?.[0].playerId).toBe(p.id);
                 expect(Array.isArray(state.publicNpcs)).toBe(true);

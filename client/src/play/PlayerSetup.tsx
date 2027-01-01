@@ -4,6 +4,7 @@ import { ArrowLeft, UserPlus } from 'lucide-react';
 import { CharacterCreator } from '../components/CharacterCreator';
 import { Portrait } from '../components/Portrait';
 import { saveHero, useProfile, type SavedHero } from '../lib/profile';
+import { Notice } from '../lib/ui';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 
 type CharacterPayload = Parameters<React.ComponentProps<typeof CharacterCreator>['onCreate']>[0];
@@ -11,19 +12,26 @@ type CharacterPayload = Parameters<React.ComponentProps<typeof CharacterCreator>
 interface PlayerSetupProps {
   campaign: CampaignSummaryInfo;
   room?: RoomStoryInfo;
+  /** Nomes que já têm dono nesta mesa. */
+  taken: string[];
+  error?: string | null;
   onCreate: (payload: CharacterPayload) => void;
   onLeave: () => void;
 }
 
 /** Primeiro contato com a mesa: escolher um herói pronto leva dois toques; criar do zero continua completo. */
-export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCreate, onLeave }) => {
-  const ready = room?.story?.heroes ?? [];
-  const mine = useProfile().heroes;
+export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, taken, error, onCreate, onLeave }) => {
+  const free = (h: { name: string }) => !taken.some((n) => n.toLowerCase() === h.name.toLowerCase());
+  const ready = (room?.story?.heroes ?? []).filter(free);
+  const mine = useProfile().heroes.filter(free);
   const questions = room?.story?.questions ?? [];
   const [hero, setHero] = useState<StoryHero | SavedHero>();
   const [custom, setCustom] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (error) setSent(false);
+  }, [error]);
 
   // Ao trocar de etapa, a tela volta ao começo dela em vez de cair no meio do formulário.
   const top = useRef<HTMLElement>(null);
@@ -72,6 +80,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
       </header>
 
       <main ref={top} className="mx-auto max-w-3xl scroll-mt-6 space-y-8 px-5">
+        {error && <Notice tone="error">{error}</Notice>}
         {choosing && (
           <>
             <h2 className="text-3xl">Quem é você?</h2>

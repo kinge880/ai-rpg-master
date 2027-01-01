@@ -33,6 +33,9 @@ Abra `INSTALAR_ACESSO_EXTERNO.bat` uma vez para instalar o [cloudflared](https:/
 - Só entra quem tem o link, e o painel do anfitrião não abre por ele, nem com o PIN.
 - O tráfego passa pela rede da Cloudflare, em um serviço gratuito sem garantia de disponibilidade.
 
+### PIN do anfitrião
+No próprio computador do servidor o painel abre direto. Em qualquer outro aparelho ele pede um PIN, que o jogo sorteia na primeira vez e mostra na janela do servidor e em **Configurar**. Para escolher o seu, preencha `ADMIN_PIN` no arquivo `.env`. Dez PINs errados seguidos bloqueiam o aparelho por dez minutos.
+
 ### Liberar Firewall do Windows (para os celulares acessarem no Wi-Fi)
 Execute o PowerShell como Administrador e rode:
 ```powershell
@@ -55,3 +58,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\open-firewall.ps1
 ```powershell
 npm.cmd test
 ```
+O GitHub roda os mesmos testes em cada pull request.

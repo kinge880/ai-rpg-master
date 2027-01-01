@@ -181,7 +181,7 @@ describe('Narração e ritmo', () => {
       progress.push(t.danger().progress);
     }
     expect(progress).toEqual([0, 1, 1, 2, 2, 2]);
-    const arrivals = t.prompts.map((m) => m.some((x) => x.content.includes('[O PERIGO CHEGOU]')));
+    const arrivals = t.prompts.filter((m) => !m[0].content.startsWith('Você é o NARRADOR')).map((m) => m.some((x) => x.content.includes('[O PERIGO CHEGOU]')));
     expect(arrivals).toEqual([false, false, false, false, true, false]);
     expect(t.danger().triggered).toBe(true);
   });

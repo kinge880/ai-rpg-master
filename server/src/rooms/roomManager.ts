@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import type { AttributeKey, CombatStance, DieType, ExplorationRoundState, ThemeVoteState } from '@rpg/shared';
-import { ATTRIBUTE_KEYS, SKILLS, abilityEffect, isHealingItem, type Character } from '@rpg/shared';
+import { ATTRIBUTE_KEYS, SKILLS, abilityEffect, itemUse, type Character } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { AIOrchestrator } from '../ai/orchestrator.js';
@@ -317,11 +317,11 @@ export class RoomManager {
       return undefined;
     };
     const ability = match(char.abilities.filter((a) => abilityEffect(a)));
-    const potion = ability ? undefined : match(char.inventory.filter(isHealingItem));
+    const potion = ability ? undefined : match(char.inventory.filter((i) => itemUse(i)));
     const use = (check: boolean) =>
       ability
         ? this.world.useAbilityForCharacter({ campaignId, characterName: char.name, abilityName: ability.entry.name, targetName: ability.targetName, check })
-        : this.world.useHealingItem({ campaignId, characterName: char.name, itemName: potion!.entry.name, targetName: potion!.targetName, check });
+        : this.world.useItem({ campaignId, characterName: char.name, itemName: potion!.entry.name, targetName: potion!.targetName, check });
     if (!ability && !potion) return undefined;
     const effect = ability && abilityEffect(ability.entry);
     return { use, quick: Boolean(effect && 'quick' in effect && effect.quick) };
@@ -438,10 +438,10 @@ export class RoomManager {
       imageGen: this.imageGen,
     });
 
-    socket.on('player:action', async (sent?: { text?: string; actionId?: string }) => {
+    socket.on('player:action', async (sent?: { text?: string; actionId?: string; secret?: boolean }) => {
       const text = String(sent?.text ?? '').trim().slice(0, MAX_ACTION);
       if (!playerId || !text) return;
-      const payload = { text, actionId: typeof sent?.actionId === 'string' ? sent.actionId.slice(0, 80) : undefined };
+      const payload = { text, actionId: typeof sent?.actionId === 'string' ? sent.actionId.slice(0, 80) : undefined, secret: sent?.secret === true };
       let dedupKey: string | undefined;
       let commitConfirmed = false;
       if (payload.actionId) {
@@ -514,7 +514,7 @@ export class RoomManager {
       const intent = analyzeIntent(payload.text.trim(), campaign?.currentScene || '');
       // Sozinho na mesa não há de quem esconder: a cena segue com imagem, voz e sugestões
       const visibility =
-        intent.isPrivateAction && this.db.listPlayers(campaignId).length > 1 ? 'private' : 'public';
+        (payload.secret || intent.isPrivateAction) && this.db.listPlayers(campaignId).length > 1 ? 'private' : 'public';
       const combat = this.db.getCombat(campaignId);
 
       if (combat?.active) {

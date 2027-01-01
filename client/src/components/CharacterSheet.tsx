@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { AttributeKey, Character, CombatStance } from '@rpg/shared';
-import { ATTR_SCORE_CAP, ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, CONDITION_RULES, SKILLS, abilityOffers } from '@rpg/shared';
+import { ATTR_SCORE_CAP, ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, SKILLS, abilityOffers, conditionRule } from '@rpg/shared';
 import { Coins, Plus, Sparkles, Swords, Trash2 } from 'lucide-react';
 import { Portrait } from './Portrait';
 
@@ -101,7 +101,7 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
         {character.conditions.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mt-3">
             {character.conditions.map((cond) => {
-              const rule = CONDITION_RULES[cond];
+              const rule = conditionRule(character, cond);
               return (
                 <span
                   key={cond}

@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
-import type { AttributeKey, Character, CombatStance, Defenses, InventoryItem, NPCAttitude } from '@rpg/shared';
+import type { AttributeKey, Character, CombatStance, Defenses, Intensity, InventoryItem, NPCAttitude } from '@rpg/shared';
 import { rollDiceExpression } from './dice.js';
 import {
   ARCHETYPES,
   ATTRIBUTE_KEYS,
   ATTR_SCORE_MAX,
   ATTR_SCORE_MIN,
-  CONDITION_RULES,
+  activeConditions,
   POINT_BUY_TOTAL,
   ATTRIBUTE_POINTS_PER_LEVEL,
   scoreToModifier,
@@ -40,7 +40,7 @@ export function validateAttributeScores(scores: Record<AttributeKey, number>): {
 }
 
 export function calculateDefenses(
-  character: Pick<Character, 'attributes' | 'armorBonus' | 'inventory' | 'conditions' | 'stance' | 'effects'>
+  character: Pick<Character, 'attributes' | 'armorBonus' | 'inventory' | 'conditions' | 'conditionLevels' | 'stance' | 'effects'>
 ): Defenses {
   const equippedArmorReflex = character.inventory
     .filter((i) => i.type === 'armor' && i.equipped)
@@ -55,9 +55,7 @@ export function calculateDefenses(
   let losesDex = false;
   let condDefPenalty = 0;
 
-  for (const condName of character.conditions ?? []) {
-    const rule = CONDITION_RULES[condName];
-    if (!rule) continue;
+  for (const rule of activeConditions(character)) {
     if (typeof rule.passiveBaseOverride === 'number') {
       passiveBase = Math.min(passiveBase, rule.passiveBaseOverride);
     }
@@ -98,18 +96,15 @@ export function calculateDefense(
   }).reflexos;
 }
 
-export function getAttackModifierPenalty(character: Pick<Character, 'conditions' | 'stance'>): number {
+export function getAttackModifierPenalty(character: Pick<Character, 'conditions' | 'conditionLevels' | 'stance'>): number {
   let pen = character.stance === 'defensive' ? -4 : 0;
-  for (const condName of character.conditions ?? []) {
-    const rule = CONDITION_RULES[condName];
-    if (rule) pen += rule.attackPenalty;
-  }
+  for (const rule of activeConditions(character)) pen += rule.attackPenalty;
   return pen;
 }
 
-export function canCharacterAttack(character: Pick<Character, 'conditions' | 'stance'>): boolean {
+export function canCharacterAttack(character: Pick<Character, 'conditions' | 'conditionLevels' | 'stance'>): boolean {
   if (character.stance === 'total_defense') return false;
-  return !(character.conditions ?? []).some((c) => CONDITION_RULES[c]?.cannotAttack);
+  return !activeConditions(character).some((c) => c.cannotAttack);
 }
 
 export function createCharacterFromInput(params: {
@@ -391,14 +386,14 @@ export function resolveFallDamage(
 export function resolveHazardDamage(params: {
   hazardType: 'fall' | 'trap' | 'fire' | 'poison' | 'other';
   heightMeters?: number;
-  severity?: 'minor' | 'moderate' | 'severe';
+  severity?: Intensity;
   savingThrowPassed?: boolean;
   damageReduction?: number;
   avoidProne?: boolean;
 }): HazardResolution {
   if (params.hazardType === 'fall') {
     const fallbackMeters =
-      params.severity === 'severe' ? 12 : params.severity === 'moderate' ? 6 : 3;
+      params.severity === 'deadly' ? 20 : params.severity === 'severe' ? 12 : params.severity === 'moderate' ? 6 : 3;
     return resolveFallDamage(
       typeof params.heightMeters === 'number' && params.heightMeters >= 0
         ? params.heightMeters
@@ -411,7 +406,7 @@ export function resolveHazardDamage(params: {
     );
   }
   const diceExpression =
-    params.severity === 'severe' ? '3d6' : params.severity === 'moderate' ? '2d6' : '1d6';
+    params.severity === 'deadly' ? '6d6' : params.severity === 'severe' ? '3d6' : params.severity === 'moderate' ? '2d6' : '1d6';
   const rolled = rollDiceExpression(diceExpression);
   const rawDamage = Math.max(1, rolled.total);
   const afterSave = params.savingThrowPassed ? Math.floor(rawDamage / 2) : rawDamage;
@@ -425,6 +420,6 @@ export function resolveHazardDamage(params: {
     damageReduction: reduction,
     totalDamage,
     appliesProne: false,
-    recommendedDC: params.severity === 'severe' ? 16 : params.severity === 'moderate' ? 13 : 10,
+    recommendedDC: params.severity === 'severe' || params.severity === 'deadly' ? 16 : params.severity === 'moderate' ? 13 : 10,
   };
 }

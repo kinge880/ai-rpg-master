@@ -1,4 +1,5 @@
 import type { GameEvent, NPCEntity } from '@rpg/shared';
+import { relatedTerms as relatedWords } from '../ai/lexicon.js';
 import type { CampaignMemoryRecord, FtsVisibilityFilter, GameDatabase } from '../db/database.js';
 
 const PT_STOPWORDS = new Set([
@@ -86,6 +87,18 @@ function buildFtsVisibilityFilter(audience?: MemoryAudience): FtsVisibilityFilte
   };
 }
 
+/** Junta listas ordenadas: o que aparece bem colocado em mais de uma sobe. */
+function fuse<T extends { id: string }>(lists: T[][]): T[] {
+  const seen = new Map<string, { item: T; score: number }>();
+  for (const list of lists) {
+    list.forEach((item, rank) => {
+      const was = seen.get(item.id);
+      seen.set(item.id, { item, score: (was?.score ?? 0) + 1 / (10 + rank) });
+    });
+  }
+  return [...seen.values()].sort((a, b) => b.score - a.score).map((x) => x.item);
+}
+
 /**
  * Recupera memórias estruturadas e eventos históricos por FTS5 (com filtro de visibilidade
  * aplicado no SQL antes do LIMIT) + expansão relacional 1-hop generalizada (NPCs, itens,
@@ -103,18 +116,20 @@ export function retrieveCampaignMemory(
   const allNpcs = db.listNPCs(campaignId);
   const visFilter = buildFtsVisibilityFilter(audience);
 
-  // Filtro de visibilidade aplicado no SQL antes do LIMIT
-  const ftsMemories = ftsQuery
-    ? db
-        .searchCampaignMemoriesFts(campaignId, ftsQuery, maxItems, visFilter)
-        .filter((m) => isMemoryAllowedForAudience(m, audience))
-    : [];
-  const ftsEvents = ftsQuery
-    ? db
-        .searchEventsFts(campaignId, ftsQuery, maxItems * 2, visFilter)
-        .filter((e) => !recentEventIds.has(e.id) && isEventAllowedForAudience(e, audience))
-        .slice(0, maxItems)
-    : [];
+  // Duas buscas: as palavras exatas e, para quem perguntou com outras palavras, as raízes e os termos parecidos.
+  // A audiência e o que já está no contexto são filtrados na consulta, antes do limite.
+  const wideQuery = relatedWords(queryText).join(' OR ');
+  const recent = [...recentEventIds];
+  const queries = [ftsQuery, wideQuery].filter(Boolean);
+  const ftsMemories = fuse(queries.map((q) => db.searchCampaignMemoriesFts(campaignId, q, maxItems * 2, visFilter)))
+    .slice(0, maxItems)
+    .filter((m) => isMemoryAllowedForAudience(m, audience));
+  const ftsEvents = fuse([
+    ...queries.map((q) => db.searchEventsFts(campaignId, q, maxItems * 2, visFilter, recent)),
+    ...(wideQuery ? [db.searchEventsFts(campaignId, wideQuery, maxItems * 2, visFilter, recent, 'event_terms_fts')] : []),
+  ])
+    .slice(0, maxItems)
+    .filter((e) => isEventAllowedForAudience(e, audience));
 
   // 1-hop expansion: NPCs e entidades relacionadas (sujeito/objeto de memórias, locais, itens, facções)
   const retrievedHaystack = [
@@ -151,7 +166,7 @@ export function retrieveCampaignMemory(
     if (matchesNpc) {
       expandedNpcs.push(npc);
       relatedTerms.add(npc.name);
-      for (const m of db.listCampaignMemories(campaignId, { subject: npc.name, limit: 4 })) {
+      for (const m of db.listCampaignMemories(campaignId, { subject: npc.name, limit: 4, filter: visFilter })) {
         if (!memoryById.has(m.id) && isMemoryAllowedForAudience(m, audience)) {
           memoryById.set(m.id, m);
           if (m.predicate !== 'status' && m.object.length >= 3 && !GENERIC_STATE_OBJECTS.has(m.object.toLowerCase())) {
@@ -168,7 +183,8 @@ export function retrieveCampaignMemory(
       campaignId,
       Array.from(relatedTerms),
       maxItems * 2,
-      true
+      true,
+      visFilter
     );
     for (const m of relatedMemories) {
       if (!memoryById.has(m.id) && isMemoryAllowedForAudience(m, audience)) {

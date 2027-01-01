@@ -1,4 +1,4 @@
-import type { Ability, Character, InventoryItem } from '@rpg/shared';
+import { CONDITION_RULES, activeConditions, type Ability, type Character, type InventoryItem } from '@rpg/shared';
 import { applyPeChange } from './rules.js';
 
 export type TransactionErrorCode =
@@ -23,13 +23,11 @@ export interface TransactionResult<T = Character> {
   after?: Record<string, unknown>;
 }
 
-const INCAPACITATING_CONDITIONS = new Set(['Morto', 'Inconsciente', 'Paralisado', 'Atordoado']);
-
 /**
  * Verifica se o personagem está apto a agir mecanicamente no servidor.
  */
 export function checkCharacterCanAct(character: Character): TransactionResult {
-  const blocking = (character.conditions || []).filter((c) => INCAPACITATING_CONDITIONS.has(c));
+  const blocking = activeConditions(character).filter((c) => c.cannotAct).map((c) => c.name);
   if (blocking.length > 0 || character.hpCurrent <= (character.deathThreshold ?? -1)) {
     return {
       ok: false,
@@ -250,4 +248,22 @@ export function validateTurnActionEconomy(requested: TurnActionSlot[]): {
     };
   }
   return { ok: true, allowed, rejected };
+}
+
+/**
+ * O nome oficial da condição, ou uma condição própria da história ("Envenenado", "Perna quebrada").
+ * Uma frase contando o que o personagem fez não é condição e não entra na ficha.
+ */
+export function readCondition(value: string): string | undefined {
+  const name = value.trim().replace(/[.!]+$/, '');
+  const plain = normalizeText(name);
+  const root = (v: string) => v.replace(/[oa]$/, '');
+  const official = Object.keys(CONDITION_RULES).find((c) => root(normalizeText(c)) === root(plain));
+  if (official) return official;
+  const words = plain.split(' ').filter(Boolean);
+  const isSentence = words.length > 2 || name.length > 28 || /[,;:"“(]/.test(name);
+  const isAction = /(?:[oe]u|iu|ndo|ing)$/.test(words[0] ?? '');
+  const isNothing = /^(?:nenhum|nada|sem|normal|ok|none|null|saudavel|ileso|bem)/.test(plain);
+  // PV, PO, PE: sigla da ficha, não estado de alguém.
+  return plain.length < 3 || isSentence || isAction || isNothing ? undefined : name[0].toUpperCase() + name.slice(1);
 }

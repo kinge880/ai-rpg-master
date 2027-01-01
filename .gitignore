@@ -30,3 +30,6 @@ voice-server/.venv/
 voice-server/.uv/
 voice-server/teste.wav
 __pycache__/
+
+# Evolution Loop: relatórios com o texto inteiro das partidas
+tests/evolution/reports/

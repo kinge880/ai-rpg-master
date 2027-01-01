@@ -94,12 +94,12 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     };
   }, [opts.campaignId, opts.playerToken, opts.admin, opts.tvRoom]);
 
-  const sendAction = (text: string) => {
+  const sendAction = (text: string, secret = false) => {
     const actionId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    socketRef.current?.emit('player:action', { text, actionId });
+    socketRef.current?.emit('player:action', { text, actionId, secret });
   };
 
   const tableTalk = (text: string) => void socketRef.current?.emit('player:table_talk', { text });

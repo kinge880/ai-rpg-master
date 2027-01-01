@@ -20,6 +20,7 @@ export interface EnemySetup {
   ranged?: boolean;
 }
 
+/** Só quando a IA não disse se o inimigo ataca de longe. */
 const SHOOTER = /\b(arqueir|besteir|atirador|franco|mago|maga|brux|feiticeir|xama|conjurador|pistoleir|sniper|drone|torreta)/;
 
 const initialsOf = (name: string, fallback: string) =>

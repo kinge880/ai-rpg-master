@@ -39,12 +39,13 @@ async function table(names = ['Ana']) {
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
       const base = { inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
+      if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
       if (req.toolChoice) {
         ledger.push(all);
         const report = say.report.length > 1 ? say.report.shift()! : say.report[0];
         return { ...base, text: '', toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...report } }] };
       }
-      asked.push(all);
+      if (!all.startsWith('Você é o NARRADOR')) asked.push(all);
       return { ...base, toolCalls: [], text: say.narration.length > 1 ? say.narration.shift()! : say.narration[0] };
     },
   } as never);

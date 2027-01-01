@@ -48,6 +48,7 @@ import {
 import { ExclusiveFileLock, getWriterLockPath } from './locks.js';
 import { applyPhaseBMigrationInConnection, verifyOrRecoverMigrationStateOnStartup } from './migrations.js';
 import { CampaignLifecycleGuard } from './lifecycleGuard.js';
+import type { TurnTrace } from '@rpg/shared';
 
 export type CampaignMemoryType = 'working' | 'episodic' | 'semantic' | 'relational' | 'procedural';
 export type CampaignMemoryStatus = 'confirmed' | 'reported' | 'rumor' | 'belief' | 'hypothesis' | 'contested';
@@ -57,6 +58,33 @@ export interface FtsVisibilityFilter {
   allowedVisibilities: Array<'public' | 'party' | 'private' | 'gm_only'>;
   targetPlayerId?: string;
   knownByToken?: string;
+}
+
+/** O filtro entra na consulta, antes do limite: o que esta audiência não pode ver nunca ocupa a vaga do que ela pode. */
+function memoryAudienceClause(filter: FtsVisibilityFilter | undefined, prefix = ''): { sql: string; params: string[] } | undefined {
+  if (!filter || filter.allowedVisibilities.length === 0) return undefined;
+  const open = filter.allowedVisibilities.filter((v) => v !== 'private');
+  const parts: string[] = [];
+  const params: string[] = [];
+  if (open.length > 0) {
+    parts.push(`${prefix}visibility IN (${open.map(() => '?').join(',')})`);
+    params.push(...open);
+  }
+  if (filter.allowedVisibilities.includes('private')) {
+    const mine: string[] = [];
+    if (filter.targetPlayerId) {
+      mine.push(`(${prefix}recipient_principal_type = 'player' AND ${prefix}recipient_principal_id = ?)`);
+      params.push(filter.targetPlayerId);
+    }
+    // Entre aspas, como no JSON: "Ana" não pode casar com "Mariana".
+    for (const known of [filter.targetPlayerId, filter.knownByToken]) {
+      if (!known) continue;
+      mine.push(`${prefix}known_by_json LIKE ?`);
+      params.push(`%${JSON.stringify(known)}%`);
+    }
+    parts.push(mine.length > 0 ? `(${prefix}visibility = 'private' AND (${mine.join(' OR ')}))` : `${prefix}visibility = 'private'`);
+  }
+  return { sql: `(${parts.join(' OR ')})`, params };
 }
 
 export interface CampaignMemoryRecord {
@@ -195,6 +223,19 @@ export class GameDatabase {
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS campaign_settings (campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE, data_json TEXT NOT NULL)'
     );
+    this.db.exec(`CREATE TABLE IF NOT EXISTS turn_traces (
+      id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL, outcome TEXT NOT NULL, data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_turn_traces_campaign ON turn_traces(campaign_id, created_at);`);
+    // Outras palavras para procurar uma cena. Índice próprio: o dos eventos é refeito a cada mudança da linha.
+    this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS event_terms_fts USING fts5(terms, campaign_id UNINDEXED, event_id UNINDEXED);
+    CREATE TRIGGER IF NOT EXISTS trg_event_terms_insert AFTER INSERT ON events WHEN json_extract(NEW.metadata_json, '$.searchTerms') IS NOT NULL BEGIN
+      INSERT INTO event_terms_fts (terms, campaign_id, event_id) VALUES (json_extract(NEW.metadata_json, '$.searchTerms'), NEW.campaign_id, NEW.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_event_terms_delete AFTER DELETE ON events BEGIN
+      DELETE FROM event_terms_fts WHERE campaign_id = OLD.campaign_id AND event_id = OLD.id;
+    END;`);
     // Ninguém está conectado a um servidor que acabou de ligar; depois de uma queda, o banco ainda diria que sim.
     this.db.exec('UPDATE players SET online = 0');
   }
@@ -806,10 +847,15 @@ export class GameDatabase {
     }
   }
 
+  private writing = false;
+
   /** Executa gravações relacionadas como uma só: se algo falhar, nada fica salvo. */
   public runInTransaction<T>(campaignId: string, job: () => T): T {
     assertCampaignId(campaignId);
+    // Dentro de outra gravação, faz parte dela: ou tudo fica salvo, ou nada.
+    if (this.writing) return job();
     this.db.exec('BEGIN IMMEDIATE');
+    this.writing = true;
     try {
       const result = job();
       this.db.exec('COMMIT');
@@ -821,6 +867,8 @@ export class GameDatabase {
         // already rolled back
       }
       throw err;
+    } finally {
+      this.writing = false;
     }
   }
 
@@ -1222,10 +1270,15 @@ export class GameDatabase {
 
   public listCampaignMemories(
     campaignId: string,
-    opts?: { activeOnly?: boolean; subject?: string; limit?: number }
+    opts?: { activeOnly?: boolean; subject?: string; limit?: number; filter?: FtsVisibilityFilter }
   ): CampaignMemoryRecord[] {
     const clauses = ['campaign_id = ?'];
     const params: Array<string | number> = [campaignId];
+    const audience = memoryAudienceClause(opts?.filter);
+    if (audience) {
+      clauses.push(audience.sql);
+      params.push(...audience.params);
+    }
     if (opts?.activeOnly) {
       clauses.push('valid_to IS NULL');
     }
@@ -1247,25 +1300,27 @@ export class GameDatabase {
     campaignId: string,
     terms: string[],
     limit = 10,
-    includeSuperseded = true
+    includeSuperseded = true,
+    filter?: FtsVisibilityFilter
   ): CampaignMemoryRecord[] {
-    const cleanTerms = Array.from(
-      new Set(terms.map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 3))
-    ).slice(0, 12);
+    // O LIKE já ignora maiúsculas sem acento; baixar "Íris" aqui faria o nome deixar de bater com o banco.
+    const cleanTerms = Array.from(new Set(terms.map((t) => t.trim()).filter((t) => t.length >= 3))).slice(0, 12);
     if (cleanTerms.length === 0) return [];
     const orClauses = cleanTerms
-      .map(() => '(LOWER(subject) LIKE ? OR LOWER(object) LIKE ?)')
+      .map(() => '(subject LIKE ? OR object LIKE ?)')
       .join(' OR ');
     const params: Array<string | number> = [campaignId];
     for (const term of cleanTerms) {
       params.push(`%${term}%`, `%${term}%`);
     }
     const supClause = includeSuperseded ? '' : ' AND valid_to IS NULL';
+    const audience = memoryAudienceClause(filter);
+    if (audience) params.push(...audience.params);
     params.push(limit);
     const rows = this.db
       .prepare(
         `SELECT * FROM campaign_memories
-         WHERE campaign_id = ?${supClause} AND (${orClauses})
+         WHERE campaign_id = ?${supClause} AND (${orClauses})${audience ? ` AND ${audience.sql}` : ''}
          ORDER BY importance DESC, created_at DESC, rowid DESC
          LIMIT ?`
       )
@@ -1318,31 +1373,11 @@ export class GameDatabase {
         } else if (!hasCampaignCapability(accessContext, CAMPAIGN_CAPABILITIES.READ_SECRETS)) {
           clauses.push("m.visibility = 'public'");
         }
-      } else if (filter && filter.allowedVisibilities.length > 0) {
-        const nonPrivate = filter.allowedVisibilities.filter((v) => v !== 'private');
-        const visParts: string[] = [];
-        if (nonPrivate.length > 0) {
-          visParts.push(`m.visibility IN (${nonPrivate.map(() => '?').join(',')})`);
-          params.push(...nonPrivate);
-        }
-        if (filter.allowedVisibilities.includes('private')) {
-          const privChecks: string[] = [];
-          if (filter.targetPlayerId) {
-            privChecks.push("(m.recipient_principal_type = 'player' AND m.recipient_principal_id = ?)");
-            params.push(filter.targetPlayerId);
-          }
-          if (filter.knownByToken) {
-            privChecks.push('LOWER(m.known_by_json) LIKE ?');
-            params.push(`%${filter.knownByToken.toLowerCase()}%`);
-          }
-          if (privChecks.length > 0) {
-            visParts.push(`(m.visibility = 'private' AND (${privChecks.join(' OR ')}))`);
-          } else {
-            visParts.push("m.visibility = 'private'");
-          }
-        }
-        if (visParts.length > 0) {
-          clauses.push(`(${visParts.join(' OR ')})`);
+      } else {
+        const audience = memoryAudienceClause(filter, 'm.');
+        if (audience) {
+          clauses.push(audience.sql);
+          params.push(...audience.params);
         }
       }
 
@@ -1371,17 +1406,25 @@ export class GameDatabase {
     campaignId: string,
     ftsQuery: string,
     limit = 8,
-    filter?: FtsVisibilityFilter
+    filter?: FtsVisibilityFilter,
+    /** Eventos que já estão no contexto: fora da busca, para não tomarem as vagas dos antigos. */
+    excludeIds: string[] = [],
+    /** terms: as outras palavras que a conferência anotou para cada cena. */
+    index: 'events_fts' | 'event_terms_fts' = 'events_fts'
   ): Array<GameEvent & { score: number }> {
     const cid = assertCampaignId(campaignId);
     if (!ftsQuery.trim()) return [];
     try {
-      const clauses = ['events_fts MATCH ?', 'f.campaign_id = ?', 'e.campaign_id = ?'];
+      const clauses = [`${index} MATCH ?`, 'f.campaign_id = ?', 'e.campaign_id = ?'];
       const params: Array<string | number> = [ftsQuery, cid, cid];
       const since = this.getCampaignSettings(cid).storySince;
       if (since) {
         clauses.push('e.created_at >= ?');
         params.push(since);
+      }
+      if (excludeIds.length > 0) {
+        clauses.push('e.id NOT IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(excludeIds));
       }
 
       if (filter && filter.allowedVisibilities.length > 0) {
@@ -1407,8 +1450,8 @@ export class GameDatabase {
       params.push(limit);
       const rows = this.db
         .prepare(
-          `SELECT e.*, bm25(events_fts) as score
-           FROM events_fts f
+          `SELECT e.*, bm25(${index}) as score
+           FROM ${index} f
            JOIN events e ON e.campaign_id = f.campaign_id AND e.id = f.event_id
            WHERE ${clauses.join(' AND ')}
            ORDER BY score ASC, e.created_at DESC
@@ -1513,6 +1556,27 @@ export class GameDatabase {
       )
       .all(campaignId, limit);
     return rows.map((row) => JSON.parse(toPlain<{ payload_json: string }>(row).payload_json) as MemoryRetrievalTelemetry);
+  }
+
+  // --- Registro de cada turno do Mestre ---
+  /** Guarda os últimos turnos de cada mesa; os mais antigos saem sozinhos. */
+  public saveTurnTrace(campaignId: string, trace: TurnTrace): void {
+    const cid = assertCampaignId(campaignId);
+    this.db
+      .prepare('INSERT INTO turn_traces (id, campaign_id, created_at, outcome, data_json) VALUES (?, ?, ?, ?, ?)')
+      .run(trace.turnId, cid, trace.startedAt, trace.outcome, JSON.stringify(trace));
+    this.db
+      .prepare(
+        'DELETE FROM turn_traces WHERE campaign_id = ? AND id NOT IN (SELECT id FROM turn_traces WHERE campaign_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100)'
+      )
+      .run(cid, cid);
+  }
+
+  public listTurnTraces(campaignId: string, limit = 20): TurnTrace[] {
+    return this.db
+      .prepare('SELECT data_json FROM turn_traces WHERE campaign_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(campaignId, limit)
+      .map((row) => JSON.parse(toPlain<{ data_json: string }>(row).data_json) as TurnTrace);
   }
 
   // --- AI Usage Logs ---

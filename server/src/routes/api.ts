@@ -284,6 +284,7 @@ export function registerApiRoutes(
       ...xray,
       consistencyReport: ai?.getLastConsistencyReport(id) ?? null,
       memoryTelemetry: db.listMemoryTelemetry(id, 10),
+      turns: db.listTurnTraces(id, 12),
     };
   });
 

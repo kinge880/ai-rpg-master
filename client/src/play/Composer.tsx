@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Character, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
-import { Dices, Hourglass, SendHorizontal, SkipForward, Swords, X } from 'lucide-react';
+import { Dices, EyeOff, Hourglass, SendHorizontal, SkipForward, Swords, X } from 'lucide-react';
 import { VoiceMicButton } from '../components/VoiceMicButton';
 import { ActionCards } from './ActionCards';
 
@@ -17,7 +17,8 @@ const MODES: Array<{ id: Mode; label: string; prompt: string }> = [
 interface ComposerProps {
   draft: string;
   onDraft: (text: string) => void;
-  onSend: (text: string) => void;
+  /** Em segredo, só o Mestre e quem escreveu ficam sabendo. */
+  onSend: (text: string, secret?: boolean) => void;
   onFreeRoll?: (roll: { die: DieType; reason: string }) => void;
   onAsk: (text: string) => Promise<{ answer?: string; error?: string }>;
   /** Só existe com mais gente na mesa. */
@@ -44,6 +45,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
   const [mode, setMode] = useState<Mode>('fazer');
   const [asked, setAsked] = useState<{ question: string; answer?: string; error?: string }>();
   const [diceOpen, setDiceOpen] = useState(false);
+  const [secret, setSecret] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
 
   const turn = combat?.active ? combat.initiativeOrder[combat.currentTurnIndex] : undefined;
@@ -58,6 +60,9 @@ export const Composer: React.FC<ComposerProps> = (props) => {
   // Perguntar e combinar não gastam a vez, então valem enquanto se espera os outros.
   const lockedIn = (m: Mode) => (m === 'perguntar' ? props.disabled || asking : m === 'grupo' ? props.disabled : blocked);
   const locked = lockedIn(mode);
+  // Só há de quem esconder com mais gente na mesa.
+  const hiding = secret && Boolean(onTalk) && (mode === 'fazer' || mode === 'falar');
+  const prompt = hiding ? 'Só o Mestre vai saber' : MODES.find((m) => m.id === mode)?.prompt;
 
   // A caixa cresce com o texto, inclusive quando ele vem da ficha ou do mapa.
   useEffect(() => {
@@ -83,7 +88,8 @@ export const Composer: React.FC<ComposerProps> = (props) => {
       onTalk?.(clean);
       return;
     }
-    onSend(as === 'falar' ? `Digo: "${clean}"` : clean);
+    onSend(as === 'falar' ? `Digo: "${clean}"` : clean, hiding);
+    setSecret(false);
     setMode('fazer');
   };
 
@@ -171,7 +177,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
         </div>
       )}
 
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center gap-1">
         <div role="group" aria-label="Tipo de mensagem" className="flex gap-1 sm:gap-1.5">
           {MODES.filter((m) => m.id !== 'grupo' || onTalk).map((m) => (
             <button
@@ -189,6 +195,9 @@ export const Composer: React.FC<ComposerProps> = (props) => {
           ))}
         </div>
         <span className="ml-auto flex">
+          {onTalk && (mode === 'fazer' || mode === 'falar') && !props.disabled && (
+            <button type="button" aria-pressed={secret} onClick={() => setSecret((v) => !v)} aria-label="Agir em segredo" title="Agir em segredo" className="btn btn-ghost w-10 px-0 sm:w-11 aria-pressed:!bg-lamp aria-pressed:!text-night"><EyeOff className="size-5" /></button>
+          )}
           {onFreeRoll && !props.disabled && (
             <button type="button" aria-expanded={diceOpen} onClick={() => setDiceOpen((v) => !v)} aria-label="Rolagem livre" title="Rolagem livre" className="btn btn-ghost w-10 px-0 sm:w-11"><Dices className="size-5" /></button>
           )}
@@ -209,7 +218,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
           disabled={locked}
           maxLength={mode === 'perguntar' || mode === 'grupo' ? 500 : 1500}
           enterKeyHint="send"
-          aria-label={MODES.find((m) => m.id === mode)?.prompt}
+          aria-label={prompt}
           onChange={(e) => onDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -217,7 +226,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
               void submit(draft);
             }
           }}
-          placeholder={gmTyping && mode !== 'perguntar' && mode !== 'grupo' ? 'O Mestre está escrevendo' : MODES.find((m) => m.id === mode)?.prompt}
+          placeholder={gmTyping && mode !== 'perguntar' && mode !== 'grupo' ? 'O Mestre está escrevendo' : prompt}
           className="max-h-40 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-line bg-night px-3.5 py-3 text-base placeholder:text-slate-500 focus:border-lamp focus:outline-none disabled:opacity-60"
         />
         {draft.trim() ? (

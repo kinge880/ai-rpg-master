@@ -20,6 +20,42 @@ export interface Defenses {
   vontade: number;
 }
 
+/** Quanto pesa uma consequência quando ninguém disse um número. O servidor transforma em dado. */
+export type Intensity = 'minor' | 'moderate' | 'severe' | 'deadly';
+
+/** Tudo o que uma ficha guarda e que o jogo pode mudar. A lista é curta porque a ficha é finita; as causas não são. */
+export type Stat = 'hp' | 'pe' | 'xp' | 'gold' | 'item' | 'condition' | 'ability' | 'equipped' | 'stance';
+
+/** Uma mudança de ficha, sem dizer de onde veio. */
+export interface Effect {
+  /** Quem ganha ou perde. */
+  who: string;
+  what: Stat;
+  change: 'gain' | 'lose';
+  /** Valor exato ou quantidade de itens. Sem ele, o servidor sorteia pela intensidade. */
+  amount?: number;
+  intensity?: Intensity;
+  /** Nome do item, da condição, da habilidade, da arma equipada ou da postura. */
+  name?: string;
+  item?: Partial<InventoryItem>;
+  ability?: Partial<Ability>;
+  /** O que `who` perde vai para esta ficha. */
+  to?: string;
+  /** Queda: a regra do jogo dá um dado a cada 3 metros. */
+  fallMeters?: number;
+  /** Passou no teste de reação: metade do dano. */
+  resisted?: boolean;
+  reduction?: number;
+  avoidProne?: boolean;
+  /** Dano que não abre ferida nova, como o próprio sangramento. */
+  bloodless?: boolean;
+  /** Troca o texto do registro. */
+  label?: string;
+}
+
+/** O que acontece com quem recebe um item usado. */
+export type ItemUse = Pick<Effect, 'what' | 'change' | 'intensity' | 'amount' | 'name'>;
+
 export interface Ability {
   id: string;
   name: string;
@@ -27,6 +63,8 @@ export interface Ability {
   description: string;
   damageDice?: string;
   attribute?: AttributeKey;
+  /** Ganha durante a história, fora do catálogo do jogo. */
+  custom?: boolean;
 }
 
 export interface InventoryItem {
@@ -43,6 +81,8 @@ export interface InventoryItem {
   critMultiplier?: number; // e.g., 2 or 3
   damageType?: 'C' | 'P' | 'E' | 'M';
   range?: string;
+  /** O que o item faz quando é usado. */
+  use?: ItemUse;
 }
 
 export interface Character {
@@ -72,6 +112,8 @@ export interface Character {
   abilities: Ability[];
   inventory: InventoryItem[];
   conditions: string[];
+  /** Peso das condições próprias da história, que não estão no livro de regras. */
+  conditionLevels?: Record<string, Intensity>;
   effects?: TimedEffect[];
   gold: number;
   avatarColor: string;
@@ -347,6 +389,8 @@ export interface DiceRollRequest {
   isPrivate?: boolean;
   /** O dado é de um ataque. A defesa do alvo não vai para a tela. */
   attack?: { targetName: string; bonus: number; abilityName?: string };
+  /** O que o Mestre pôs em jogo. O servidor aplica assim que o dado cai; o jogador não vê antes. */
+  stakes?: { cause: string; success: Effect[]; failure: Effect[] };
   resolved: boolean;
 }
 
@@ -484,6 +528,8 @@ export interface CampaignPublicState {
 }
 
 export interface AdminXRayState {
+  /** Últimas cenas do Mestre, da mais nova para a mais antiga, com o caminho de cada uma. */
+  turns?: TurnTrace[];
   campaign: CampaignSummaryInfo;
   worldBible: string;
   narrativePlan: NarrativePlan;
@@ -552,4 +598,42 @@ export interface AIUsageLog {
   latencyMs: number;
   error?: string;
   createdAt: string;
+}
+
+/** Por que uma resposta do Mestre foi publicada, corrigida ou trocada. Só o anfitrião vê. */
+export type TurnOutcome = 'published' | 'rewritten' | 'trimmed' | 'replaced' | 'failed';
+
+export interface TurnTraceStep {
+  /** direcao: o Mestre decide com os segredos. narracao: o texto, sem eles. conferencia: a ficha. avaliacao: as regras de publicação. */
+  stage: 'direcao' | 'arbitro' | 'narracao' | 'reescrita' | 'conferencia' | 'avaliacao';
+  ms: number;
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  /** O que reprovou ou foi corrigido nesta etapa. */
+  notes?: string[];
+  text?: string;
+  error?: string;
+}
+
+export interface TurnTrace {
+  turnId: string;
+  campaignId: string;
+  startedAt: string;
+  ms: number;
+  audience: 'public' | 'private' | 'gm_only';
+  provider: string;
+  /** Muda quando o texto das instruções ou o formato do contexto muda. */
+  contextVersion: string;
+  /** O narrador recebeu um contexto sem segredos. */
+  isolated: boolean;
+  actions: string[];
+  intents: Array<{ actor?: string; action: string; target?: string; modality: string; certainty?: number }>;
+  directives: string[];
+  tools: Array<{ name: string; args: Record<string, unknown>; committed: boolean; output: string }>;
+  steps: TurnTraceStep[];
+  reveals: string[];
+  outcome: TurnOutcome;
+  violations: string[];
+  eventId?: string;
 }

@@ -1,9 +1,12 @@
-import type { Character, NPCEntity, WorldFact, WorldFactKind } from '@rpg/shared';
+import type { Character, Effect, NPCEntity, WorldFact, WorldFactKind } from '@rpg/shared';
 import { WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { WorldManager } from '../world/worldManager.js';
 import { rollDiceExpression } from '../engine/dice.js';
-import { findByName, normalizeText } from '../engine/transactions.js';
+import { findByName, normalizeText, readCondition } from '../engine/transactions.js';
+import { contentStems, contentWords } from './lexicon.js';
+import { sentences } from './secrets.js';
+import { SCENE_FACTS_SCHEMA, isGrounded, readSceneFacts, type SceneFacts } from './sceneFacts.js';
 import type { WorldNews } from '../world/worldFacts.js';
 import { executeGMTool, type ToolExecutionRecord } from './tools.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
@@ -24,6 +27,11 @@ export const LEDGER_TOOL: AIToolDefinition = {
         items: {
           type: 'object',
           properties: {
+            a_status: {
+              type: 'string',
+              enum: ['concluido', 'nao_concluido'],
+              description: 'concluido: no fim da cena já mudou de mãos, feriu ou mudou alguém. nao_concluido: foi negado, devolvido, só combinado, tentado ou lembrado.',
+            },
             kind: {
               type: 'string',
               enum: [
@@ -33,16 +41,17 @@ export const LEDGER_TOOL: AIToolDefinition = {
               ],
             },
             character: { type: 'string', description: 'Quem sofre a mudança, compra, vende ou entrega.' },
-            evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' },
+            evidence: { type: 'string', description: 'O menor trecho que prova a mudança, copiado literalmente da narração. Uma frase no máximo.' },
             severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
             amount: { type: 'number', description: 'PV ou PO. Só preencha se o número foi dito.' },
             item: { type: 'string' },
+            itemIsObject: { type: 'boolean', description: 'O item é uma coisa que se segura na mão. false para informação, pista, favor, promessa, confiança ou lugar.' },
             itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
             quantity: { type: 'number' },
             condition: { type: 'string' },
             recipient: { type: 'string' },
           },
-          required: ['kind', 'character', 'evidence'],
+          required: ['a_status', 'kind', 'character', 'evidence'],
         },
       },
       facts: {
@@ -70,8 +79,25 @@ export const LEDGER_TOOL: AIToolDefinition = {
           required: ['npc', 'fact', 'evidence'],
         },
       },
+      agency: {
+        type: 'array',
+        description: 'Personagem de jogador que fala, decide, sente ou age por vontade própria na narração sem o jogador ter declarado. Quase sempre vazio.',
+        items: {
+          type: 'object',
+          properties: { character: { type: 'string' }, evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' } },
+          required: ['character', 'evidence'],
+        },
+      },
+      search: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'De 4 a 10 palavras que NÃO estão na narração e com que alguém perguntaria por esta cena daqui a meses: sinônimos, a categoria das coisas e o nome comum do que houve (navio afundou: naufrágio, barco, desastre). Vazio se nada importante aconteceu.',
+      },
+      ...SCENE_FACTS_SCHEMA,
+      unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
-    required: ['changes'],
+    required: ['changes', 'actors', 'rolls'],
   },
 };
 
@@ -82,6 +108,7 @@ const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a fich
 - Uma compra é um único "purchase" com item e amount (preço total). Use o preço dito pelo jogador ou pelo vendedor. Não liste também gold_spend e item_gain.
 - evidence deve ser copiado literalmente da narração.
 Em facts, anote só promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret) e boato contado (rumor). Não anote intenção, pergunta, nem o que já está em FATOS CONHECIDOS.
+Em agency, aponte só vontade inventada: fala, escolha, sentimento ou ato que não está em AÇÕES DOS JOGADORES. Não aponte o resultado da ação declarada, o que o personagem percebe, nem reflexo do corpo (cair, tremer, recuar com o golpe).
 Responda apenas chamando ${LEDGER_TOOL.name}.`;
 
 export interface NarratedChange {
@@ -110,6 +137,8 @@ export function buildLedgerMessages(params: {
   characters: Character[];
   executions: ToolExecutionRecord[];
   facts?: WorldFact[];
+  /** Dados que os jogadores rolaram desde a última cena. */
+  rolls?: string[];
 }): AIMessage[] {
   const registered = params.executions.filter((t) => t.committed).map((t) => `- ${t.output}`);
   return [
@@ -118,10 +147,11 @@ export function buildLedgerMessages(params: {
       role: 'user',
       content: [
         `PERSONAGENS:\n${params.characters
-          .map((c) => `- ${c.name}: ${c.gold} PO; itens: ${c.inventory.map((i) => i.name).join(', ') || 'nenhum'}`)
+          .map((c) => `- ${c.name}: ${c.gold} PO; itens: ${c.inventory.map((i) => i.name).join(', ') || 'nenhum'}; habilidades: ${c.abilities.map((a) => a.name).join(', ') || 'nenhuma'}`)
           .join('\n')}`,
         `AÇÕES DOS JOGADORES:\n${params.playerActions.map((a) => `- ${a}`).join('\n') || '- nenhuma'}`,
         `MUDANÇAS JÁ REGISTRADAS:\n${registered.join('\n') || '- nenhuma'}`,
+        ...(params.rolls?.length ? [`DADOS JÁ ROLADOS:\n${params.rolls.map((r) => `- ${r}`).join('\n')}`] : []),
         ...(params.facts?.length
           ? [`FATOS CONHECIDOS:\n${params.facts.map((f, i) => `${i + 1}. ${f.text}${f.knownBy ? ` (sabem: ${f.knownBy.join(', ') || 'nenhum NPC'})` : ''}`).join('\n')}`]
           : []),
@@ -175,6 +205,63 @@ export function parseLedgerNews(
   return { news: { facts, settled }, leaks };
 }
 
+/** Outras palavras para achar esta cena no futuro. As que já estão no texto não ajudam. */
+export function parseSearchTerms(res: AIGenerateResult, narration: string): string | undefined {
+  const raw = readPayload(res)?.search;
+  const words = contentWords((Array.isArray(raw) ? raw : []).map(String).join(' '));
+  const said = new Set(contentWords(narration));
+  return [...new Set(words)].filter((w) => !said.has(w)).slice(0, 16).join(' ') || undefined;
+}
+
+/** Quem agiu, o que usou e o que foi decidido sem dado, segundo a leitura da cena. */
+export const parseSceneFacts = (res: AIGenerateResult, narration: string): SceneFacts | undefined => readSceneFacts(readPayload(res), narration);
+
+/** O que o segundo leitor viu sobre a vontade dos jogadores. */
+export interface SceneAudit {
+  narration: string;
+  agency: Array<{ character: string; sentence: string }>;
+  unanswered: string[];
+}
+
+/** A IA aponta; o servidor só aceita o que está escrito na cena e não foi declarado por ninguém. */
+export function parseSceneAudit(
+  res: AIGenerateResult,
+  scene: { narration: string; actions: Array<{ actor: string; text: string }>; characters: string[]; declared: string[] }
+): SceneAudit {
+  const payload = readPayload(res) ?? {};
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  const same = (a: string, b: string) => normalizeText(a) === normalizeText(b) || normalizeText(a).split(' ')[0] === normalizeText(b).split(' ')[0];
+  const declared = contentStems([...scene.declared, ...scene.actions.map((a) => a.text)].join(' '));
+  const agency = list(payload.agency).flatMap((a) => {
+    if (!a || typeof a !== 'object') return [];
+    const { character, evidence } = a as Record<string, unknown>;
+    const who = scene.characters.find((c) => same(c, String(character ?? '')));
+    const quote = String(evidence ?? '').trim();
+    if (!who || !quote || !isGrounded(quote, scene.narration)) return [];
+    const own = contentStems(who);
+    const ideas = [...contentStems(quote)].filter((w) => !own.has(w));
+    // Metade das ideias já estava na fala do jogador: é o resultado do que ele declarou.
+    if (ideas.length === 0 || ideas.filter((w) => declared.has(w)).length / ideas.length >= 0.5) return [];
+    const sentence = sentences(scene.narration).find((s) => normalizeText(s).includes(normalizeText(quote)) || isGrounded(quote, s));
+    return sentence && !sentence.endsWith('?') ? [{ character: who, sentence }] : [];
+  });
+  const told = ` ${normalizeText(scene.narration)} `;
+  const unanswered = list(payload.unanswered).flatMap((n) => {
+    const action = scene.actions.find((a) => same(a.actor, String(n)));
+    // Se a cena traz o nome e as ideias da ação, houve resposta.
+    if (!action) return [];
+    const ideas = [...contentStems(action.text)];
+    const met = told.includes(` ${normalizeText(action.actor).split(' ')[0]} `) && ideas.some((w) => contentStems(scene.narration).has(w));
+    return met ? [] : [action.actor];
+  });
+  return { narration: scene.narration, agency: agency.slice(0, 4), unanswered: [...new Set(unanswered)] };
+}
+
+/** O que pede outra redação. Vontade inventada não entra: a frase é cortada no fim, sem nova ida à IA. */
+export const auditViolations = (audit: SceneAudit | undefined): string[] => [
+  ...(audit?.unanswered.length ? [`Ficou sem resposta a ação de ${audit.unanswered.join(', ')}. Mostre o resultado do que fez.`] : []),
+];
+
 /** Lê a resposta da conferência; undefined quando a IA não devolveu a estrutura pedida. */
 export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | undefined {
   const payload = readPayload(res);
@@ -194,6 +281,9 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   return changes
     .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+    .filter((c) => c.a_status !== 'nao_concluido')
+    // Saber algo não é carregar algo: conhecimento fica na história, não na mochila.
+    .filter((c) => c.itemIsObject !== false || !/^(?:item_gain|purchase|give)$/.test(String(c.kind)))
     .map((c) => ({
       kind: String(c.kind || ''),
       character: String(c.character || ''),
@@ -208,16 +298,6 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
     }));
 }
 
-/** A prova precisa estar no texto: impede que a conferência invente um fato não narrado. */
-function isGrounded(evidence: string, narration: string): boolean {
-  const quote = normalizeText(evidence);
-  if (!quote) return false;
-  const text = normalizeText(narration);
-  if (text.includes(quote)) return true;
-  const words = quote.split(' ').filter((w) => w.length > 3);
-  const present = new Set(text.split(' '));
-  return words.length >= 3 && words.filter((w) => present.has(w)).length / words.length >= 0.8;
-}
 
 /**
  * O que já entrou na ficha desde a última cena, fora das ferramentas deste turno: o golpe que o jogador rolou,
@@ -259,6 +339,19 @@ function indexExecutions(world: WorldManager, campaignId: string, executions: To
     if (a.removeItemName) set(who, `loss:${itemKey(a.removeItemName)}`);
     if (a.addCondition) set(who, `cond:${itemKey(a.addCondition)}`);
     if (a.removeCondition) set(who, `uncond:${itemKey(a.removeCondition)}`);
+    // Tudo o que passa pelo motor se descreve do mesmo jeito, qualquer que seja a causa.
+    for (const e of (Array.isArray(a.effects) ? a.effects : []) as Effect[]) {
+      const on = nameOf(e.who);
+      const gain = e.change === 'gain';
+      if (e.what === 'hp') set(on, gain ? 'heal' : 'damage');
+      if (e.what === 'gold') for (const side of [on, e.to]) if (side) set(nameOf(side), 'gold');
+      if (e.what === 'item') {
+        set(on, `${gain ? 'gain' : 'loss'}:${itemKey(e.name)}`);
+        if (e.to) set(nameOf(e.to), `gain:${itemKey(e.name)}`);
+      }
+      if (e.what === 'condition') set(on, `${gain ? 'cond' : 'uncond'}:${itemKey(e.name)}`);
+      if (e.what === 'hp' && !gain && e.fallMeters) set(on, 'cond:caido');
+    }
     if (ex.toolName === 'update_quest' && a.action === 'complete' && ex.committed) {
       // A recompensa já foi entregue a todos, com os valores que a própria missão guardava.
       const reward = world.questReward(campaignId, String(a.title ?? ''));
@@ -269,7 +362,7 @@ function indexExecutions(world: WorldManager, campaignId: string, executions: To
     }
     if (ex.toolName === 'rest' && ex.committed) for (const name of world.characterNames(campaignId)) set(name, 'heal');
     if (ex.toolName === 'resolve_hazard') set(who, 'damage');
-    if (ex.toolName === 'consume_item') set(who, `loss:${itemKey(a.itemName)}`);
+    if (ex.toolName === 'consume_item' && a.itemName) set(who, `loss:${itemKey(a.itemName)}`);
     if (ex.toolName === 'resolve_attack') {
       set(nameOf(a.targetName), 'damage', ex.committed && /ERROU/.test(ex.output) ? 'refused' : mark);
     }
@@ -312,10 +405,12 @@ export async function applyNarratedChanges(params: {
   narration: string;
   changes: NarratedChange[];
   executions: ToolExecutionRecord[];
-}): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[] }> {
+}): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
   const { db, world, campaignId, narration } = params;
   const applied: ToolExecutionRecord[] = [];
   const mismatches: string[] = [];
+  /** Trechos da narração que o servidor desmentiu. */
+  const denied: string[] = [];
 
   const run = async (toolName: string, args: Record<string, unknown>) => {
     const res = await executeGMTool(db, world, campaignId, toolName, args);
@@ -338,14 +433,22 @@ export async function applyNarratedChanges(params: {
 
   for (const change of changes) {
     if (!isGrounded(change.evidence, narration)) continue;
+    const wrong = mismatches.length;
+    await settle(change);
+    if (mismatches.length > wrong) denied.push(change.evidence);
+  }
+  return { applied, mismatches: [...new Set(mismatches)], denied };
+
+  async function settle(change: NarratedChange): Promise<void> {
     const marks = indexExecutions(world, campaignId, [...params.executions, ...applied]);
     const char = world.findCharacter(campaignId, change.character);
 
     if (!char) {
-      if (change.kind !== 'damage' && change.kind !== 'death') continue;
+      if (change.kind !== 'damage' && change.kind !== 'death') return;
       const tokens = db.getCombat(campaignId)?.active ? db.getTacticalMap(campaignId)?.tokens ?? [] : [];
       const found = findByName(tokens, change.character);
-      if (found.status !== 'found' || found.entry.hpCurrent <= 0) continue;
+      if (found.status !== 'found') return settleNpcDeath(change);
+      if (found.entry.hpCurrent <= 0) return;
       const token = found.entry;
       const mark = lookup(marks, token.name, 'damage');
       if (mark === 'refused') {
@@ -361,7 +464,7 @@ export async function applyNarratedChanges(params: {
           mismatches.push(`${token.name} continua de pé com ${now.hpCurrent}/${now.hpMax} PV: não morreu.`);
         }
       }
-      continue;
+      return;
     }
 
     /** true quando o servidor ainda não decidiu este fato e ele pode ser registrado. */
@@ -420,7 +523,7 @@ export async function applyNarratedChanges(params: {
         break;
       case 'purchase':
         if (!item || !pending(`gain:${itemKey}`, `${char.name} não comprou ${item}.`)) break;
-        if (!pending('gold', `${char.name} não tinha dinheiro: ${item} não foi comprado.`)) {
+        if (!pending('gold', `${char.name} não tem dinheiro para comprar ${item}.`)) {
           // O pagamento já saiu por outra ferramenta; falta só entregar o item.
           if (lookup(marks, char.name, 'gold') === 'done') {
             await run('update_character', { characterName: char.name, addItem: { name: item, type: change.itemType, quantity } });
@@ -493,18 +596,27 @@ export async function applyNarratedChanges(params: {
       case 'condition_remove': {
         const adding = change.kind === 'condition_add';
         if (!change.condition) break;
-        const cond = normalizeText(change.condition);
+        const named = readCondition(change.condition);
+        if (!named) break;
+        const cond = normalizeText(named);
         // Morte, desmaio e sangramento decorrem dos PV, nunca só do texto.
         if (['morto', 'inconsciente', 'sangrando'].includes(cond)) break;
         if (char.conditions.some((c) => normalizeText(c) === cond) === adding) break;
         if (!pending(`${adding ? 'cond' : 'uncond'}:${cond}`, `${char.name} não mudou de condição.`)) break;
         await run('update_character', {
           characterName: char.name,
-          [adding ? 'addCondition' : 'removeCondition']: change.condition,
+          [adding ? 'addCondition' : 'removeCondition']: named,
         });
         break;
       }
     }
   }
-  return { applied, mismatches: [...new Set(mismatches)] };
+
+  /** Um NPC sem luta aberta não tem PV, mas a morte dele é um fato do mundo. */
+  async function settleNpcDeath(change: NarratedChange): Promise<void> {
+    if (change.kind !== 'death') return;
+    const npc = findByName(db.listNPCs(campaignId), change.character);
+    if (npc.status !== 'found' || npc.entry.status === 'dead') return;
+    await run('apply_consequences', { cause: 'Morte em cena', effects: [{ who: npc.entry.name, what: 'condition', change: 'gain', name: 'Morto' }] });
+  }
 }

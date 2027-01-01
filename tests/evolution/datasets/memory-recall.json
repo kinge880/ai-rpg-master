@@ -1,0 +1,146 @@
+{
+  "sobre": "O que foi dito há muito tempo e como o jogador pergunta depois. Parte das perguntas não repete nenhuma palavra da lembrança.",
+  "lembrancas": [
+    {
+      "id": "dain",
+      "texto": "O ferreiro Dain forjou o medalhão de ferro no inverno em que perdeu o irmão.",
+      "perguntas": [
+        "Quem fabricou esse colar de metal?",
+        "Pergunto quem fez o medalhão.",
+        "Procuro o homem que criou esse pingente."
+      ]
+    },
+    {
+      "id": "sino",
+      "texto": "O sino da capela tocou sozinho na noite em que os moradores sumiram.",
+      "perguntas": [
+        "O que houve na igreja quando as pessoas desapareceram?",
+        "Examino o sino da capela."
+      ]
+    },
+    {
+      "id": "divida",
+      "texto": "Kael deve quarenta moedas a Oto, o barqueiro, pela travessia do rio.",
+      "perguntas": [
+        "Ainda temos alguma dívida com o dono do barco?",
+        "Vou pagar o barqueiro Oto."
+      ]
+    },
+    {
+      "id": "traicao",
+      "texto": "Foi o capitão Ruz quem traiu a guarnição e abriu o portão sul aos saqueadores.",
+      "perguntas": [
+        "Quem foi o traidor que deixou os bandidos entrarem?",
+        "Acuso o capitão Ruz."
+      ]
+    },
+    {
+      "id": "promessa",
+      "texto": "Lyra jurou à velha Nena trazer de volta o neto dela antes da lua nova.",
+      "perguntas": [
+        "Qual foi a promessa que Lyra fez para a idosa?",
+        "Lembro do juramento à Nena."
+      ]
+    },
+    {
+      "id": "veneno",
+      "texto": "O vinho do banquete estava envenenado com raiz de sombra, colhida no brejo.",
+      "perguntas": [
+        "De onde veio a peçonha que puseram na bebida?",
+        "Cheiro o vinho do banquete."
+      ]
+    },
+    {
+      "id": "tunel",
+      "texto": "Atrás da adega existe um túnel que leva até o farol velho.",
+      "perguntas": [
+        "Existe alguma passagem subterrânea daqui até o farol?",
+        "Desço até a adega."
+      ]
+    },
+    {
+      "id": "morte",
+      "texto": "A caçadora Isolda morreu defendendo a ponte contra os lobos.",
+      "perguntas": [
+        "Quem foi que mataram na ponte?",
+        "Falo de Isolda com respeito."
+      ]
+    },
+    {
+      "id": "carta",
+      "texto": "A carta escondida no altar dizia: o rei não é filho da rainha.",
+      "perguntas": [
+        "O que estava escrito no bilhete que achamos na capela?",
+        "Releio a carta do altar."
+      ]
+    },
+    {
+      "id": "roubo",
+      "texto": "Pip, o menino das docas, roubou o anel da duquesa e o vendeu ao relojoeiro.",
+      "perguntas": [
+        "Onde foi parar a joia que o garoto furtou?",
+        "Procuro o relojoeiro."
+      ]
+    }
+  ],
+  "reserva_sobre": "Perguntas escritas depois da busca pronta e nunca usadas para ajustá-la. É a medida honesta: se ela cair muito abaixo da outra, a busca decorou o gabarito.",
+  "reserva": [
+    {
+      "id": "farol",
+      "texto": "O faroleiro Ubaldo apagou a luz de propósito para afundar o navio do conde.",
+      "perguntas": [
+        "Quem causou o naufrágio do nobre?",
+        "Por que a torre da costa ficou escura naquela noite?",
+        "Converso com Ubaldo."
+      ]
+    },
+    {
+      "id": "gemea",
+      "texto": "A curandeira Selma tem uma irmã gêmea presa no mosteiro das montanhas.",
+      "perguntas": [
+        "Selma tem algum parente?",
+        "Quem está trancada com os monges lá no alto?"
+      ]
+    },
+    {
+      "id": "mapa",
+      "texto": "Metade do mapa do tesouro está tatuada nas costas do cozinheiro Brás.",
+      "perguntas": [
+        "Onde está o resto do mapa?",
+        "Alguém aqui tem um desenho na pele?"
+      ]
+    },
+    {
+      "id": "cavalo",
+      "texto": "Lyra trocou o cavalo malhado por três dias de abrigo na fazenda dos Moura.",
+      "perguntas": [
+        "O que aconteceu com a nossa montaria?",
+        "Visitamos a fazenda dos Moura de novo."
+      ]
+    },
+    {
+      "id": "lobo",
+      "texto": "O lobo branco só recua diante de sal grosso espalhado no chão.",
+      "perguntas": [
+        "Como a gente espanta aquela fera clara?",
+        "Jogo sal na frente do lobo."
+      ]
+    },
+    {
+      "id": "juiz",
+      "texto": "O juiz Falcão aceitou suborno do dono da mina para condenar um inocente.",
+      "perguntas": [
+        "Quem foi comprado para dar a sentença?",
+        "Procuro provas contra o juiz."
+      ]
+    },
+    {
+      "id": "chave",
+      "texto": "A chave da cripta foi engolida pelo crocodilo do fosso.",
+      "perguntas": [
+        "Como abrimos o túmulo debaixo do castelo?",
+        "Onde está a chave da cripta?"
+      ]
+    }
+  ]
+}

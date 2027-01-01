@@ -1,5 +1,6 @@
 import React from 'react';
 import type { AdminXRayState } from '@rpg/shared';
+import { TurnDiary } from './TurnDiary';
 
 const Secrets: React.FC<{ title: string; items: string[] }> = ({ title, items }) =>
   items.length === 0 ? null : (
@@ -50,6 +51,7 @@ export const Backstage: React.FC<{ xray: AdminXRayState }> = ({ xray }) => {
           ))}
         </ul>
       </section>
+      {xray.turns && xray.turns.length > 0 && <div className="lg:col-span-2"><TurnDiary turns={xray.turns} /></div>}
     </div>
   );
 };

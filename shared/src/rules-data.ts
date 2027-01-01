@@ -1,4 +1,4 @@
-import { Ability, AttributeKey, InventoryItem, NPCAttitude } from './types.js';
+import { Ability, AttributeKey, Intensity, InventoryItem, NPCAttitude } from './types.js';
 
 export const ATTRIBUTE_KEYS: AttributeKey[] = ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'];
 
@@ -63,6 +63,8 @@ export interface ConditionRule {
   passiveBaseOverride?: number;
   losesDexToReflex?: boolean;
   cannotAttack?: boolean;
+  /** Não faz nada por conta própria. */
+  cannotAct?: boolean;
 }
 
 export const CONDITION_RULES: Record<string, ConditionRule> = {
@@ -93,6 +95,7 @@ export const CONDITION_RULES: Record<string, ConditionRule> = {
     defensePenalty: 0,
     passiveBaseOverride: 5,
     losesDexToReflex: true,
+    cannotAct: true,
     cannotAttack: true,
   },
   Pânico: {
@@ -109,6 +112,7 @@ export const CONDITION_RULES: Record<string, ConditionRule> = {
     defensePenalty: 0,
     passiveBaseOverride: 0,
     losesDexToReflex: true,
+    cannotAct: true,
     cannotAttack: true,
   },
   Inconsciente: {
@@ -118,6 +122,7 @@ export const CONDITION_RULES: Record<string, ConditionRule> = {
     defensePenalty: 0,
     passiveBaseOverride: 5,
     losesDexToReflex: true,
+    cannotAct: true,
     cannotAttack: true,
   },
   Sangrando: {
@@ -133,9 +138,25 @@ export const CONDITION_RULES: Record<string, ConditionRule> = {
     defensePenalty: 0,
     passiveBaseOverride: 0,
     losesDexToReflex: true,
+    cannotAct: true,
     cannotAttack: true,
   },
 };
+
+/** O peso de uma condição que a história inventou e o livro de regras não traz. */
+const STORY_CONDITION: Record<Intensity, Omit<ConditionRule, 'name'>> = {
+  minor: { effect: 'Sem penalidade, mas a história cobra', attackPenalty: 0, defensePenalty: 0 },
+  moderate: { effect: '-2 no acerto e em todas as defesas', attackPenalty: -2, defensePenalty: -2 },
+  severe: { effect: '-4 no acerto e em todas as defesas', attackPenalty: -4, defensePenalty: -4 },
+  deadly: { effect: 'Não consegue agir', attackPenalty: 0, defensePenalty: 0, passiveBaseOverride: 5, losesDexToReflex: true, cannotAttack: true, cannotAct: true },
+};
+
+/** A regra de qualquer condição: a do livro, ou a que corresponde ao peso dado na história. */
+export const conditionRule = (c: { conditionLevels?: Record<string, Intensity> }, name: string): ConditionRule =>
+  CONDITION_RULES[name] ?? { name, ...STORY_CONDITION[c.conditionLevels?.[name] ?? 'minor'] };
+
+export const activeConditions = (c: { conditions?: string[]; conditionLevels?: Record<string, Intensity> }): ConditionRule[] =>
+  (c.conditions ?? []).map((name) => conditionRule(c, name));
 
 export const NPC_ATTITUDE_SCALE: Record<
   NPCAttitude,

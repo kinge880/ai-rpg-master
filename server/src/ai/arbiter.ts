@@ -1,0 +1,114 @@
+import type { Character, NPCEntity } from '@rpg/shared';
+import { findByName } from '../engine/transactions.js';
+import { contentStems } from './lexicon.js';
+import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
+
+/**
+ * O árbitro lê o que cada jogador fez e responde, pelo bom senso, o que isso causa a quem fez e se depende de dado.
+ * Roda junto com a direção da cena, antes da narração, e só preenche o que o Mestre deixou sem registrar.
+ * Não conhece verbo, lugar nem objeto de antemão: serve para qualquer ação. Números e fichas continuam com o servidor.
+ */
+export const ARBITER_TOOL: AIToolDefinition = {
+  name: 'judge_actions',
+  description: 'Uma entrada para cada ação.',
+  parameters: {
+    type: 'object',
+    properties: {
+      actions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          // As letras mantêm a ordem do raciocínio em modelos que devolvem os campos em ordem alfabética.
+          properties: {
+            a_character: { type: 'string', description: 'Quem age.' },
+            b_kind: { type: 'string', enum: ['faz', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: o corpo age de fato, agora. pergunta e pensa: nada acontece ainda.' },
+            c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 12 palavras.' },
+            d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
+            e_fall_meters: { type: 'number', description: 'Metros de queda livre. 0 se não há, ou se corda, água ou magia segura.' },
+            f_gold_spent: { type: 'number', description: 'Moedas que a pessoa gasta ou entrega. 0 se nada, ou se ainda está negociando.' },
+            g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
+            h_opposed: { type: 'string', description: 'Quem resiste a esta ação, se o resultado é incerto. Vazio se ninguém resiste.' },
+            i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
+            j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
+          },
+          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed'],
+        },
+      },
+    },
+    required: ['actions'],
+  },
+};
+
+const SYSTEM = `Você é o árbitro de uma mesa de RPG. Leia a ação de cada jogador e diga o que ela causa no mundo real a quem a faz. Não conte história.
+- Corpo humano comum: fogo queima, queda quebra, lâmina corta, veneno adoece, gelo congela. Coragem não protege. Poder ou equipamento da ficha pode proteger.
+- Plano, pergunta, ameaça, hipótese e desistência não são feitos.
+Responda chamando ${ARBITER_TOOL.name}.`;
+
+export interface Ruling {
+  character: string;
+  harm?: 'minor' | 'moderate' | 'severe' | 'deadly';
+  fallMeters?: number;
+  goldSpent: number;
+  itemLost?: string;
+  /** Alguém resiste: o resultado é do dado. */
+  opposed?: string;
+  attribute?: string;
+  dc: number;
+}
+
+type Action = { actor: string; text: string };
+
+export const buildArbiterMessages = (actions: Action[], characters: Character[], scene: string, npcs: NPCEntity[]): AIMessage[] => [
+  { role: 'system', content: SYSTEM },
+  {
+    role: 'user',
+    content: [
+      `LUGAR: ${scene || 'não informado'}${npcs.length ? `\nPESSOAS CONHECIDAS: ${npcs.filter((n) => n.status !== 'dead').slice(-12).map((n) => n.name).join(', ')}` : ''}`,
+      `FICHAS\n${characters
+        .filter((c) => actions.some((a) => a.actor === c.name))
+        .map((c) => `- ${c.name}: ${c.gold} moedas; itens: ${c.inventory.map((i) => i.name).join(', ') || 'nenhum'}; poderes: ${c.abilities.map((a) => a.name).join(', ') || 'nenhum'}`)
+        .join('\n')}`,
+      `AÇÕES\n${actions.map((a) => `- ${a.actor}: ${a.text}`).join('\n')}`,
+    ].join('\n\n'),
+  },
+];
+
+/** Só o que foi feito de verdade, por quem agiu. undefined quando o árbitro não respondeu. */
+export function parseRulings(res: AIGenerateResult, actions: Action[], characters: Character[]): Ruling[] | undefined {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  if (!Array.isArray(raw)) return undefined;
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  return raw.flatMap((r: Record<string, unknown>): Ruling[] => {
+    if (!r || typeof r !== 'object' || r.b_kind !== 'faz') return [];
+    const found = findByName(characters, str(r.a_character));
+    if (found.status !== 'found') return [];
+    const mine = actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' ');
+    // Fala que termina em pergunta é dúvida do jogador, mesmo que o árbitro a leia como feito.
+    if (!mine || /\?\s*$/.test(mine.replace(/["“”][^"“”]*["“”]/g, ''))) return [];
+    const item = findByName(found.entry.inventory, str(r.g_item_lost));
+    const said = contentStems(mine);
+    const fall = num(r.e_fall_meters);
+    return [{
+      character: found.entry.name,
+      harm: (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
+      fallMeters: fall >= 3 ? Math.min(60, fall) : undefined,
+      goldSpent: Math.max(0, Math.round(num(r.f_gold_spent))),
+      // Ninguém perde um item de que não falou.
+      itemLost: item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
+      opposed: /\p{L}{3,}/u.test(str(r.h_opposed)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(r.h_opposed)) ? str(r.h_opposed) : undefined,
+      attribute: str(r.i_attribute) || undefined,
+      dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),
+    }];
+  });
+}
+
+/** Pedidos ao motor, iguais para qualquer causa: o corpo à parte, e o que sai do bolso e da mochila junto. */
+export const effectsOfRuling = (r: Ruling): Array<Array<Record<string, unknown>>> =>
+  [
+    r.fallMeters || r.harm ? [{ who: r.character, what: 'hp', change: 'lose', ...(r.fallMeters ? { fallMeters: r.fallMeters } : { intensity: r.harm }) }] : [],
+    [
+      ...(r.goldSpent > 0 ? [{ who: r.character, what: 'gold', change: 'lose', amount: r.goldSpent }] : []),
+      ...(r.itemLost ? [{ who: r.character, what: 'item', change: 'lose', name: r.itemLost }] : []),
+    ],
+  ].filter((group) => group.length > 0);

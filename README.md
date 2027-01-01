@@ -62,3 +62,9 @@ No painel, em **Mesas**, **Backup** baixa a mesa inteira e **Abrir backup** a tr
 npm.cmd test
 ```
 `npm.cmd run test:telas` abre as telas no Chrome, depois de `npm.cmd run build`. O GitHub roda tudo isso em cada pull request.
+
+### Como qualquer ação vira regra
+O código não guarda listas de situações. A cada rodada, uma IA curta (o árbitro, `server/src/ai/arbiter.ts`) lê o que cada jogador fez e diz o que aquilo causa no corpo, no bolso e na mochila, ou quem resiste. Tudo que muda numa ficha passa por uma única porta, `applyConsequences` (`server/src/engine/consequences.ts`): ela confere, rola o que faltar e grava tudo junto, ou recusa tudo. Depois, outra leitura confronta a narração com as fichas. Situação nova não pede código novo; só um tipo novo de coisa na ficha pede.
+
+### Qualidade do Mestre com IA de verdade
+O Evolution Loop joga situações completas com uma IA real, confere regras e segredos, dá notas com outra IA e compara duas versões. Veja [tests/evolution/README.md](tests/evolution/README.md). Na aba **Bastidores** do painel, **Como cada cena foi feita** mostra por que cada cena saiu, foi corrigida ou foi barrada.

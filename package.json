@@ -20,6 +20,9 @@
     "test:telas": "vitest run tests/telas",
     "gauntlet:deterministic": "node tests/gauntlet/runner.mjs --mode deterministic",
     "gauntlet:stress": "node tests/gauntlet/runner.mjs --mode stress",
+    "evolution": "node --env-file-if-exists=.env --experimental-strip-types --no-warnings tests/evolution/runner/evolutionRunner.ts",
+    "evolution:reavaliar": "node --env-file-if-exists=.env --experimental-strip-types --no-warnings tests/evolution/runner/replayRunner.ts",
+    "evolution:comparar": "node --env-file-if-exists=.env --experimental-strip-types --no-warnings tests/evolution/runner/comparisonRunner.ts",
     "gauntlet:live": "node --env-file=.env tests/gauntlet/runner.mjs --mode live"
   },
   "devDependencies": {

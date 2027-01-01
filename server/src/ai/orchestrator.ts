@@ -4,9 +4,16 @@ import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { buildStructuredGMContextWithTelemetry } from './memory.js';
 import type { MemoryAudience } from '../memory/memoryEngine.js';
+import crypto from 'node:crypto';
+import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters } from './intentAnalyzer.js';
-import { evaluateGMResponse, type EvaluationResult } from './responseEvaluator.js';
-import { SUMMARIZER_SYSTEM_PROMPT } from './prompts.js';
+import { normalizeText } from '../engine/transactions.js';
+import { ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, type Ruling } from './arbiter.js';
+import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
+import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
+import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
+import { BRIEF_TOOL, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
+import { sentences, collectSecrets, findLeaks } from './secrets.js';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { MockGMProvider } from './providers/mock.js';
@@ -16,8 +23,13 @@ import { GM_TOOLS, executeGMTool, type ToolExecutionRecord } from './tools.js';
 import {
   LEDGER_TOOL,
   applyNarratedChanges,
+  auditViolations,
   buildLedgerMessages,
   parseLedgerNews,
+  parseSceneFacts,
+  parseSceneAudit,
+  parseSearchTerms,
+  type SceneAudit,
   parseLedgerResponse,
   registeredSinceLastScene,
   type LedgerReport,
@@ -65,6 +77,32 @@ const BACKSTAGE_TOOLS = new Set([
   'log_journal',
 ]);
 
+/** Não contam um resultado que a cena deva narrar: são plano, organização ou recado secreto. */
+const UNTOLD_TOOLS = new Set([...BACKSTAGE_TOOLS, 'send_whisper', 'advance_campaign_phase']);
+
+/** Recusa por pedido malfeito do Mestre, não porque o mundo impediu: a cena não deve contar como fracasso de alguém. */
+const isClerical = (output: string) => /não é uma condição|não é item\. Conte|^Nada mudou na ficha|não está disponível neste turno|aparece na tela dos jogadores/.test(output);
+
+/** Ferramentas que já tratam do corpo, do bolso ou da mochila de alguém, ou deixam isso para um dado. */
+const SHEET_TOOLS = new Set(['apply_consequences', 'update_character', 'resolve_hazard', 'resolve_attack', 'trade', 'consume_item', 'request_roll', 'rest']);
+
+/** O que estas ferramentas escrevem aparece na tela dos jogadores sem passar pelo narrador. */
+const SHOWN_FIELDS: Record<string, string[]> = {
+  update_scene: ['currentScene', 'atmosphere'],
+  log_journal: ['entry'],
+  update_quest: ['title', 'description'],
+  request_roll: ['reason'],
+  upsert_npc: ['publicSummary'],
+  start_combat: ['mapTitle'],
+};
+
+/** Identifica com que instruções uma resposta foi escrita. Muda sozinha quando o texto delas muda. */
+export const CONTEXT_VERSION = crypto
+  .createHash('sha256')
+  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, BRIEF_TOOL, LEDGER_TOOL]))
+  .digest('hex')
+  .slice(0, 10);
+
 /** Não existem no modo história. */
 const DICE_TOOLS = new Set([
   'request_roll',
@@ -73,6 +111,12 @@ const DICE_TOOLS = new Set([
   'update_tactical_map',
   'end_combat',
 ]);
+
+/** Dados rolados pelos jogadores depois da última narração: a cena pode contar o resultado deles. */
+function diceSinceLastScene(db: GameDatabase, campaignId: string): string[] {
+  const events = db.listStoryEvents(campaignId, 40);
+  return events.slice(events.map((e) => e.type).lastIndexOf('narration') + 1).filter((e) => e.type === 'roll_result').map((e) => e.content);
+}
 
 const FIRST_SCENE = `[PRIMEIRA CENA DO GRUPO]: Além de responder às ações, apresente cada personagem com um traço visível da aparência e ligue a história de pelo menos um deles ao que está acontecendo. Não conte segredos da história de ninguém e não decida nada por eles.`;
 
@@ -277,7 +321,9 @@ export class AIOrchestrator {
         campaignId,
         { mode: 'public' },
         publicActions,
-        hints.length ? hints.join('\n') : undefined
+        hints.length ? hints.join('\n') : undefined,
+        // O que o servidor mandou contar agora deixou de ser segredo.
+        [...(arrived ? [danger!.title, danger!.description] : []), ...(!arrived && phase === 'active' && rumorHint ? [rumorHint] : [])]
       );
       results.push(result);
       if (phase === 'active' && publicActions.length > 0 && result.narrationEvent) {
@@ -296,7 +342,8 @@ export class AIOrchestrator {
     campaignId: string,
     audience: MemoryAudience,
     roundActions: GameEvent[],
-    promptHint?: string
+    promptHint?: string,
+    released: string[] = []
   ): Promise<GMTurnResult> {
     const turnStarted = Date.now();
     const cfg = this.db.getInternalAIConfig();
@@ -313,19 +360,82 @@ export class AIOrchestrator {
       };
     }
     const model = cfg.masterModel || 'gemini-3.5-flash-lite';
+    const camp = this.db.getCampaignById(campaignId);
+    const realAI = providerName !== 'mock' || this.customProviders.has(providerName);
+    const secretsNow = () => collectSecrets({ ...this.db.getCampaignSecrets(campaignId), npcs: this.db.listNPCs(campaignId) });
+    const secretsBefore = realAI ? secretsNow() : [];
+    /** Quando há segredos, quem os conhece dirige e quem escreve a cena não os recebe. */
+    let direct = camp?.phase === 'active' && secretsBefore.length > 0;
     const compiled = buildStructuredGMContextWithTelemetry(this.db, campaignId, this.wiki, {
       audience,
+      direct,
     });
     const messages: AIMessage[] = compiled.messages;
+    const narratorMessages: AIMessage[] = compiled.narrator;
     const retrieval = compiled.retrieval;
 
-    const camp = this.db.getCampaignById(campaignId);
+    const trace: TurnTrace = {
+      turnId: crypto.randomUUID(),
+      campaignId,
+      startedAt: new Date(turnStarted).toISOString(),
+      ms: 0,
+      audience: audience.mode,
+      provider: `${providerName} · ${model}`,
+      contextVersion: CONTEXT_VERSION,
+      isolated: direct,
+      actions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`),
+      intents: [],
+      directives: [],
+      tools: [],
+      steps: [],
+      reveals: [],
+      outcome: 'published',
+      violations: [],
+    };
+    const closeTrace = (outcome: TurnOutcome, eventId?: string) => {
+      trace.outcome = outcome;
+      trace.ms = Date.now() - turnStarted;
+      trace.tools = toolExecutions.map((t) => ({ name: t.toolName, args: t.args, committed: t.committed, output: t.output }));
+      if (eventId) trace.eventId = eventId;
+      try {
+        this.db.saveTurnTrace(campaignId, trace);
+      } catch {
+        // O registro nunca derruba a cena.
+      }
+    };
+    /** Pede ao modelo, mede e registra. Toda ida à IA deste turno passa por aqui. */
+    const ask = async (stage: TurnTraceStep['stage'], req: Parameters<AIProvider['generate']>[0], timeoutMs: number) => {
+      const started = Date.now();
+      const role = stage === 'conferencia' || stage === 'arbitro' ? ('fast' as const) : ('master' as const);
+      const usage = { campaignId, provider: providerName, model: req.model, role };
+      try {
+        const res = await this.generateWithTimeout(provider, req, timeoutMs);
+        const ms = Date.now() - started;
+        this.db.logAIUsage({ ...usage, inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: ms });
+        trace.steps.push({ stage, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : {}) });
+        return res;
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        this.db.logAIUsage({ ...usage, inputTokens: 0, outputTokens: 0, latencyMs: Date.now() - started, error: stage === 'conferencia' ? `Conferência da ficha: ${error}` : error });
+        trace.steps.push({ stage, ms: Date.now() - started, model: req.model, error });
+        throw err;
+      }
+    };
+
     const storyMode = camp?.playMode === 'story';
+    // Leitura por palavras: só vale de reserva, quando a IA que confere a cena não responde.
     const directives = analyzeTurnDirectives({
       recentActions: roundActions,
       characters: this.db.listCharacters(campaignId),
       currentScene: camp?.currentScene || '',
     }).filter((d) => !storyMode || !/`request_roll`|`resolve_attack`|ECONOMIA DE AÇÕES/.test(d));
+    // Quem agiu e foi ignorado na cena anterior é atendido primeiro.
+    const owed = this.unanswered(campaignId, audience);
+    if (owed.length > 0) {
+      const content = `[FICOU SEM RESPOSTA NA CENA ANTERIOR · resolva primeiro]:\n${owed.map((o) => `- ${o}`).join('\n')}`;
+      messages.push({ role: 'user', content });
+      narratorMessages.push({ role: 'user', content });
+    }
     if (roundActions.length > 1) {
       messages.push({
         role: 'user',
@@ -338,21 +448,13 @@ export class AIOrchestrator {
     const characters = this.db.listCharacters(campaignId);
     const silent = characters.filter((c) => !roundActions.some((e) => e.actorName === c.name)).map((c) => c.name);
     if (audience.mode === 'public' && roundActions.length > 0 && silent.length > 0 && !this.db.getCombat(campaignId)?.active) {
-      messages.push({
-        role: 'user',
-        content: `[SEM AÇÃO DECLARADA]: ${silent.join(', ')}. Não invente o que fazem, dizem ou decidem. O mundo pode envolvê-los, e a palavra volta para eles.`,
-      });
+      const content = `[SEM AÇÃO DECLARADA]: ${silent.join(', ')}. Não invente o que fazem, dizem ou decidem. O mundo pode envolvê-los, e a palavra volta para eles.`;
+      messages.push({ role: 'user', content });
+      narratorMessages.push({ role: 'user', content });
     }
     if (audience.mode === 'public' && roundActions.length > 0 && compiled.messages.filter((m) => m.role === 'assistant').length <= 1) {
       messages.push({ role: 'user', content: FIRST_SCENE });
     }
-    if (directives.length > 0) {
-      messages.push({
-        role: 'user',
-        content: `[DIRETRIZES DO VERIFICADOR DE COERÊNCIA & REGRAS]:\n${directives.join('\n')}`,
-      });
-    }
-
     if (promptHint) {
       messages.push({ role: 'user', content: promptHint });
     }
@@ -365,19 +467,43 @@ export class AIOrchestrator {
     let finalNarration = '';
     let draftNarration = '';
     let recordedActualInputTokens = false;
+    let brief: SceneBrief | undefined;
+    const known = [...compiled.known, ...released];
 
     // Turno secreto não pode alterar o que todos veem: cena, diário, mapa e fase
-    const turnTools = GM_TOOLS.filter(
+    const turnTools = [...GM_TOOLS, ...(direct ? [BRIEF_TOOL] : [])].filter(
       (t) =>
         !(audience.mode === 'private' && PUBLIC_ONLY_TOOLS.has(t.name)) &&
         !(storyMode && DICE_TOOLS.has(t.name))
     );
 
+    const heroOf = (name: unknown) => this.world.findCharacter(campaignId, String(name || ''))?.id;
+    const effectsOf = (args: Record<string, unknown> | undefined) => (Array.isArray(args?.effects) ? (args.effects as Array<Record<string, unknown>>) : []);
+    /** Quem receberia um item com este pedido, seja qual for a ferramenta. */
+    const receivesItem = (args?: Record<string, unknown>): string | undefined =>
+      heroOf(args?.addItem ? args.characterName : effectsOf(args).find((e) => e?.what === 'item' && e.change === 'gain')?.who);
+    const sameHero = (args: Record<string, unknown> | undefined, id: string) => [args?.characterName, args?.buyerName, ...effectsOf(args).map((e) => e?.who)].some((n) => n && heroOf(n) === id);
+
+    const ledgerEnabled = camp?.phase === 'active' && realAI;
+    const declared = roundActions.map((e) => ({ actor: e.actorName || '', text: e.content }));
+    // Julga as ações enquanto o Mestre dirige: não acrescenta espera.
+    const judging: Promise<Ruling[] | undefined> =
+      ledgerEnabled && declared.length > 0
+        ? ask('arbitro', {
+            model: cfg.fastModel || model,
+            messages: buildArbiterMessages(declared, this.db.listCharacters(campaignId), camp?.currentScene || '', this.db.listNPCs(campaignId)),
+            tools: [ARBITER_TOOL],
+            toolChoice: ARBITER_TOOL.name,
+            temperature: 0,
+          }, 20000)
+            .then((res) => parseRulings(res, declared, this.db.listCharacters(campaignId)))
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
+
     for (let step = 0; step < 4; step++) {
-      const started = Date.now();
       try {
-        const res = await this.generateWithTimeout(
-          provider,
+        const res = await ask(
+          'direcao',
           {
             model,
             messages,
@@ -397,16 +523,6 @@ export class AIOrchestrator {
           }
         }
 
-        this.db.logAIUsage({
-          campaignId,
-          provider: providerName,
-          model,
-          role: 'master',
-          inputTokens: res.inputTokens,
-          outputTokens: res.outputTokens,
-          latencyMs: Date.now() - started,
-        });
-
         if (res.toolCalls.length > 0) {
           messages.push({
             role: 'assistant',
@@ -417,20 +533,25 @@ export class AIOrchestrator {
 
           if (res.text.trim()) draftNarration = res.text;
           const failedBefore = failedTools.length;
-          for (const tc of res.toolCalls) {
+          // O roteiro fica por último: ele fala do que as outras ferramentas acabaram de resolver.
+          for (const tc of [...res.toolCalls].sort((a, b) => Number(a.name === BRIEF_TOOL.name) - Number(b.name === BRIEF_TOOL.name))) {
+            if (tc.name === BRIEF_TOOL.name) {
+              brief = readBrief(tc.arguments) ?? brief;
+              messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: brief ? 'Roteiro entregue.' : 'Roteiro vazio: preencha beats e hook.' });
+              continue;
+            }
+            const spoiler = this.spoiler(tc.name, tc.arguments, realAI ? [...secretsBefore, ...secretsNow()] : [], known);
             // Pagamento recusado neste turno: o item não pode entrar "de graça" em uma chamada separada.
-            const unpaid =
-              tc.name === 'update_character' &&
-              Boolean(tc.arguments?.addItem) &&
-              toolExecutions.some(
-                (t) =>
-                  !t.committed &&
-                  /insuficiente para gastar/i.test(t.output) &&
-                  this.world.findCharacter(campaignId, String(t.args?.characterName || ''))?.id ===
-                    this.world.findCharacter(campaignId, String(tc.arguments?.characterName || ''))?.id
-              );
+            const payer = receivesItem(tc.arguments);
+            const unpaid = payer !== undefined && toolExecutions.some((t) => !t.committed && /insuficiente para gastar/i.test(t.output) && sameHero(t.args, payer));
+            const asked = JSON.stringify([tc.name, tc.arguments]);
+            const repeated = tc.name === 'apply_consequences' && toolExecutions.some((t) => t.committed && JSON.stringify([t.toolName, t.args]) === asked);
             const execResult = (PUBLIC_ONLY_TOOLS.has(tc.name) || DICE_TOOLS.has(tc.name)) && !turnTools.some((t) => t.name === tc.name)
               ? { output: `Operação rejeitada: ${tc.name} não está disponível neste turno.`, stateChanged: false, failed: true }
+              : spoiler
+              ? { output: `Operação rejeitada: "${spoiler}" aparece na tela dos jogadores e conta um segredo. Refaça só com o que eles percebem.`, stateChanged: false, failed: true }
+              : repeated
+              ? { output: 'Nada mudou na ficha: esta consequência já foi registrada neste turno.', stateChanged: false, failed: true }
               : unpaid
               ? {
                   output: 'Operação rejeitada: o pagamento foi recusado por saldo insuficiente, então o item não foi entregue.',
@@ -475,6 +596,7 @@ export class AIOrchestrator {
             stripInternalMetaTags(res.text).length >= 200 &&
             failedTools.length === failedBefore &&
             res.toolCalls.every((t) => BACKSTAGE_TOOLS.has(t.name));
+          if (direct && brief) break;
           if (!complete) continue;
         }
 
@@ -482,16 +604,7 @@ export class AIOrchestrator {
         break;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        this.db.logAIUsage({
-          campaignId,
-          provider: providerName,
-          model,
-          role: 'master',
-          inputTokens: 0,
-          outputTokens: 0,
-          latencyMs: Date.now() - started,
-          error: message,
-        });
+        closeTrace('failed');
         return {
           toolsExecuted,
           error: message,
@@ -499,11 +612,21 @@ export class AIOrchestrator {
       }
     }
 
+    // O plano pode ter nascido neste mesmo turno: a partir daí, o texto também precisa vir de quem não o leu.
+    const secrets = realAI && camp?.phase === 'active' ? [...secretsBefore, ...secretsNow().filter((n) => !secretsBefore.some((s) => s.text === n.text))] : [];
+    if (secrets.length > 0) direct = true;
+    trace.isolated = direct;
+    const told = (list: ToolExecutionRecord[], committed: boolean) =>
+      list.filter((t) => t.committed === committed && !UNTOLD_TOOLS.has(t.toolName) && !isClerical(t.output)).map((t) => t.output);
+    /** O que enviar a quem escreve a cena. No modo dirigido, nunca inclui a conversa do Mestre com os segredos. */
+    let script: AIMessage[] = [];
+    const writer = () => (direct ? [...narratorMessages, ...script] : messages);
+
     // As ferramentas já mudaram a mesa: o turno não pode terminar em silêncio
-    if (!finalNarration.trim() && toolExecutions.length > 0) {
+    if (!direct && !finalNarration.trim() && toolExecutions.length > 0) {
       try {
-        const closing = await this.generateWithTimeout(
-          provider,
+        const closing = await ask(
+          'narracao',
           {
             model,
             messages: [...messages, { role: 'user', content: 'Narre agora o resultado final da cena, sem chamar ferramentas.' }],
@@ -521,8 +644,9 @@ export class AIOrchestrator {
 
     finalNarration = stripInternalMetaTags(finalNarration);
 
-    // Enforcement determinístico no servidor para perigo físico real (queda) por ator exato
-    if (providerName !== 'mock') {
+    /** Sem o árbitro, o servidor ainda garante o mais evidente: uma queda com altura escrita machuca. */
+    const enforceFall = async (): Promise<string[]> => {
+      const happened: string[] = [];
       const charsList = this.db.listCharacters(campaignId);
       for (const act of roundActions) {
         const analyzed = analyzeIntent(act.content, camp?.currentScene || '');
@@ -540,6 +664,7 @@ export class AIOrchestrator {
             t.committed &&
             ((t.toolName === 'resolve_hazard' &&
               String(t.args?.characterName || '').toLowerCase() === actorChar.name.toLowerCase()) ||
+              (t.toolName === 'apply_consequences' && sameHero(t.args, actorChar.id)) ||
               (t.toolName === 'request_roll' &&
                 String(t.args?.targetCharacterName || '').toLowerCase() === actorChar.name.toLowerCase()))
         );
@@ -564,56 +689,96 @@ export class AIOrchestrator {
         if (!hazRes.failed) {
           toolsExecuted.push('resolve_hazard');
           toolOutputs.push(hazRes.output);
-          if (!this.customProviders.has(providerName)) {
-            try {
-              messages.push({ role: 'assistant', content: finalNarration });
-              messages.push({
-                role: 'user',
-                content: `[RESULTADO OFICIAL DO SERVIDOR (resolve_hazard executado para ${actorChar.name})]: ${hazRes.output}\nReescreva a narração incorporando este resultado exato (dano e condição aplicados na ficha), sem linguagem técnica.`,
-              });
-              const rewriteRes = await this.generateWithTimeout(
-                provider,
-                { model, messages, historyTools: turnTools, temperature: 0.4 },
-                20000
-              );
-              if (rewriteRes.text.trim()) {
-                finalNarration = stripInternalMetaTags(rewriteRes.text);
-              }
-            } catch {
-              // Fallback: mantém resultado oficial registrado
-            }
-          }
+          happened.push(hazRes.output);
         }
       }
+      return happened;
+    };
+
+    const rulings = await judging;
+    const judged = rulings ? await this.applyRulings(campaignId, rulings, { storyMode, executions: toolExecutions }) : [];
+    for (const entry of judged) {
+      toolExecutions.push(entry);
+      if (entry.committed) {
+        toolsExecuted.push(entry.toolName);
+        toolOutputs.push(entry.output);
+      } else failedTools.push({ tool: entry.toolName, output: entry.output });
+    }
+    /** Com narrador à parte isto já entra no roteiro; com a cena já escrita, ela precisa ser refeita. */
+    let untold = direct ? [] : judged.filter((e) => e.committed).map((e) => e.output);
+    if (!rulings && realAI) {
+      const fallen = await enforceFall();
+      if (!direct) untold = fallen;
+    }
+
+    if (direct) {
+      const plan = sanitizeBrief(brief ?? briefFromDraft(finalNarration || draftNarration, roundActions.map((e) => `${e.actorName || 'Alguém'} tenta: ${e.content}`)), secrets, known);
+      brief = plan.brief;
+      known.push(...brief.reveals);
+      trace.reveals = brief.reveals;
+      if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
+      script = [{ role: 'user', content: briefLines(brief, [...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : []) }];
+      try {
+        const res = await ask('narracao', { model, messages: writer(), temperature: 0.85 }, 25000);
+        finalNarration = stripInternalMetaTags(res.text);
+      } catch {
+        finalNarration = '';
+      }
+      // Sem narrador, o roteiro já limpo ainda conta a cena.
+      if (!finalNarration.trim()) finalNarration = [...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), brief.hook].filter(Boolean).join('\n\n');
+      trace.intents = brief.intents.map((i) => ({ ...i, action: i.action ?? '', modality: i.modality ?? 'done' }));
     }
 
     const neutralNarration = () => {
-      const officialSummary = toolOutputs.filter(Boolean).slice(-3).join(' ');
+      // O que não deu certo também é resultado: a mesa precisa saber por que nada mudou.
+      const officialSummary = (told(toolExecutions, true).length ? told(toolExecutions, true) : [...new Set(ledger.mismatches)].filter((m) => !m.startsWith('Operação'))).slice(-3).join(' ');
       return officialSummary
         ? `${officialSummary}\n\nO mundo reage exatamente ao que foi validado pela cena. O que vocês fazem agora?`
         : `A cena em ${camp?.currentScene || 'sua jornada'} permanece sob tensão enquanto o grupo avalia o próximo passo. O que vocês fazem agora?`;
     };
 
     // Conferência da ficha: nenhum dano, morte, pagamento ou item narrado é publicado sem registro no servidor
-    const ledgerEnabled =
-      camp?.phase === 'active' && (providerName !== 'mock' || this.customProviders.has(providerName));
+    const free = autoPlayed(this.db, campaignId).map((c) => c.name);
+    const declaredActions = this.db
+      .listStoryEvents(campaignId, 40)
+      .filter((e) => e.type === 'player_action' && (e.visibility === 'public' || e.targetPlayerId === audience.targetPlayerId))
+      .map((e) => e.content);
+    let audit: SceneAudit | undefined;
+    let searchTerms: string | undefined;
+    /** Quem agiu, o que usou e o que foi decidido sem dado, na última versão lida. */
+    let sceneFacts: SceneFacts | undefined;
     const ledger: LedgerReport = { status: 'ok', applied: [], mismatches: [] };
     const factOwner = audience.mode === 'private' ? audience.targetPlayerId : undefined;
     let news: WorldNews | undefined;
     const before = registeredSinceLastScene(this.db, campaignId, factOwner).filter((r) => !toolOutputs.some((o) => o.includes(r.output)));
+    const rewriteRequest = (current: string, wrong: string[]) => ({
+      model,
+      messages: [
+        ...writer(),
+        { role: 'assistant' as const, content: current },
+        {
+          role: 'user' as const,
+          content: `[CONFERÊNCIA DO SERVIDOR]\nA narração tem problemas:\n- ${wrong.join('\n- ')}${
+            ledger.applied.length ? `\nRegistrado na ficha:\n- ${ledger.applied.join('\n- ')}` : ''
+          }\nReescreva a narração inteira respeitando exatamente esses resultados, sem linguagem técnica e sem acrescentar novos ferimentos, pagamentos ou itens.`,
+        },
+      ],
+      ...(direct ? {} : { historyTools: turnTools }),
+      temperature: 0.4,
+    });
     const reconcile = async (narration: string): Promise<string> => {
       if (!ledgerEnabled || !narration.trim() || this.db.listCharacters(campaignId).length === 0) return narration;
       let current = narration;
+      let denied: string[] = [];
       for (let pass = 0; pass < 2; pass++) {
         const fastModel = cfg.fastModel || model;
-        const started = Date.now();
         let changes: ReturnType<typeof parseLedgerResponse>;
         let leaks: string[] = [];
         const playerActions = roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`);
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         try {
-          const res = await this.generateWithTimeout(
-            provider,
+          const res = await ask(
+            'conferencia',
             {
               model: fastModel,
               messages: buildLedgerMessages({
@@ -622,6 +787,7 @@ export class AIOrchestrator {
                 characters: this.db.listCharacters(campaignId),
                 executions: [...before, ...toolExecutions],
                 facts,
+                rolls: diceSinceLastScene(this.db, campaignId),
               }),
               tools: [LEDGER_TOOL],
               toolChoice: LEDGER_TOOL.name,
@@ -629,33 +795,34 @@ export class AIOrchestrator {
             },
             12000
           );
-          this.db.logAIUsage({
-            campaignId,
-            provider: providerName,
-            model: fastModel,
-            role: 'fast',
-            inputTokens: res.inputTokens,
-            outputTokens: res.outputTokens,
-            latencyMs: Date.now() - started,
-          });
           changes = parseLedgerResponse(res);
           ({ news, leaks } = parseLedgerNews(res, { narration: current, playerActions, facts, npcs: this.db.listNPCs(campaignId) }));
-        } catch (err) {
-          this.db.logAIUsage({
-            campaignId,
-            provider: providerName,
-            model: fastModel,
-            role: 'fast',
-            inputTokens: 0,
-            outputTokens: 0,
-            latencyMs: Date.now() - started,
-            error: `Conferência da ficha: ${err instanceof Error ? err.message : String(err)}`,
+          searchTerms = parseSearchTerms(res, current);
+          sceneFacts = parseSceneFacts(res, current);
+          audit = parseSceneAudit(res, {
+            narration: current,
+            actions: roundActions.map((e) => ({ actor: e.actorName || 'Jogador', text: e.content })),
+            characters: this.db.listCharacters(campaignId).filter((c) => !free.includes(c.name)).map((c) => c.name),
+            declared: declaredActions,
           });
+        } catch {
           changes = undefined;
         }
         if (!changes) {
           ledger.status = 'unavailable';
+          sceneFacts = undefined;
           return current;
+        }
+        // A cena mandou rolar, mas ninguém abriu a rolagem: sem isto o jogador fica sem botão para apertar.
+        for (const roll of storyMode ? [] : sceneFacts?.rolls ?? []) {
+          const id = heroOf(roll.character);
+          if (!id || this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && heroOf(d.targetCharacterName) === id)) continue;
+          const args = { targetCharacterName: roll.character, reason: roll.reason, attribute: roll.attribute, dc: roll.dc };
+          const opened = await executeGMTool(this.db, this.world, campaignId, 'request_roll', args);
+          if (opened.failed) continue;
+          toolExecutions.push({ toolName: 'request_roll', args, authorized: true, executed: true, committed: true, output: opened.output });
+          toolsExecuted.push('request_roll');
+          toolOutputs.push(opened.output);
         }
         const outcome = await applyNarratedChanges({
           db: this.db,
@@ -677,29 +844,14 @@ export class AIOrchestrator {
         }
         ledger.mismatches.push(...outcome.mismatches);
         // Um NPC que sabe demais pede outra redação, mas sozinho nunca derruba a cena inteira.
-        const wrong = pass === 0 ? [...outcome.mismatches, ...leaks] : outcome.mismatches;
+        const wrong = pass === 0 ? [...untold.map((u) => `Resultado oficial que a cena precisa contar: ${u}`), ...outcome.mismatches, ...leaks, ...auditViolations(audit)] : outcome.mismatches;
+        if (wrong.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: wrong });
         if (wrong.length === 0) return current;
+        denied = outcome.denied;
+        untold = [];
         if (pass === 1) break;
         try {
-          const rewrite = await this.generateWithTimeout(
-            provider,
-            {
-              model,
-              messages: [
-                ...messages,
-                { role: 'assistant', content: current },
-                {
-                  role: 'user',
-                  content: `[FICHA OFICIAL DO SERVIDOR]\nA narração afirmou fatos que não aconteceram:\n- ${wrong.join('\n- ')}${
-                    ledger.applied.length ? `\nRegistrado na ficha:\n- ${ledger.applied.join('\n- ')}` : ''
-                  }\nReescreva a narração inteira respeitando exatamente esses resultados, sem linguagem técnica e sem acrescentar novos ferimentos, pagamentos ou itens.`,
-                },
-              ],
-              historyTools: turnTools,
-              temperature: 0.4,
-            },
-            20000
-          );
+          const rewrite = await ask('reescrita', rewriteRequest(current, wrong), 20000);
           const text = stripInternalMetaTags(rewrite.text);
           if (!text && outcome.mismatches.length === 0) return current;
           if (!text) break;
@@ -710,7 +862,9 @@ export class AIOrchestrator {
         }
       }
       news = undefined;
-      return neutralNarration();
+      // Antes de trocar a cena inteira, tira só o que o servidor desmentiu.
+      const bad = sentences(current).filter((s) => denied.some((d) => isGrounded(d, s)));
+      return trimNarration(current, bad) ?? neutralNarration();
     };
     const isPrivateDelivery = audience.mode === 'private' && Boolean(audience.targetPlayerId);
 
@@ -727,95 +881,109 @@ export class AIOrchestrator {
     delivery.stage(finalNarration);
     finalNarration = await reconcile(finalNarration);
 
-    // Avaliador determinístico independente (Narrative-State Consistency) antes de publicar
-    if (finalNarration.trim() && (providerName !== 'mock' || this.customProviders.has(providerName))) {
-      const secrets = this.db.getCampaignSecrets(campaignId);
-      const npcs = this.db.listNPCs(campaignId);
+    // Avaliador independente: nada é publicado sem passar pela política de publicação
+    let outcome: TurnOutcome = trace.steps.some((st) => st.stage === 'reescrita') ? 'rewritten' : 'published';
+    let ignored: string[] = [];
+    if (finalNarration.trim() && realAI) {
       const combat = this.db.getCombat(campaignId);
-      const secretStrings = [
-        ...(secrets.narrativePlan?.hiddenThreats ?? []),
-        ...(secrets.narrativePlan?.npcLies ?? []),
-        ...(secrets.worldBible ? [secrets.worldBible] : []),
-        ...npcs.map((n) => n.hiddenAgenda).filter(Boolean),
-      ];
-
-      const declaredActions = this.db
-        .listStoryEvents(campaignId, 40)
-        .filter((e) => e.type === 'player_action' && (e.visibility === 'public' || e.targetPlayerId === audience.targetPlayerId))
-        .map((e) => e.content);
-
       const recentForRolls = this.db.listStoryEvents(campaignId, 40);
       const sinceNarration = recentForRolls.slice(recentForRolls.map((e) => e.type).lastIndexOf('narration') + 1);
       const rolledAttacks = sinceNarration.filter((e) => e.metadata?.attack || e.metadata?.ability).map((e) => String(e.metadata?.ability ?? e.metadata?.reason ?? ''));
-      let evalResult = evaluateGMResponse({
-        narrationText: finalNarration,
-        toolsExecuted,
-        toolExecutions,
-        failedTools,
-        directives,
-        characters: this.db.listCharacters(campaignId),
-        npcs,
-        secretStrings,
-        recentEvents: roundActions,
-        retrievedEvents: retrieval?.historicalEvents,
-        retrievedMemories: retrieval?.memories,
-        hasPrivateAction: audience.mode === 'private',
-        combatActive: storyMode || Boolean(combat?.active),
-        declaredActions,
-        rolledAttacks,
-        freeCharacters: autoPlayed(this.db, campaignId).map((c) => c.name),
-        roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
-      });
+      const evaluate = (narrationText: string) =>
+        evaluateGMResponse({
+          narrationText,
+          toolsExecuted,
+          toolExecutions: toolExecutions.filter((t) => !isClerical(t.output)),
+          failedTools: failedTools.filter((t) => !isClerical(t.output)),
+          directives,
+          characters: this.db.listCharacters(campaignId),
+          npcs: this.db.listNPCs(campaignId),
+          secrets,
+          knownFacts: known,
+          recentEvents: roundActions,
+          retrievedEvents: retrieval?.historicalEvents,
+          retrievedMemories: retrieval?.memories,
+          hasPrivateAction: audience.mode === 'private',
+          combatActive: storyMode || Boolean(combat?.active),
+          declaredActions,
+          rolledAttacks,
+          freeCharacters: free,
+          facts: sceneFacts && factsIn(sceneFacts, narrationText),
+          silentCharacters: audience.mode === 'public' && roundActions.length > 0 && !combat?.active ? silent : [],
+          roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
+        });
+      let evalResult = evaluate(finalNarration);
+      const note = () => trace.steps.push({ stage: 'avaliacao', ms: 0, notes: evalResult.violations });
+
+      // Se o único problema é alguém agindo sem o jogador mandar, tirar a frase basta: reescrever gastaria outra ida à IA.
+      // Quando a frase é justamente a que conta a ação de alguém, só uma nova redação resolve.
+      const cut = evalResult.passed ? undefined : trimNarration(finalNarration, evalResult.badSentences);
+      const actorsNamed = roundActions.every((e) => !e.actorName || normalizeText(cut ?? '').includes(normalizeText(e.actorName.split(' ')[0])));
+      const quick = cut && actorsNamed ? evaluate(cut) : undefined;
+      if (cut && quick?.passed) {
+        note();
+        finalNarration = cut;
+        evalResult = quick;
+        outcome = 'trimmed';
+      }
 
       if (!evalResult.passed) {
+        note();
         try {
-          messages.push({ role: 'assistant', content: finalNarration });
-          messages.push({
-            role: 'user',
-            content: `[AVALIADOR AUTOMÁTICO BLOQUEOU A RESPOSTA]:\n- ${evalResult.violations.join('\n- ')}\nReescreva apenas a narração respeitando rigorosamente o estado oficial do servidor, os fatos históricos recuperados e as falhas/sucessos das ferramentas já executadas. NÃO invente rolagens, NÃO escreva nomes de ferramentas no texto (como request_roll), NÃO invente itens, dano ou sucessos.`,
-          });
-          // Regeneração corretiva SEM tools para impedir mutações duplicadas (Etapa 6)
-          const retryRes = await this.generateWithTimeout(
-            provider,
+          // Regeneração corretiva SEM tools para impedir mutações duplicadas
+          const retryRes = await ask(
+            'reescrita',
             {
               model,
-              messages,
-              historyTools: turnTools,
+              messages: [
+                ...writer(),
+                { role: 'assistant', content: finalNarration },
+                {
+                  role: 'user',
+                  content: `[AVALIADOR AUTOMÁTICO BLOQUEOU A RESPOSTA]:\n- ${evalResult.violations.join('\n- ')}\nReescreva apenas a narração respeitando rigorosamente o estado oficial do servidor, os fatos históricos recuperados e as falhas/sucessos das ferramentas já executadas. NÃO invente rolagens, NÃO escreva nomes de ferramentas no texto (como request_roll), NÃO invente itens, dano ou sucessos.`,
+                },
+              ],
+              ...(direct ? {} : { historyTools: turnTools }),
               temperature: 0.4,
             },
             20000
           );
-          if (retryRes.text.trim()) {
-            finalNarration = await reconcile(stripInternalMetaTags(retryRes.text));
-            evalResult = evaluateGMResponse({
-              narrationText: finalNarration,
-              toolsExecuted,
-              toolExecutions,
-              failedTools,
-              directives,
-              characters: this.db.listCharacters(campaignId),
-              npcs,
-              secretStrings,
-              recentEvents: roundActions,
-              retrievedEvents: retrieval?.historicalEvents,
-              retrievedMemories: retrieval?.memories,
-              hasPrivateAction: audience.mode === 'private',
-              combatActive: storyMode || Boolean(combat?.active),
-        declaredActions,
-        rolledAttacks,
-        freeCharacters: autoPlayed(this.db, campaignId).map((c) => c.name),
-        roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
-            });
+          const text = stripInternalMetaTags(retryRes.text);
+          if (text) {
+            finalNarration = await reconcile(text);
+            evalResult = evaluate(finalNarration);
+            outcome = 'rewritten';
+            if (!evalResult.passed) note();
           }
         } catch {
-          // Keep evaluation report logged
+          // Sem reescrita, a política abaixo decide o que fazer com o texto original.
         }
       }
-      if (!evalResult.passed && evalResult.criticalFailure) {
-        finalNarration = neutralNarration();
-        news = undefined;
-        evalResult = { ...evalResult, blockedAndReplaced: true };
+      if (evalResult.criticalFailure) {
+        // Primeiro tenta salvar a cena tirando só as frases erradas; se o resto ainda reprova, vale o resultado oficial.
+        const trimmed = trimNarration(finalNarration, evalResult.badSentences);
+        const again = trimmed ? evaluate(trimmed) : undefined;
+        if (trimmed && again && !again.criticalFailure) {
+          finalNarration = trimmed;
+          evalResult = again;
+          outcome = 'trimmed';
+        } else {
+          finalNarration = neutralNarration();
+          news = undefined;
+          evalResult = { ...evalResult, blockedAndReplaced: true };
+          outcome = 'replaced';
+        }
+      } else {
+        // O avaliador semântico também pode apontar quem ficou marionete com palavras que o servidor não conhece.
+        const trimmed = trimNarration(finalNarration, audit?.agency.map((a) => a.sentence));
+        if (trimmed && audit!.narration === finalNarration) {
+          finalNarration = trimmed;
+          outcome = 'trimmed';
+        }
       }
+      ignored = outcome === 'replaced' ? [] : [...new Set([...(evalResult.ignored ?? []), ...(audit?.narration === finalNarration ? audit.unanswered : [])])];
+      trace.violations = evalResult.violations;
+      trace.directives = sceneFacts ? [] : directives;
       this.lastConsistencyReports.set(campaignId, ledgerEnabled ? { ...evalResult, ledger } : evalResult);
     }
 
@@ -884,11 +1052,20 @@ export class AIOrchestrator {
         metadata: {
           ...(ready?.audioUrl ? { audioUrl: ready.audioUrl } : {}),
           deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
+          ...(searchTerms && outcome !== 'replaced' ? { searchTerms } : {}),
+          ...(ignored.length ? { unanswered: roundActions.filter((e) => ignored.includes(e.actorName ?? '')).map((e) => `${e.actorName}: ${e.content}`.slice(0, 400)) } : {}),
         },
       });
     }
 
     if (narrationEvent && news) recordWorldNews(this.db, campaignId, news, factOwner);
+    // O que todos descobriram nesta cena deixa de ser segredo nas próximas.
+    if (narrationEvent && !isPrivateDelivery && trace.reveals.length > 0 && outcome !== 'replaced') {
+      const clues = this.db.getCampaignSecrets(campaignId).narrativePlan.discoveredClues;
+      const fresh = trace.reveals.filter((r) => !clues.includes(r));
+      if (fresh.length > 0) this.world.updateNarrativePlan(campaignId, { discoveredClues: [...clues, ...fresh].slice(-20) });
+    }
+    closeTrace(narrationEvent ? outcome : 'failed', narrationEvent?.id);
 
     // No mesmo passo do texto, para a mesma sincronização levar tudo. O que não ficou pronto entra depois.
     if (narrationEvent) delivery.publish(narrationEvent.id, () => this.onMediaReady?.(campaignId));
@@ -908,6 +1085,49 @@ export class AIOrchestrator {
     }
 
     return { narrationEvent, toolsExecuted };
+  }
+
+  /** Registra o que a ação causa e o Mestre não registrou. Ação com resistência vira pedido de dado, e a cena para antes do resultado. */
+  private async applyRulings(campaignId: string, rulings: Ruling[], turn: { storyMode: boolean; executions: ToolExecutionRecord[] }): Promise<ToolExecutionRecord[]> {
+    const inCombat = Boolean(this.db.getCombat(campaignId)?.active);
+    const rolled = diceSinceLastScene(this.db, campaignId).length > 0;
+    const out: ToolExecutionRecord[] = [];
+    for (const r of rulings) {
+      // O Mestre já cuidou desta pessoa neste turno, ou ela ainda vai rolar: o julgamento dele vale mais.
+      if (turn.executions.some((t) => t.committed && SHEET_TOOLS.has(t.toolName) && JSON.stringify(t.args).includes(r.character))) continue;
+      if (this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && d.targetCharacterName === r.character)) continue;
+      const effects = effectsOfRuling(r);
+      const contested = Boolean(r.opposed) && effects.length === 0 && !turn.storyMode && !inCombat && !rolled;
+      if (!contested && effects.length === 0) continue;
+      const calls: Array<[string, Record<string, unknown>]> = contested
+        ? [['request_roll', { targetCharacterName: r.character, reason: `Resistência de ${r.opposed}`.slice(0, 80), attribute: r.attribute, dc: r.dc }]]
+        : effects.map((group) => ['apply_consequences', { cause: `Ação de ${r.character}`, effects: group }]);
+      for (const [toolName, args] of calls) {
+        const res = await executeGMTool(this.db, this.world, campaignId, toolName, args);
+        if (res.failed || res.stateChanged) out.push({ toolName, args, authorized: !res.failed, executed: true, committed: !res.failed, output: res.output });
+      }
+    }
+    return out;
+  }
+
+  /** Ações que a última cena desta audiência deixou sem resposta. */
+  private unanswered(campaignId: string, audience: MemoryAudience): string[] {
+    const last = this.db
+      .listStoryEvents(campaignId, 60)
+      .filter((e) => (audience.mode === 'private' ? e.targetPlayerId === audience.targetPlayerId && e.metadata?.deliveryChannel === 'player_private' : e.type === 'narration'))
+      .at(-1);
+    return Array.isArray(last?.metadata?.unanswered) ? last.metadata.unanswered.map(String) : [];
+  }
+
+  /** Texto que a ferramenta mostraria aos jogadores e que conta um segredo ainda não liberado. */
+  private spoiler(tool: string, args: Record<string, unknown> | undefined, secrets: ReturnType<typeof collectSecrets>, known: string[]): string | undefined {
+    const shown = [...(SHOWN_FIELDS[tool] ?? []).map((f) => args?.[f]), ...(tool === 'update_scene' && Array.isArray(args?.suggestedActions) ? args.suggestedActions : [])];
+    for (const value of shown) {
+      if (typeof value !== 'string') continue;
+      const leak = findLeaks(value, secrets, known)[0];
+      if (leak) return leak.sentence;
+    }
+    return undefined;
   }
 
   public async summarizeRecentEvents(campaignId: string): Promise<void> {

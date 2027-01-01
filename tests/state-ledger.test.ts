@@ -30,6 +30,7 @@ function table(story: Step[], reports: unknown[][] = []) {
     name: 'fake',
     async generate(req) {
       const base = { inputTokens: 1, outputTokens: 1 };
+      if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
       if (req.toolChoice === LEDGER_TOOL.name) {
         const changes = reports[Math.min(r++, reports.length - 1)] ?? [];
         return { ...base, text: '', toolCalls: [{ id: `l${r}`, name: LEDGER_TOOL.name, arguments: { changes } }] };
@@ -94,7 +95,7 @@ describe('Conferência entre narração e ficha', () => {
       t.db.saveTacticalMap(t.camp.id, { ...map, tokens: map.tokens.map((x) => (x.name === 'Kael' ? { ...x, x: troll.x - 1, y: troll.y } : x)) });
       for (let i = 0; i < 40 && !hit?.hit; i++) hit = t.world.resolveCombatAttack({ campaignId: t.camp.id, attackerName: 'Kael', targetName: 'Troll' });
     }
-    expect(t.world.useHealingItem({ campaignId: t.camp.id, characterName: 'Kael', itemName: 'Poção de Cura' }).ok).toBe(true);
+    expect(t.world.useItem({ campaignId: t.camp.id, characterName: 'Kael', itemName: 'Poção de Cura' }).ok).toBe(true);
     const troll = () => t.db.getTacticalMap(t.camp.id)!.tokens.find((x) => x.name === 'Troll')!.hpCurrent;
     const [hpBefore, kael] = [troll(), t.sheet().hpCurrent];
     await t.play('Ataquei e bebi a poção');
@@ -128,7 +129,9 @@ describe('Conferência entre narração e ficha', () => {
       [{ text: 'Kael paga 100 moedas e leva o Martelo.' }],
       [[{ kind: 'purchase', character: 'Kael', item: 'Martelo', amount: 100, evidence: 'paga 100 moedas' }]]
     );
-    expect(await t.play()).not.toContain('Martelo');
+    const told = await t.play();
+    expect(told).toMatch(/^Kael não (?:comprou|tem dinheiro)/);
+    expect(told).not.toContain('leva o Martelo');
     expect(t.sheet().gold).toBe(15);
   });
 

@@ -72,6 +72,17 @@ it('quem entra pelo código cria o herói e faz uma ação', async () => {
   await expect.poll(() => app.db.listEvents(c.id, 50).some((e) => e.type === 'player_action' && e.content.includes('guarda')), { timeout: 10_000 }).toBe(true);
 });
 
+it('agir em segredo é uma escolha de quem joga, não uma palavra no texto', async () => {
+  const t = table();
+  app.db.joinPlayer(t.c.id, 'Beto');
+  await play(t);
+  await page.getByRole('button', { name: 'Agir em segredo' }).click();
+  await page.locator('textarea').fill('Troco as canecas');
+  await page.keyboard.press('Enter');
+  const mine = () => app.db.listEvents(t.c.id, 50).find((e) => e.content.includes('canecas'));
+  await expect.poll(() => mine()?.visibility, { timeout: 10_000 }).toBe('private');
+});
+
 it('Defesa total gasta a vez', async () => {
   const t = table();
   await play(t);
@@ -142,4 +153,19 @@ it('as configurações trocam de IA e avisam quando o servidor não responde', a
   await page.getByRole('button', { name: 'Salvar', exact: true }).click();
   await page.getByText('Sem conexão com o servidor').waitFor();
   app.db.updateAIConfig({ defaultProvider: 'mock' });
+});
+
+it('o anfitrião vê por que cada cena saiu como saiu', async () => {
+  const t = table();
+  const step = (stage: 'direcao' | 'narracao' | 'avaliacao', notes?: string[]) => ({ stage, ms: 1200, ...(notes ? { notes } : {}) });
+  app.db.saveTurnTrace(t.c.id, {
+    turnId: 't1', contextVersion: 'v1', startedAt: new Date().toISOString(), ms: 4100, outcome: 'trimmed', isolated: true,
+    actions: ['Ana: abro a porta'], tools: [], reveals: [], steps: [step('direcao'), step('narracao'), step('avaliacao', ['Decidiu por Ana: "Ana resolve fugir."'])],
+  } as never);
+  await page.goto(`${base}/admin?mesa=${t.c.id}&aba=bastidores`);
+  await page.getByText('Cortada').click();
+  await page.getByText('Ana resolve fugir').waitFor();
+  const width = await page.evaluate('document.documentElement.scrollWidth');
+  if (process.env.FOTO) await page.getByText('Como cada cena').locator('..').screenshot({ path: process.env.FOTO });
+  expect(width).toBeLessThanOrEqual(390);
 });

@@ -20,6 +20,10 @@ export const COVER_SCENES = [
   'baile',
   'mata',
   'trem',
+  'masmorra',
+  'mar',
+  'neve',
+  'deserto',
 ] as const;
 export type CoverScene = (typeof COVER_SCENES)[number];
 

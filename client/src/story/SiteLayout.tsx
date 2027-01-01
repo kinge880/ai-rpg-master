@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Compass, Feather, House, KeyRound, MonitorPlay, Swords } from 'lucide-react';
+import { Compass, Feather, House, KeyRound, MonitorPlay, Swords, UserRound } from 'lucide-react';
 import { Link, useRouter } from '../lib/router';
 import { JoinDialog } from './JoinDialog';
 
@@ -7,7 +7,8 @@ const NAV = [
   { to: '/', label: 'Início', icon: House },
   { to: '/explorar', label: 'Explorar', icon: Compass },
   { to: '/criar', label: 'Criar', icon: Feather },
-  { to: '/mesas', label: 'Minhas mesas', icon: Swords },
+  { to: '/mesas', label: 'Mesas', icon: Swords },
+  { to: '/perfil', label: 'Perfil', icon: UserRound },
 ];
 
 const isCurrent = (path: string, to: string) => (to === '/' ? path === '/' : path.startsWith(to));
@@ -26,7 +27,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
   const { path } = useRouter();
   const [joining, setJoining] = useState(false);
   return (
-    <div className="min-h-dvh pb-20 md:pb-0">
+    <div className="min-h-dvh pb-20 [--bottom-nav:4rem] md:pb-0">
       <header className="sticky top-0 z-30 border-b border-line/60 bg-night/95 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-7xl items-center gap-8 px-4 sm:px-6">
           <Wordmark />
@@ -46,10 +47,9 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
             <Link to="/admin" className="btn btn-ghost hidden lg:inline-flex">
               <MonitorPlay className="size-4" /> Painel do anfitrião
             </Link>
-            <button type="button" onClick={() => setJoining(true)} className="btn btn-quiet whitespace-nowrap">
+            <button type="button" onClick={() => setJoining(true)} className="btn btn-quiet hidden whitespace-nowrap md:inline-flex">
               <KeyRound className="size-4" />
-              <span className="sm:hidden">Código</span>
-              <span className="hidden sm:inline">Entrar com código</span>
+              Entrar com código
             </button>
           </div>
         </div>
@@ -57,7 +57,7 @@ export const SiteLayout: React.FC<{ children: React.ReactNode }> = ({ children }
 
       <main>{children}</main>
 
-      <nav aria-label="Principal" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-line bg-night pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav aria-label="Principal" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-night pb-[env(safe-area-inset-bottom)] md:hidden">
         {NAV.map(({ to, label, icon: Icon }) => (
           <Link
             key={to}

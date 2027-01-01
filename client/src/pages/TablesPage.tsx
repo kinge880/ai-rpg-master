@@ -1,15 +1,17 @@
-import React from 'react';
-import { MonitorPlay } from 'lucide-react';
+import React, { useState } from 'react';
+import { KeyRound, MonitorPlay } from 'lucide-react';
 import { forgetRoom } from '../lib/rooms';
 import { Link } from '../lib/router';
 import { useRequest } from '../lib/useRequest';
+import { JoinDialog } from '../story/JoinDialog';
 import { loadJoinedRooms, RoomTile } from './HomePage';
 
 export const TablesPage: React.FC = () => {
   const rooms = useRequest('joined', loadJoinedRooms);
+  const [joining, setJoining] = useState(false);
   return (
     <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
-      <h1 className="text-5xl">Minhas mesas</h1>
+      <h1 className="text-4xl sm:text-5xl">Minhas mesas</h1>
       <p className="mt-2 text-slate-300">As histórias em que você já entrou neste aparelho.</p>
       <ul className="mt-8 grid gap-4 md:grid-cols-2">
         {rooms.data?.map((room) => (
@@ -36,7 +38,11 @@ export const TablesPage: React.FC = () => {
           <Link to="/explorar" className="btn btn-primary mt-5">Escolher uma história</Link>
         </div>
       )}
-      <Link to="/admin" className="btn btn-quiet mt-10"><MonitorPlay className="size-4" /> Mesas que eu conduzo</Link>
+      <div className="mt-8 flex flex-wrap gap-3">
+        <button type="button" onClick={() => setJoining(true)} className="btn btn-quiet"><KeyRound className="size-4" /> Entrar com código</button>
+        <Link to="/admin" className="btn btn-quiet"><MonitorPlay className="size-4" /> Mesas que eu conduzo</Link>
+      </div>
+      {joining && <JoinDialog onClose={() => setJoining(false)} />}
     </div>
   );
 };

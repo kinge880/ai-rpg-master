@@ -28,6 +28,20 @@ export const Dialog: React.FC<{ title: string; onClose: () => void; children: Re
   );
 };
 
+/** Opção grande de tocar, usada quando a escolha precisa de explicação. */
+export const Choice: React.FC<{ name: string; checked: boolean; onSelect: () => void; icon: React.ReactNode; title: string; text: string }> = ({
+  name, checked, onSelect, icon, title, text,
+}) => (
+  <label className="flex cursor-pointer gap-3 rounded-xl border border-line p-4 has-checked:border-lamp has-checked:bg-raised has-focus-visible:outline-2 has-focus-visible:outline-lamp">
+    <input type="radio" name={name} checked={checked} onChange={onSelect} className="sr-only" />
+    <span className={checked ? 'text-lamp' : 'text-slate-400'}>{icon}</span>
+    <span>
+      <span className="block font-semibold">{title}</span>
+      <span className="mt-0.5 block text-sm text-slate-300">{text}</span>
+    </span>
+  </label>
+);
+
 export const Notice: React.FC<{ tone?: 'error' | 'info'; children: React.ReactNode }> = ({ tone = 'info', children }) => (
   <div
     role={tone === 'error' ? 'alert' : 'status'}

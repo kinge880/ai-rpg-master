@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { ARCHETYPES, type CampaignSummaryInfo, type RoomStoryInfo, type StoryHero } from '@rpg/shared';
 import { ArrowLeft, UserPlus } from 'lucide-react';
 import { CharacterCreator } from '../components/CharacterCreator';
+import { Portrait } from '../components/Portrait';
+import { saveHero, useProfile, type SavedHero } from '../lib/profile';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 
 type CharacterPayload = Parameters<React.ComponentProps<typeof CharacterCreator>['onCreate']>[0];
@@ -15,9 +17,10 @@ interface PlayerSetupProps {
 
 /** Primeiro contato com a mesa: escolher um herói pronto leva dois toques; criar do zero continua completo. */
 export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCreate, onLeave }) => {
-  const heroes = room?.story?.heroes ?? [];
+  const ready = room?.story?.heroes ?? [];
+  const mine = useProfile().heroes;
   const questions = room?.story?.questions ?? [];
-  const [hero, setHero] = useState<StoryHero>();
+  const [hero, setHero] = useState<StoryHero | SavedHero>();
   const [custom, setCustom] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [sent, setSent] = useState(false);
@@ -27,6 +30,8 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
     [backstory, ...questions.filter((q) => answers[q.id]?.trim()).map((q) => `${q.prompt} ${answers[q.id].trim()}`)].filter(Boolean).join('\n');
   const create = (payload: CharacterPayload) => {
     setSent(true);
+    // Só quem o jogador criou vai para a lista dele; herói pronto pertence à história.
+    if (custom) saveHero(payload);
     onCreate({ ...payload, backstory: withAnswers(payload.backstory) || undefined });
   };
 
@@ -43,7 +48,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
     </fieldset>
   );
 
-  const choosing = !hero && !custom && heroes.length > 0;
+  const choosing = !hero && !custom && (ready.length > 0 || mine.length > 0);
   return (
     <div className="min-h-dvh pb-16">
       <header className="relative isolate overflow-hidden">
@@ -61,7 +66,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
           <>
             <h2 className="text-3xl">Quem é você?</h2>
             <ul className="space-y-3">
-              {heroes.map((h) => (
+              {ready.map((h) => (
                 <li key={h.name}>
                   <button type="button" onClick={() => setHero(h)} className="w-full rounded-xl border border-line bg-panel p-5 text-left hover:border-lamp">
                     <span className="font-display text-2xl leading-tight font-semibold">{h.name}</span>
@@ -76,6 +81,21 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
                 </button>
               </li>
             </ul>
+            {mine.length > 0 && (
+              <section>
+                <h2 className="text-2xl">Seus heróis</h2>
+                <ul className="mt-3 space-y-2">
+                  {mine.map((h) => (
+                    <li key={h.name}>
+                      <button type="button" onClick={() => setHero(h)} className="flex w-full items-center gap-4 rounded-xl border border-line bg-panel p-3 text-left hover:border-lamp">
+                        <Portrait name={h.name} url={h.portraitUrl} className="size-14 shrink-0 rounded-lg text-xl" />
+                        <span><span className="block font-display text-xl leading-tight font-semibold">{h.name}</span><span className="text-sm text-slate-400">{h.race}, {ARCHETYPES.find((a) => a.id === h.archetypeId)?.name}</span></span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </>
         )}
 
@@ -91,8 +111,9 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
                 archetypeId: arch.id,
                 appearance: hero.appearance,
                 backstory: hero.backstory,
-                attributeScores: { ...arch.suggestedScores },
-                proficientSkills: arch.defaultSkills,
+                attributeScores: ('attributeScores' in hero && hero.attributeScores) || { ...arch.suggestedScores },
+                proficientSkills: ('proficientSkills' in hero && hero.proficientSkills) || arch.defaultSkills,
+                portraitUrl: 'portraitUrl' in hero ? hero.portraitUrl : undefined,
               });
             }}
           >
@@ -106,11 +127,11 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
           </form>
         )}
 
-        {(custom || (!hero && heroes.length === 0)) && (
+        {(custom || (!hero && ready.length === 0 && mine.length === 0)) && (
           <>
             <div>
               <h2 className="text-3xl">Seu personagem</h2>
-              {heroes.length > 0 && <button type="button" onClick={() => setCustom(false)} className="btn btn-ghost -ml-4">Ver os heróis prontos</button>}
+              {(ready.length > 0 || mine.length > 0) && <button type="button" onClick={() => setCustom(false)} className="btn btn-ghost -ml-4">Escolher da lista</button>}
             </div>
             {questionFields}
             <CharacterCreator campaignSummary={campaign} onCreate={create} />

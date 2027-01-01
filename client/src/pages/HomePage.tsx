@@ -40,7 +40,7 @@ const Section: React.FC<{ title: string; to?: string; children: React.ReactNode 
   <section className="mt-14">
     <div className="mb-5 flex items-baseline justify-between gap-4">
       <h2 className="text-3xl">{title}</h2>
-      {to && <Link to={to} className="text-sm font-semibold text-lamp hover:text-lamp-soft">Ver todas</Link>}
+      {to && <Link to={to} className="shrink-0 text-sm font-semibold text-lamp hover:text-lamp-soft">Ver todas</Link>}
     </div>
     {children}
   </section>
@@ -59,8 +59,9 @@ export const HomePage: React.FC = () => {
     <>
       {featured ? (
         <section className="relative isolate flex min-h-[34rem] items-end overflow-hidden lg:min-h-[38rem]">
-          <CoverArt scene={featured.coverScene} imageUrl={featured.coverImageUrl} alive className="absolute inset-0 -z-10 size-full" />
-          <div className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/70 to-night/5" />
+          <CoverArt scene={featured.coverScene} imageUrl={featured.coverImageUrl} alive className="absolute inset-y-0 right-0 -z-10 h-full w-full lg:w-[68%]" />
+          <div className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/60 to-transparent lg:via-night/10 lg:via-40%" />
+          <div className="absolute inset-y-0 left-[32%] -z-10 hidden w-[30%] bg-gradient-to-r from-night to-transparent lg:block" />
           <div className="mx-auto w-full max-w-7xl px-4 pb-12 sm:px-6">
             <p className="text-sm font-semibold text-lamp-soft">História de hoje</p>
             <h1 className="mt-2 max-w-3xl text-5xl leading-[0.95] text-white sm:text-7xl">{featured.title}</h1>

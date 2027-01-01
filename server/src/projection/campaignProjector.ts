@@ -1,8 +1,11 @@
 import type {
   CampaignSummaryInfo,
   Character,
+  CombatInitiativeEntry,
   CombatState,
   DiceRollRequest,
+  DieType,
+  EnemyHealthStatus,
   GameEvent,
   MapNode,
   MapRoute,
@@ -10,6 +13,8 @@ import type {
   Player,
   PublicNPC,
   TacticalMapState,
+  TacticalTileType,
+  TacticalTokenView,
   WorldMapState,
 } from '@rpg/shared';
 import { attitudeFromRelationship } from '../engine/rules.js';
@@ -33,6 +38,9 @@ export interface PublicCharacterDTO {
   readonly playerId: string;
   readonly name: string;
   readonly className: string;
+  /** Mesmo valor de className, com o nome que a tela usa. */
+  readonly archetype: string;
+  readonly avatarColor?: string;
   readonly level: number;
   readonly hpCurrent: number;
   readonly hpMax: number;
@@ -76,12 +84,23 @@ export interface AdminCharacterDTO extends PublicCharacterDTO {
   readonly abilities?: readonly string[];
 }
 
+export interface PublicEventMetadataDTO {
+  readonly total?: number;
+  readonly natural?: number;
+  readonly dc?: number;
+  readonly die?: string;
+  readonly degree?: string;
+  readonly reason?: string;
+  readonly audioUrl?: string;
+}
+
 export interface PublicEventDTO {
   readonly id: string;
   readonly type: string;
   readonly actorName?: string;
   readonly content: string;
   readonly createdAt: string;
+  readonly metadata?: PublicEventMetadataDTO;
 }
 
 export interface PlayerEventDTO extends PublicEventDTO {
@@ -89,7 +108,7 @@ export interface PlayerEventDTO extends PublicEventDTO {
   readonly targetPlayerId?: string;
 }
 
-export interface AdminEventMetadataDTO {
+export interface AdminEventMetadataDTO extends PublicEventMetadataDTO {
   readonly rollTotal?: number;
   readonly dc?: number;
   readonly attribute?: string;
@@ -114,14 +133,19 @@ export interface PublicDiceRequestDTO {
 export interface PlayerDiceRequestDTO extends PublicDiceRequestDTO {
   readonly targetPlayerId: string;
   readonly dc?: number;
+  readonly die: DieType;
+  readonly skill?: string;
+  readonly advantage: boolean;
+  readonly disadvantage: boolean;
+  readonly isPrivate: boolean;
 }
-
-export type EnemyHealthStatus = 'healthy' | 'wounded' | 'critical' | 'down';
 
 export interface PublicCombatDTO {
   readonly active: boolean;
   readonly round: number;
   readonly currentTurnName?: string;
+  readonly currentTurnIndex: number;
+  readonly initiativeOrder: readonly CombatInitiativeEntry[];
   readonly playerParticipants: readonly { id: string; name: string; hpCurrent: number; hpMax: number }[];
   readonly enemyParticipants: readonly { id: string; name: string; status: EnemyHealthStatus }[];
 }
@@ -141,6 +165,11 @@ export interface PublicTacticalMapDTO {
     y: number;
     kind: 'player' | 'enemy' | 'object';
   }[];
+  readonly title: string;
+  readonly width: number;
+  readonly height: number;
+  readonly tiles: readonly (readonly TacticalTileType[])[];
+  readonly tokens: readonly TacticalTokenView[];
 }
 
 export interface CampaignSummaryDTO {
@@ -278,6 +307,8 @@ function toPublicCharacterDTO(ch: Character): PublicCharacterDTO {
     playerId: String(ch.playerId),
     name: String(ch.name),
     className: String(ch.archetype ?? ''),
+    archetype: String(ch.archetype ?? ''),
+    ...(ch.avatarColor ? { avatarColor: String(ch.avatarColor) } : {}),
     level: Number(ch.level ?? 1),
     hpCurrent: Number(ch.hpCurrent ?? 0),
     hpMax: Number(ch.hpMax ?? 0),
@@ -340,13 +371,28 @@ function toAdminCharacterDTO(
   };
 }
 
+/** Lista fechada do que a tela precisa de cada evento: o resultado de um teste e a voz da narração. */
+function toPublicEventMetadataDTO(e: GameEvent): PublicEventMetadataDTO | undefined {
+  const raw = e.metadata;
+  if (!raw) return undefined;
+  const out: Record<string, string | number> = {};
+  if (e.type === 'roll_result') {
+    for (const key of ['total', 'natural', 'dc'] as const) if (typeof raw[key] === 'number') out[key] = raw[key];
+    for (const key of ['die', 'degree', 'reason'] as const) if (typeof raw[key] === 'string') out[key] = raw[key];
+  }
+  if (typeof raw.audioUrl === 'string') out.audioUrl = raw.audioUrl;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function toPublicEventDTO(e: GameEvent): PublicEventDTO {
+  const publicMetadata = toPublicEventMetadataDTO(e);
   return {
     id: String(e.id),
     type: String(e.type),
     ...(e.actorName ? { actorName: String(e.actorName) } : {}),
     content: String(e.content),
     createdAt: String(e.createdAt),
+    ...(publicMetadata ? { metadata: publicMetadata } : {}),
   };
 }
 
@@ -382,6 +428,11 @@ function toPlayerDiceRequestDTO(d: DiceRollRequest): PlayerDiceRequestDTO {
     ...toPublicDiceRequestDTO(d),
     targetPlayerId: String(d.targetPlayerId),
     ...(typeof d.dc === 'number' ? { dc: d.dc } : {}),
+    die: d.die,
+    ...(d.skill ? { skill: String(d.skill) } : {}),
+    advantage: Boolean(d.advantage),
+    disadvantage: Boolean(d.disadvantage),
+    isPrivate: Boolean(d.isPrivate),
   };
 }
 
@@ -421,6 +472,14 @@ function toPublicCombatDTO(
     active: Boolean(combat.active),
     round: Number(combat.round ?? 1),
     ...(current?.name ? { currentTurnName: String(current.name) } : {}),
+    currentTurnIndex: Number(combat.currentTurnIndex ?? 0),
+    initiativeOrder: combat.initiativeOrder.map((e) => ({
+      tokenId: String(e.tokenId),
+      name: String(e.name),
+      kind: e.kind,
+      initiative: Number(e.initiative),
+      ...(e.playerId ? { playerId: String(e.playerId) } : {}),
+    })),
     playerParticipants,
     enemyParticipants,
   };
@@ -514,25 +573,42 @@ function toProjectedWorldMapDTO(worldMap: WorldMapState, fallbackScene: string):
 
 function toPublicTacticalMapDTO(map: TacticalMapState | undefined, includeHiddenEnemies: boolean): PublicTacticalMapDTO | undefined {
   if (!map) return undefined;
-  const visibleTokens = (map.tokens ?? [])
-    .filter((t) => {
-      if (includeHiddenEnemies) return true;
-      const hidden = Boolean((t as unknown as { hidden?: boolean }).hidden);
-      return !hidden;
-    })
-    .map((t) => ({
+  const shown = (map.tokens ?? []).filter((t) => {
+    if (includeHiddenEnemies) return true;
+    return !(t as unknown as { hidden?: boolean }).hidden;
+  });
+  const visibleTokens = shown.map((t) => ({
       id: String(t.id),
       label: String(t.name),
       x: Number(t.x),
       y: Number(t.y),
       kind: (t.kind === 'npc' ? 'object' : t.kind) as 'player' | 'enemy' | 'object',
     }));
+  // A vida exata e a defesa dos inimigos ficam com o anfitrião; o jogador recebe só o estado aparente.
+  const tokens = shown.map((t): TacticalTokenView => ({
+    id: String(t.id),
+    name: String(t.name),
+    kind: t.kind,
+    x: Number(t.x),
+    y: Number(t.y),
+    color: String(t.color),
+    avatarInitials: String(t.avatarInitials),
+    status: classifyEnemyHealth(Number(t.hpCurrent), Number(t.hpMax)),
+    ...(t.kind === 'player' || includeHiddenEnemies
+      ? { hpCurrent: Number(t.hpCurrent), hpMax: Number(t.hpMax), defense: Number(t.defense) }
+      : {}),
+  }));
 
   return {
     name: String(map.title),
     gridWidth: Number(map.width),
     gridHeight: Number(map.height),
     visibleTokens,
+    title: String(map.title),
+    width: Number(map.width),
+    height: Number(map.height),
+    tiles: map.tiles,
+    tokens,
   };
 }
 
@@ -573,6 +649,7 @@ export class CampaignReadModelProjector {
       const publicEvents = allEvents.filter((e) => e.visibility === 'public').map(toPublicEventDTO);
       // Rolagens privadas (não públicas) nunca entram na PublicCampaignView
       const publicDice = diceRequests
+        .filter((d) => !d.isPrivate)
         .filter((d) => !(d as unknown as { privateToPlayer?: boolean }).privateToPlayer && !d.targetPlayerId)
         .map(toPublicDiceRequestDTO);
       return {
@@ -607,9 +684,9 @@ export class CampaignReadModelProjector {
           ...(e.visibility === 'private' && e.targetPlayerId ? { targetPlayerId: String(e.targetPlayerId) } : {}),
         }));
 
-      const playerDice: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO> = diceRequests.map((d) =>
-        d.targetPlayerId === viewerPlayerId ? toPlayerDiceRequestDTO(d) : toPublicDiceRequestDTO(d)
-      );
+      const playerDice: Array<PublicDiceRequestDTO | PlayerDiceRequestDTO> = diceRequests
+        .filter((d) => !d.isPrivate || d.targetPlayerId === viewerPlayerId)
+        .map((d) => (d.targetPlayerId === viewerPlayerId ? toPlayerDiceRequestDTO(d) : toPublicDiceRequestDTO(d)));
 
       return {
         viewKind: 'player',
@@ -657,7 +734,7 @@ export class CampaignReadModelProjector {
           ...toPublicEventDTO(e),
           visibility: e.visibility as 'public' | 'party' | 'private' | 'gm_only',
           ...(e.targetPlayerId ? { targetPlayerId: String(e.targetPlayerId) } : {}),
-          ...(meta ? { metadata: meta } : {}),
+          ...(meta ? { metadata: { ...toPublicEventMetadataDTO(e), ...meta } } : {}),
         };
       });
 

@@ -4,6 +4,7 @@ import { Compass, MapPin } from 'lucide-react';
 
 interface WorldMapProps {
   worldMap: WorldMapState;
+  onTravel?: (placeName: string) => void;
 }
 
 const NODE_EMOJI: Record<MapNode['type'], string> = {
@@ -17,7 +18,7 @@ const NODE_EMOJI: Record<MapNode['type'], string> = {
   landmark: '📍',
 };
 
-export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
+export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
   const [selectedNode, setSelectedNode] = useState<MapNode | null>(
     worldMap.nodes.find((n) => n.id === worldMap.partyNodeId) ?? worldMap.nodes[0] ?? null
   );
@@ -29,10 +30,10 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
         <div className="bg-gradient-to-r from-[#2c2113] via-[#3a2b18] to-[#2c2113] px-4 py-2 flex items-center justify-between border-b border-[#b79452]/50">
           <div className="flex items-center gap-2">
             <Compass className="w-4 h-4 text-lamp-soft" />
-            <span className="font-display text-sm font-bold text-lamp-soft">{worldMap.title}</span>
+            <span className="font-display text-base font-semibold text-lamp-soft">{worldMap.title}</span>
           </div>
-          <span className="text-xs uppercase tracking-widest text-[#d4be8d]">
-            {worldMap.nodes.filter((n) => n.discovered).length}/{worldMap.nodes.length} Descobertos
+          <span className="text-sm text-[#d4be8d]">
+            {worldMap.nodes.filter((n) => n.discovered).length}/{worldMap.nodes.length} lugares
           </span>
         </div>
 
@@ -146,16 +147,6 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
                   <text x="0" y="6" textAnchor="middle" fontSize="18" fill="#dfd0ad" fontWeight="bold">
                     ?
                   </text>
-                  <text
-                    x="0"
-                    y="38"
-                    textAnchor="middle"
-                    fontSize="13"
-                    fontWeight="600"
-                    fill="#5a4a35"
-                  >
-                    Desconhecido
-                  </text>
                 </g>
               );
             }
@@ -189,25 +180,19 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
                 <text x="0" y="8" textAnchor="middle" fontSize="22">
                   {NODE_EMOJI[node.type] || '📍'}
                 </text>
-                <rect
-                  x="-76"
-                  y="30"
-                  width="152"
-                  height="24"
-                  rx="6"
-                  fill="#2c2113"
-                  opacity="0.88"
-                />
                 <text
                   x="0"
-                  y="46"
-                  textAnchor="middle"
-                  fontSize="13"
-                  fontWeight="700"
-                  fill="#f4e6c8"
-                  fontFamily="inherit"
+                  y="72"
+                  textAnchor={node.x < 180 ? 'start' : node.x > 820 ? 'end' : 'middle'}
+                  fontSize="34"
+                  fontWeight="600"
+                  fill="#33240f"
+                  stroke="#eadcba"
+                  strokeWidth="8"
+                  paintOrder="stroke"
+                  fontFamily="Grenze, Georgia, serif"
                 >
-                  {node.name.length > 20 ? `${node.name.slice(0, 18)}…` : node.name}
+                  {node.name.length > 24 ? `${node.name.slice(0, 22)}…` : node.name}
                 </text>
                 {isPartyHere && (
                   <g transform="translate(18, -24)">
@@ -239,6 +224,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
               )}
             </div>
             <p className="text-xs text-slate-300 mt-1 leading-relaxed">{selectedNode.description}</p>
+            {onTravel && selectedNode.discovered && selectedNode.id !== worldMap.partyNodeId && (
+              <button type="button" onClick={() => onTravel(selectedNode.name)} className="btn btn-primary mt-3">Viajar para cá</button>
+            )}
           </div>
         </div>
       )}

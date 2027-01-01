@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ImagePlus, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
-  ARCHETYPES, COVER_SCENES, STORY_GENRES, STORY_LENGTHS,
+  ARCHETYPES, COVER_SCENES, STORY_GENRES, STORY_LENGTHS, VISUAL_STYLES,
   type CoverScene, type StoryHero, type StoryNpc, type StoryTemplate,
 } from '@rpg/shared';
 import { api, asHost, errorText, storage } from '../lib/api';
@@ -178,6 +178,7 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
               <Field id="length" label="Duração"><select id="length" value={draft.length} onChange={(e) => set('length', e.target.value as Draft['length'])} className="field">{STORY_LENGTHS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}</select></Field>
               <Field id="tone" label="Tom"><input id="tone" maxLength={80} value={draft.tone} onChange={(e) => set('tone', e.target.value)} placeholder="Tenso, com humor seco" className="field" /></Field>
               <Field id="scene" label="Desenho da capa"><select id="scene" value={draft.coverScene} onChange={(e) => set('coverScene', e.target.value as CoverScene)} className="field">{COVER_SCENES.map((c) => <option key={c} value={c}>{SCENE_LABEL[c]}</option>)}</select></Field>
+              <Field id="style" label="Estilo das ilustrações"><select id="style" value={draft.visualStyle ?? ''} onChange={(e) => set('visualStyle', e.target.value)} className="field"><option value="">Combina com o tema</option>{VISUAL_STYLES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}</select></Field>
             </div>
           </div>
         </div>

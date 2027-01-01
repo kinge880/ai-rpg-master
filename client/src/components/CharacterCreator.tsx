@@ -10,7 +10,6 @@ import {
   scoreToModifier,
 } from '@rpg/shared';
 import {
-  BookOpen,
   Check,
   HelpCircle,
   Image as ImageIcon,
@@ -28,6 +27,7 @@ interface CharacterCreatorProps {
     title: string;
     theme: string;
     publicBriefing?: string;
+    visualStyle?: string;
   };
   onCreate: (payload: {
     name: string;
@@ -118,6 +118,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
           archetype: selectedArchetype.name,
           appearance: appearance || 'capa de viagem e olhar determinado',
           theme: campaignSummary?.theme || 'Fantasia Sombria',
+          visualStyle: campaignSummary?.visualStyle,
         }),
       });
       if (res.ok) {
@@ -195,20 +196,6 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4 pb-10">
-      {/* Campaign Summary Card */}
-      {campaignSummary && (
-        <div className="rounded-2xl bg-gradient-to-br from-raised to-panel border border-lamp/45 p-4 shadow-lg">
-          <div className="flex items-center gap-2 text-lamp text-xs font-bold uppercase tracking-widest">
-            <BookOpen className="w-3.5 h-3.5" /> Sobre Esta Mesa · {campaignSummary.theme}
-          </div>
-          <h2 className="font-display text-lg text-lamp-soft mt-1">{campaignSummary.title}</h2>
-          <p className="text-xs text-slate-200 mt-1.5 leading-relaxed">
-            {campaignSummary.publicBriefing ||
-              'Prepare seu personagem! As sugestões da IA abaixo já consideram o estilo desta campanha.'}
-          </p>
-        </div>
-      )}
-
       {/* Full AI Auto-Generation Banner */}
       <div className="rounded-2xl bg-panel border border-lamp/35 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -494,7 +481,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
         <UserPlus className="w-4 h-4" />
         {remaining !== 0
           ? `Ajuste os atributos para 84 pontos (${totalUsed}/84)`
-          : 'Confirmar Ficha e Marcar Pronto'}
+          : 'Entrar na história'}
       </button>
     </form>
   );

@@ -3,6 +3,7 @@ import type { PlayMode, RoomStoryInfo } from '@rpg/shared';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
 import type { GameDatabase } from '../db/database.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
+import { illustrateScene } from '../media/sceneIllustrator.js';
 import type { RoomManager } from '../rooms/roomManager.js';
 import { startStory } from '../library/startStory.js';
 import { draftStory, type DraftRequest } from '../library/storyDraft.js';
@@ -108,18 +109,13 @@ export function registerLibraryRoutes(
     const campaign = startStory(db, store, story, mode, body.solo === true);
 
     if (!story.coverImageUrl && story.imagePrompt && imageGen) {
-      const cfg = db.getInternalAIConfig();
-      if (cfg.imageProvider !== 'off') {
-        imageGen
-          .generateSceneImage(story.imagePrompt, cfg)
-          .then((url) => {
-            // A mesa pode já ter avançado de cena enquanto a imagem era gerada.
-            if (!url || db.getCampaignById(campaign.id)?.sceneImageUrl) return;
-            db.updateCampaignMeta(campaign.id, { sceneImageUrl: url });
-            rooms.broadcastStateSync(campaign.id);
-          })
-          .catch(() => {});
-      }
+      illustrateScene(
+        db,
+        imageGen,
+        campaign.id,
+        async () => ({ prompt: story.imagePrompt, seedKey: campaign.id }),
+        () => rooms.broadcastStateSync(campaign.id)
+      ).catch(() => {});
     }
     return reply.code(201).send(campaign);
   });

@@ -196,6 +196,32 @@ export interface TacticalToken {
   conditions?: string[];
 }
 
+export type EnemyHealthStatus = 'healthy' | 'wounded' | 'critical' | 'down';
+
+/** O que a tela recebe de cada peça. Números de inimigos só chegam ao anfitrião. */
+export interface TacticalTokenView {
+  id: string;
+  name: string;
+  kind: TacticalToken['kind'];
+  x: number;
+  y: number;
+  color: string;
+  avatarInitials: string;
+  /** Estado aparente, calculado pelo servidor ao enviar para a tela. */
+  status?: EnemyHealthStatus;
+  hpCurrent?: number;
+  hpMax?: number;
+  defense?: number;
+}
+
+export interface TacticalMapView {
+  title: string;
+  width: number;
+  height: number;
+  tiles: TacticalTileType[][];
+  tokens: TacticalTokenView[];
+}
+
 export interface TacticalMapState {
   title: string;
   width: number;
@@ -320,7 +346,7 @@ export interface CampaignPublicState {
   myCharacter?: Character;
   publicNpcs: PublicNPC[];
   worldMap: WorldMapState;
-  tacticalMap?: TacticalMapState;
+  tacticalMap?: TacticalMapView;
   combat?: CombatState;
   explorationRound?: ExplorationRoundState;
   pendingRolls: DiceRollRequest[];

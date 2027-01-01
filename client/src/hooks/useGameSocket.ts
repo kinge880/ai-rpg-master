@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type { AttributeKey, CampaignPublicState, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
+import { getHostPin } from '../lib/api';
 
 interface UseGameSocketOptions {
   campaignId?: string;
@@ -29,6 +30,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
         campaignId: opts.campaignId,
         playerToken: opts.playerToken,
         admin: opts.admin,
+        adminToken: opts.admin ? getHostPin() || undefined : undefined,
       },
       reconnection: true,
       reconnectionAttempts: Infinity,

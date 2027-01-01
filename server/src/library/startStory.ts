@@ -23,6 +23,7 @@ export function startStory(
 
   db.updateCampaignMeta(campaign.id, {
     playMode: mode,
+    visualStyle: story.visualStyle,
     phase: solo ? 'active' : 'char_creation',
     currentScene: story.openingScene,
     atmosphere: story.tone,

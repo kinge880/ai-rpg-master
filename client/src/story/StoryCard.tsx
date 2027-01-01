@@ -13,7 +13,7 @@ export const StoryCard: React.FC<{ story: PublicStory; className?: string }> = (
         imageUrl={story.coverImageUrl}
         className="size-full transition-transform duration-500 group-hover:scale-105"
       />
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-night via-night/80 to-transparent px-4 pt-20 pb-4">
+      <div className="absolute -inset-x-px -bottom-px bg-gradient-to-t from-night via-night/80 to-transparent px-4 pt-20 pb-4">
         <h3 className="text-2xl leading-none text-white">{story.title}</h3>
       </div>
       {story.source === 'criada' && (

@@ -1,44 +1,35 @@
-import React, { useEffect, useState } from 'react';
-import { JoinPage } from './pages/JoinPage';
-import { PlayerApp } from './pages/PlayerApp';
+import React from 'react';
+import { RouterProvider, useRouter } from './lib/router';
+import { HostPinPrompt } from './lib/ui';
 import { AdminPanel } from './pages/AdminPanel';
-import { VisualPrototype } from './pages/VisualPrototype';
+import { ExplorePage } from './pages/ExplorePage';
+import { HomePage } from './pages/HomePage';
+import { PlayerApp } from './pages/PlayerApp';
+import { StoryPage } from './pages/StoryPage';
+import { StudioPage } from './pages/StudioPage';
+import { TablesPage } from './pages/TablesPage';
+import { SiteLayout } from './story/SiteLayout';
 
-export function App() {
-  const [path, setPath] = useState(() => window.location.pathname);
+const Routes: React.FC = () => {
+  const { path } = useRouter();
+  const [section, param] = path.split('/').filter(Boolean).map(decodeURIComponent);
 
-  useEffect(() => {
-    const onPop = () => setPath(window.location.pathname);
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  if (section === 'play' && param) return <PlayerApp key={param} roomCode={param} />;
+  if (section === 'admin') return <AdminPanel />;
 
-  const navigate = (nextPath: string) => {
-    if (nextPath !== window.location.pathname) {
-      window.history.pushState({}, '', nextPath);
-      setPath(nextPath);
-    }
-  };
+  let page = <HomePage />;
+  if (section === 'explorar') page = <ExplorePage />;
+  else if (section === 'historia' && param) page = <StoryPage key={param} id={param} />;
+  else if (section === 'criar') page = <StudioPage key={param ?? 'nova'} storyId={param} />;
+  else if (section === 'mesas') page = <TablesPage />;
+  return <SiteLayout>{page}</SiteLayout>;
+};
 
-  if (path.startsWith('/admin')) {
-    return <AdminPanel onNavigate={navigate} />;
-  }
-
-  if (path.startsWith('/preview')) {
-    return <VisualPrototype onNavigate={navigate} />;
-  }
-
-  if (path.startsWith('/play/')) {
-    const roomCode = path.replace('/play/', '').split('/')[0] || '';
-    return <PlayerApp roomCode={roomCode} onNavigate={navigate} />;
-  }
-
-  return (
-    <JoinPage
-      onJoined={(code) => navigate(`/play/${code}`)}
-      onNavigate={navigate}
-    />
-  );
-}
+export const App: React.FC = () => (
+  <RouterProvider>
+    <Routes />
+    <HostPinPrompt />
+  </RouterProvider>
+);
 
 export default App;

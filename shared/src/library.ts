@@ -70,6 +70,8 @@ export interface StoryTemplate {
   length: StoryLength;
   coverScene: CoverScene;
   coverImageUrl?: string;
+  /** Id de VISUAL_STYLES ou descrição livre; vazio deduz do tema. */
+  visualStyle?: string;
   premise: string;
   contentLimits: string;
   openingScene: string;

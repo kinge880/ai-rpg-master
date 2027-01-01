@@ -74,6 +74,7 @@ export function normalizeStory(
     length: STORY_LENGTHS.find((l) => l.id === r.length)?.id ?? 'media',
     coverScene: COVER_SCENES.find((c) => c === r.coverScene) ?? 'castelo',
     coverImageUrl: /^(\/media\/|https:\/\/)/.test(text(r.coverImageUrl, 2000)) ? text(r.coverImageUrl, 2000) : undefined,
+    visualStyle: text(r.visualStyle, 200) || undefined,
     contentLimits: text(r.contentLimits, 400),
     openingScene: text(r.openingScene, 100) || 'Capítulo I',
     openingNarration: text(r.openingNarration, 3000),

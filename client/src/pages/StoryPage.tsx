@@ -94,8 +94,9 @@ export const StoryPage: React.FC<{ id: string }> = ({ id }) => {
   return (
     <article>
       <header className="relative isolate flex min-h-[30rem] items-end overflow-hidden">
-        <CoverArt scene={story.coverScene} imageUrl={story.coverImageUrl} alive className="absolute inset-0 -z-10 size-full" />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/65 to-transparent" />
+        <CoverArt scene={story.coverScene} imageUrl={story.coverImageUrl} alive className="absolute inset-y-0 right-0 -z-10 h-full w-full lg:w-[68%]" />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/60 to-transparent lg:via-night/10 lg:via-40%" />
+        <div className="absolute inset-y-0 left-[32%] -z-10 hidden w-[30%] bg-gradient-to-r from-night to-transparent lg:block" />
         <div className="mx-auto w-full max-w-6xl px-4 pb-10 sm:px-6">
           <h1 className="max-w-3xl text-5xl leading-[0.95] text-white sm:text-7xl">{story.title}</h1>
           <p className="mt-4 max-w-2xl font-story text-lg text-slate-100">{story.tagline}</p>

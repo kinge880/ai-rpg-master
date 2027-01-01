@@ -369,7 +369,7 @@ describe('Autoridade do servidor — mesa em tempo real', () => {
     const provider: AIProvider = {
       name: 'mock',
       async generate({ messages, toolChoice }) {
-        if (toolChoice === 'judge_actions') return { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
+        if (toolChoice === 'judge_actions' || toolChoice === 'update_backstage') return { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
         prompts.push(messages[messages.length - 1].content);
         if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
         const afterTool = messages[messages.length - 1].role === 'tool';

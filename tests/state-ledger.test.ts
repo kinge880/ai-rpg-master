@@ -30,7 +30,7 @@ function table(story: Step[], reports: unknown[][] = []) {
     name: 'fake',
     async generate(req) {
       const base = { inputTokens: 1, outputTokens: 1 };
-      if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
+      if (req.toolChoice === 'judge_actions' || req.toolChoice === 'update_backstage') return { ...base, text: '', toolCalls: [] };
       if (req.toolChoice === LEDGER_TOOL.name) {
         const changes = reports[Math.min(r++, reports.length - 1)] ?? [];
         return { ...base, text: '', toolCalls: [{ id: `l${r}`, name: LEDGER_TOOL.name, arguments: { changes } }] };

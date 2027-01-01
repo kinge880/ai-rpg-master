@@ -53,7 +53,9 @@ npm.cmd run evolution:comparar -- --antes antes --depois atual --as-cegas
 start tests\evolution\reports\painel.html
 ```
 
-Cada situação faz de 4 a 12 pedidos à IA. Se a NVIDIA limitar, o jogo troca de chave sozinho.
+O tempo medido vai da ação até a cena publicada: os bastidores (plano, mapa, memória e sugestões) rodam depois e não contam. Na janela do servidor, cada cena escreve uma linha `[Mestre]` com o tempo, o começo e os tokens de cada etapa.
+
+Cada situação faz de 5 a 15 pedidos à IA. Se a NVIDIA limitar, o jogo troca de chave sozinho.
 
 ## O que conta
 

@@ -18,11 +18,19 @@ export interface SceneFacts {
 export const SCENE_FACTS_SCHEMA = {
   actors: {
     type: 'array',
-    description: 'TODOS que falam ou fazem algo por vontade própria na narração, personagens e NPCs. Não liste quem só é descrito, sente o ambiente, é lembrado ou aparece como corpo ou fantasma.',
+    description: 'Só quem está em NÃO PODEM AGIR e mesmo assim aparece na narração agindo. Quase sempre vazio.',
     items: {
       type: 'object',
-      properties: { name: { type: 'string' }, evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' } },
-      required: ['name', 'evidence'],
+      properties: {
+        name: { type: 'string' },
+        evidence: { type: 'string', description: 'Trecho de até 10 palavras copiado literalmente da narração.' },
+        what: {
+          type: 'string',
+          enum: ['fala', 'faz_algo', 'parado_ou_sem_reagir', 'sofre_algo', 'so_citado'],
+          description: 'O que o trecho mostra: fala ou faz_algo (até um gesto ou olhar) é agir. Corpo imóvel, golpe sofrido, lembrança ou citação não é.',
+        },
+      },
+      required: ['name', 'evidence', 'what'],
     },
   },
   rolls: {
@@ -70,7 +78,7 @@ export function readSceneFacts(payload: Record<string, unknown> | undefined, nar
   if (!payload || !Array.isArray(payload.actors)) return undefined;
   const grounded = (r: Record<string, unknown>) => isGrounded(text(r.evidence), narration);
   return {
-    actors: rows(payload.actors).filter(grounded).map((r) => ({ name: text(r.name), evidence: text(r.evidence) })).filter((r) => r.name),
+    actors: rows(payload.actors).filter((r) => !['parado_ou_sem_reagir', 'sofre_algo', 'so_citado'].includes(text(r.what))).filter(grounded).map((r) => ({ name: text(r.name), evidence: text(r.evidence) })).filter((r) => r.name),
     rolls: rows(payload.rolls)
       .filter(grounded)
       .map((r) => ({ character: text(r.character), reason: text(r.reason).slice(0, 80) || 'Teste', attribute: text(r.attribute) || undefined, dc: Math.max(8, Math.min(22, Number(r.dc) || 13)), evidence: text(r.evidence) }))
@@ -121,11 +129,11 @@ export function confrontFacts(
     const hero = pick(state.characters, a.name);
     if (!hero) {
       const npc = pick(state.npcs, a.name);
-      if (npc?.status === 'dead') out.push({ kind: 'npcContinuity', text: `${npc.name} está morto e não pode agir nem falar: "${a.evidence}".` });
+      if (npc?.status === 'dead') out.push({ kind: 'npcContinuity', text: `${npc.name} está morto e não pode agir nem falar: "${a.evidence}".`, sentence: sentenceOf(a.evidence) });
       continue;
     }
     const stuck = activeConditions(hero).filter((c) => c.cannotAct).map((c) => c.name);
-    if (stuck.length > 0) out.push({ kind: 'state', text: `${hero.name} está ${stuck.join(', ')} e não pode agir: "${a.evidence}".` });
+    if (stuck.length > 0) out.push({ kind: 'state', text: `${hero.name} está ${stuck.join(', ')} e não pode agir: "${a.evidence}".`, sentence: sentenceOf(a.evidence) });
     else if (state.silent.includes(hero.name)) {
       const sentence = sentenceOf(a.evidence);
       if (!sentence?.trim().endsWith('?')) out.push({ kind: 'agency', text: `${hero.name} não declarou nada nesta rodada e a narração o fez agir: "${a.evidence}". Retire essa parte.`, sentence });

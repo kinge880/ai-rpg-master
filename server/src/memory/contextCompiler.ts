@@ -218,7 +218,7 @@ export function compileGMContext(
   const plan = secrets.narrativePlan;
   const danger = plan.approachingDanger;
   const dangerLine = !danger
-    ? 'Perigo em aproximação: nenhum. Planeje um com `update_narrative_plan`.'
+    ? 'Perigo em aproximação: nenhum planejado.'
     : danger.triggered
     ? `Perigo "${danger.title}" já aconteceu. Explore as consequências e planeje o próximo.`
     : `Perigo em aproximação: ${danger.title} (${danger.progress}/${danger.maxProgress}): ${danger.description} | Pistas para evitar: ${(danger.preventionClues ?? []).join(' | ') || 'nenhuma'}`;

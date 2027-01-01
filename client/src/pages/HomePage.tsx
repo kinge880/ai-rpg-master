@@ -55,6 +55,11 @@ export const HomePage: React.FC = () => {
   const short = stories.filter((s) => s.length === 'curta' && s.id !== featured?.id);
   const long = stories.filter((s) => s.length !== 'curta' && s.id !== featured?.id);
 
+  const voices = stories.flatMap((story) => {
+    const character = story.characters.find((c) => c.line);
+    return character ? [{ story, character }] : [];
+  });
+
   return (
     <>
       {featured ? (
@@ -109,16 +114,17 @@ export const HomePage: React.FC = () => {
           </Section>
         )}
 
-        {featured && featured.characters.length > 0 && (
-          <Section title={`Quem espera por você em ${featured.title}`}>
-            <div className="grid gap-x-10 gap-y-8 md:grid-cols-3">
-              {featured.characters.slice(0, 3).map((c) => (
-                <figure key={c.name} className="border-t border-line pt-5">
-                  <blockquote className="font-story text-xl leading-snug text-slate-100 italic">“{c.line ?? c.summary}”</blockquote>
-                  <figcaption className="mt-3 text-sm text-slate-400">
-                    <span className="font-semibold text-slate-200">{c.name}</span>, {c.role.charAt(0).toLowerCase() + c.role.slice(1)}
-                  </figcaption>
-                </figure>
+        {voices.length > 0 && (
+          <Section title="Gente que você vai conhecer">
+            <div className="rail">
+              {voices.map(({ story, character }) => (
+                <Link key={story.id} to={`/historia/${story.id}`} className="group relative isolate flex h-72 w-64 shrink-0 flex-col justify-end overflow-hidden rounded-xl p-5 sm:w-72">
+                  <CoverArt scene={story.coverScene} imageUrl={story.coverImageUrl} className="absolute inset-0 -z-20 size-full transition-transform duration-500 group-hover:scale-105" />
+                  <span className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/85 to-night/20" />
+                  <span className="font-story text-lg leading-snug text-white italic">“{character.line}”</span>
+                  <span className="mt-3 font-display text-xl leading-tight font-semibold text-lamp-soft">{character.name}</span>
+                  <span className="text-sm text-slate-300">{character.role}, em {story.title}</span>
+                </Link>
               ))}
             </div>
           </Section>

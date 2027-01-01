@@ -19,6 +19,10 @@ const changeIcon = (content: string) => {
   return Sparkles;
 };
 
+/** Falas em destaque, para achar de relance quem disse o quê no meio da narração. */
+const withSpeech = (text: string): React.ReactNode[] =>
+  text.split(/("[^"\n]+"|“[^”\n]+”)/).map((part, i) => (i % 2 ? <span key={i} style={{ color: 'var(--story-speech)' }}>{part}</span> : part));
+
 /** Ilustração da cena. O desenho da história aparece até a imagem gerada terminar de carregar. */
 const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene }> = ({ title, imageUrl, cover }) => {
   const [ready, setReady] = useState<string>();
@@ -90,7 +94,7 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
             return (
               <div key={ev.id} ref={isLatest ? latestRef : undefined}>
                 {isLatest && <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />}
-                <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{ev.content}</p>
+                <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
                 {onListen && (
                   <button
                     type="button"

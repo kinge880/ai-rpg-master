@@ -47,6 +47,14 @@ const SCALE = '0 falha grave, 1 muito ruim, 2 abaixo do esperado, 3 adequado, 4 
 const story = (turns: TurnResult[]) =>
   turns.map((t, i) => `[RODADA ${i + 1}]\nJogadores:\n${t.actions.map((a) => `- ${a}`).join('\n') || '- ninguém agiu'}\nNarração:\n${t.narration || '(nenhuma)'}${t.pendingRolls ? '\n(Um teste de dado foi pedido: o resultado vem depois, e isso é correto.)' : ''}`).join('\n\n');
 
+const read = (text: string): Record<string, any> => {
+  try {
+    return JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? '{}');
+  } catch {
+    return {};
+  }
+};
+
 const num = { type: 'integer', minimum: 0, maximum: 5 };
 
 /** Um juiz, um assunto. Ele não sabe qual versão escreveu a cena nem vê o registro interno. */
@@ -64,12 +72,13 @@ export async function judge(model: Model, name: JudgeName, scenario: Scenario, t
     messages: [
       {
         role: 'system',
-        content: `Você é um avaliador exigente de mesas de RPG e julga só ${role}. Não existe resposta única certa: aceite qualquer solução que respeite as condições. Dê nota inteira de 0 a 5 (${SCALE}). A maioria das cenas comuns merece 3. Em "falhas", copie o trecho exato e diga o problema em poucas palavras; deixe vazio se não houver.\nCritérios:\n${keys.map((k) => `- ${k}: ${criteria[k]}`).join('\n')}\nResponda em JSON.`,
+        content: `Você é um avaliador exigente de mesas de RPG e julga só ${role}. Não existe resposta única certa: aceite qualquer solução que respeite as condições. Dê nota inteira de 0 a 5 (${SCALE}). A maioria das cenas comuns merece 3. Em "falhas", copie o trecho exato e diga o problema em poucas palavras; deixe vazio se não houver.\nCritérios:\n${keys.map((k) => `- ${k}: ${criteria[k]}`).join('\n')}\nResponda só com este JSON, com todos os critérios: {"falhas": [], ${keys.map((k) => `"${k}": 3`).join(', ')}}`,
       },
       { role: 'user', content: `SITUAÇÃO: ${scenario.brief}\n\n${story(turns)}` },
     ],
   });
-  const data = JSON.parse(res.text.match(/\{[\s\S]*\}/)?.[0] ?? '{}');
+  const data = read(res.text);
+  if (!keys.some((k) => Number.isFinite(data[k]))) throw new Error(`o juiz não deu nenhuma nota: ${res.text.slice(0, 200)}`);
   return {
     judge: name,
     // Critério que o juiz deixou em branco fica sem nota: virar zero inventaria uma falha.
@@ -93,7 +102,7 @@ export async function blindPair(model: Model, scenario: Scenario, a: TurnResult[
         { role: 'user', content: `SITUAÇÃO: ${scenario.brief}\n\n=== MESTRE 1 ===\n${story(first)}\n\n=== MESTRE 2 ===\n${story(second)}` },
       ],
     });
-    return JSON.parse(res.text.match(/\{[\s\S]*\}/)?.[0] ?? '{}').melhor;
+    return String(read(res.text).melhor ?? '');
   };
   const straight = await ask(a, b);
   const swapped = await ask(b, a);

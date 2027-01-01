@@ -154,10 +154,20 @@ export async function scoreReport(report: Report): Promise<void> {
   const referee = await openModel('JUDGE', HERE);
   if (!referee) return;
   report.judge = referee.label;
+  report.judgeErrors = [];
   for (const run of report.runs) {
     const scenario = SCENARIOS.find((s) => s.id === run.id)!;
     run.scores = [];
-    for (const name of scenario.judges) run.scores.push(await judge(referee, name, scenario, run.turns));
+    for (const name of scenario.judges) {
+      // Um juiz que falha não pode apagar o resto da rodada.
+      try {
+        run.scores.push(await judge(referee, name, scenario, run.turns));
+      } catch (err) {
+        const why = `${run.id} s${run.seed}, juiz de ${name}: ${err instanceof Error ? err.message : err}`;
+        (report.judgeErrors ??= []).push(why);
+        console.error(`Sem nota em ${why}`);
+      }
+    }
     report.summary = summarize(report.runs);
     save(`${report.label}.json`, report);
   }

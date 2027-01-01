@@ -300,6 +300,20 @@ describe('Provedor NVIDIA com ferramenta obrigatória', () => {
     expect(choices).toEqual([{ type: 'function', function: { name: LEDGER_TOOL.name } }, 'auto']);
     expect(db.listKeyPool('nvidia')[0].cooldownUntil).toBeFalsy();
   });
+
+  it('formato obrigatório vai no pedido, e some se o modelo o recusar', async () => {
+    const db = new GameDatabase(':memory:');
+    db.addKeyToPool('nvidia', 'chave-teste', 'nvapi-teste');
+    const bodies: Array<Record<string, any>> = [];
+    vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return bodies.at(-1)!.response_format ? new Response('unsupported', { status: 400 }) : new Response(JSON.stringify({ choices: [{ message: { content: '{"nota":3}' } }] }));
+    });
+    const res = await new RotatingNvidiaProvider(db).generate({ model: 'juiz', messages: [], schema: { type: 'object' }, maxTokens: 500 });
+    expect(res.text).toBe('{"nota":3}');
+    expect(bodies[0]).toMatchObject({ max_tokens: 500, response_format: { type: 'json_schema', json_schema: { schema: { type: 'object' } } }, chat_template_kwargs: { enable_thinking: false } });
+    expect(bodies[1].chat_template_kwargs).toBeUndefined();
+  });
 });
 
 describe('Dados malformados do Mestre', () => {

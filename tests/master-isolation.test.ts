@@ -30,7 +30,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
     ids[name] = p.id;
     db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: p.id, name, archetypeId: 'vanguard', race: 'Humano', backstory: `Passado de ${name}: matou o próprio capitão.` }));
   }
-  const seen = { master: [] as string[], narrator: [] as string[], ledger: [] as string[], backstage: [] as string[] };
+  const seen = { master: [] as string[], narrator: [] as string[], ledger: [] as string[], script: [] as string[], backstage: [] as string[] };
   let read: object = {};
   const next = <T>(list: T[]) => (list.length > 1 ? list.shift()! : list[0]);
   ai.registerCustomProvider('mock', {
@@ -39,6 +39,12 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
       if (req.toolChoice === 'judge_actions') return base;
+      // O roteiro sai junto com as regras: os dois pedidos leem a mesma entrada.
+      if (req.toolChoice === BRIEF_TOOL.name) {
+        seen.script.push(all);
+        const own = script.master[0];
+        return { ...base, text: own.text ?? '', toolCalls: (own.tools ?? []).filter(([name]) => name === BRIEF_TOOL.name).map(([name, args]) => ({ id: 'r', name, arguments: args })) };
+      }
       if (req.toolChoice === 'update_backstage') {
         seen.backstage.push(all);
         return { ...base, toolCalls: [{ id: 'b', name: req.toolChoice, arguments: { ...read, ...script.backstage } }] };
@@ -55,7 +61,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
       }
       seen.master.push(all);
       const r = next(script.master);
-      return { ...base, text: r.text ?? '', toolCalls: (r.tools ?? []).map(([name, args], i) => ({ id: `t${i}`, name, arguments: args })) };
+      return { ...base, text: r.text ?? '', toolCalls: (r.tools ?? []).filter(([name]) => name !== BRIEF_TOOL.name).map(([name, args], i) => ({ id: `t${i}`, name, arguments: args })) };
     },
   });
   const act = async (who: string, content: string) => {

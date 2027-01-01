@@ -14,8 +14,16 @@ import type { AIToolDefinition } from './types.js';
 import { GameDatabase } from '../db/database.js';
 import type { Effect, Intensity, Stat } from '@rpg/shared';
 import { WorldManager } from '../world/worldManager.js';
-import { readEffects } from '../engine/consequences.js';
+import { NATURES, readEffects } from '../engine/consequences.js';
 import type { EnemySetup } from '../engine/combat.js';
+
+/** Obriga a dizer o que a coisa é antes de ela entrar na ficha: o servidor recusa o que não cabe lá. */
+export const NATURE_SCHEMA = {
+  type: 'string',
+  enum: [...NATURES],
+  description:
+    'O que isto é de verdade. coisa_que_se_guarda: cabe na mochila e pode ser entregue a outra pessoa. estado_da_pessoa: como o corpo ou a mente dela ficou. numero_da_ficha: vida, energia, moedas, XP, habilidade. cenario_ou_ideia: luz, som, lugar, passagem, informação, favor, promessa.',
+};
 
 /** Uma mudança de ficha, igual em toda ferramenta que mexe em ficha. */
 const EFFECT_SCHEMA = {
@@ -34,7 +42,7 @@ const EFFECT_SCHEMA = {
     to: { type: 'string', description: 'Personagem que recebe o que `who` entrega.' },
     fallMeters: { type: 'number', description: 'Só em queda: altura em metros.' },
     resisted: { type: 'boolean', description: 'Reduziu o dano à metade.' },
-    isObject: { type: 'boolean', description: 'Em item: dá para segurar na mão. Informação, pista, favor e promessa são false e não entram na mochila.' },
+    nature: NATURE_SCHEMA,
     itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
     reach: { type: 'string', enum: ['perto', 'arremesso', 'longe'], description: 'Alcance da arma.' },
     use: {
@@ -46,7 +54,7 @@ const EFFECT_SCHEMA = {
     attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'] },
     harmful: { type: 'boolean', description: 'A habilidade causa dano.' },
   },
-  required: ['who', 'what', 'change'],
+  required: ['who', 'what', 'change', 'nature'],
 };
 
 /** Nomes antigos. Continuam aceitos e vão para o mesmo motor, mas o Mestre só recebe apply_consequences. */

@@ -373,7 +373,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        phase: { type: 'string', enum: ['session_zero', 'char_creation', 'active', 'paused'] },
+        phase: { type: 'string', enum: ['char_creation', 'active'] },
       },
       required: ['phase'],
     },
@@ -840,8 +840,10 @@ async function runGMTool(
 
     case 'advance_campaign_phase': {
       const phase = args.phase as CampaignPhase;
-      // Encerrar a história é decisão da mesa, não do Mestre.
-      if (!['session_zero', 'char_creation', 'active', 'paused'].includes(phase)) return { output: 'Fase inválida.', stateChanged: false };
+      // O Mestre só leva a mesa adiante até o jogo começar. Pausar e encerrar são decisões da mesa.
+      const order: CampaignPhase[] = ['session_zero', 'char_creation', 'active'];
+      const now = order.indexOf(db.getCampaignById(campaignId)!.phase);
+      if (now < 0 || order.indexOf(phase) <= now) return { output: 'A campanha não muda para essa fase agora. Siga a cena.', stateChanged: false };
       world.advancePhase(campaignId, phase);
       return { output: `Fase da campanha alterada para: ${phase}.`, stateChanged: true };
     }

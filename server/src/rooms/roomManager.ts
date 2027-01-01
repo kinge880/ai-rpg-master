@@ -1196,6 +1196,11 @@ export class RoomManager {
     });
   }
 
+  /** A pausa pode ter chegado na vez de um inimigo: ao retomar, a luta segue de onde parou. */
+  public resumeCombat(campaignId: string): void {
+    if (this.db.getCombat(campaignId)?.active) this.runInBackground(campaignId, () => this.settleCombat(campaignId));
+  }
+
   /** O Anfitrião força o próximo turno, mesmo com rolagem em aberto. Indefinido se não há combate ou o Mestre está narrando. */
   public forceNextTurn(campaignId: string) {
     if (this.scenes.has(campaignId)) return undefined;

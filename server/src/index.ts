@@ -56,6 +56,14 @@ export async function createAppServer(options?: {
     if (!cameFromOutside(req.headers) && isForeignPage(req.headers)) return reply.code(403).send({ error: 'Pedido recusado: veio de outro site.' });
   });
 
+  // Sem isto a tela mostraria "Internal Server Error", em inglês e sem dizer o que fazer.
+  fastify.setErrorHandler((err: { statusCode?: number }, req, reply) => {
+    const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (status >= 500) console.error(`[Servidor] Falha em ${req.method} ${req.url.split('?')[0]}:`, err);
+    const error = status === 413 ? 'O arquivo é grande demais.' : status < 500 ? 'O servidor não entendeu este pedido.' : 'O servidor não conseguiu concluir o pedido.';
+    return reply.code(status).send({ error });
+  });
+
   const world = new WorldManager(db);
   const imageGen = new ImageGenerator();
   const wikiBaseDir =

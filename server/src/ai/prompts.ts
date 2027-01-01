@@ -47,7 +47,7 @@ export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = '
   - Um perigo em aproximação (\`approachingDanger\`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.
 - Use \`upsert_npc\` para registrar o que cada NPC sabe (\`knows\`), deseja (\`wants\`) e sua agenda oculta (\`hiddenAgenda\`).
 - Use \`update_world_map\` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).
-- Sempre que a cena avançar ou mudar de situação, chame \`update_scene\` com um \`imagePrompt\` em inglês (para ilustrar a cena automaticamente) e 3 NOVAS \`suggestedActions\` curtas específicas para a nova situação (nunca repita sugestões antigas).
+- Sempre que a cena avançar ou mudar de situação, chame \`update_scene\` com 3 NOVAS \`suggestedActions\` curtas específicas para a nova situação (nunca repita sugestões antigas).
 
 ${
   playMode === 'story'

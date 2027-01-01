@@ -21,6 +21,8 @@ import {
   type PublicCampaignView,
 } from '../projection/campaignProjector.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
+import { illustrateScene } from '../media/sceneIllustrator.js';
+import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 
 interface SocketAuth {
@@ -629,12 +631,14 @@ export class RoomManager {
           if (!payload.portraitUrl && this.imageGen) {
             const cfg = this.db.getInternalAIConfig();
             if (cfg.imageProvider !== 'off') {
+              const camp = this.db.getCampaignById(campaignId);
               buildFaithfulPortraitPrompt(
                 {
                   name: char.name,
                   race: char.race,
                   archetype: char.archetype,
                   appearance: char.appearance,
+                  theme: camp?.theme,
                 },
                 this.ai,
                 cfg
@@ -644,7 +648,7 @@ export class RoomManager {
                     imageProvider: cfg.imageProvider,
                     comfyuiUrl: cfg.comfyuiUrl,
                     comfyuiCheckpoint: cfg.comfyuiCheckpoint,
-                  })
+                  }, { style: resolveVisualStyle(camp?.visualStyle, camp?.theme) })
                 )
                 .then((url) => {
                   if (url) {
@@ -814,18 +818,13 @@ export class RoomManager {
             this.emitAdminXRay(campaignId);
 
             if (this.imageGen && premise.imagePrompt) {
-              const cfg = this.db.getInternalAIConfig();
-              if (cfg.imageProvider !== 'off') {
-                this.imageGen
-                  .generateSceneImage(premise.imagePrompt, cfg)
-                  .then((url) => {
-                    if (url) {
-                      this.db.updateCampaignMeta(campaignId, { sceneImageUrl: url });
-                      this.broadcastStateSync(campaignId);
-                    }
-                  })
-                  .catch(() => {});
-              }
+              illustrateScene(
+                this.db,
+                this.imageGen,
+                campaignId,
+                async () => ({ prompt: premise.imagePrompt, seedKey: campaignId }),
+                () => this.broadcastStateSync(campaignId)
+              ).catch(() => {});
             }
           } finally {
             this.io.to(`room:${campaignId}`).emit('gm:typing', false);

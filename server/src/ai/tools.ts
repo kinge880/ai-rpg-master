@@ -11,7 +11,6 @@ import type { AIToolDefinition } from './types.js';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { resolveHazardDamage } from '../engine/rules.js';
-import type { ImageGenerator } from '../media/imageGenerator.js';
 
 export const GM_TOOLS: AIToolDefinition[] = [
   {
@@ -302,7 +301,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
   {
     name: 'update_scene',
     description:
-      'Atualiza a cena atual, atmosfera, objetivos visíveis, tensão (1 a 5), prompt visual em inglês para gerar a ilustração de topo e até 3 sugestões curtas de ação.',
+      'Atualiza a cena atual, atmosfera, objetivos visíveis, tensão (1 a 5) e até 3 sugestões curtas de ação.',
     parameters: {
       type: 'object',
       properties: {
@@ -310,10 +309,6 @@ export const GM_TOOLS: AIToolDefinition[] = [
         atmosphere: { type: 'string' },
         objectives: { type: 'array', items: { type: 'string' } },
         tensionLevel: { type: 'number' },
-        imagePrompt: {
-          type: 'string',
-          description: 'Descrição visual em inglês da cena atual para gerar a ilustração cinemática.',
-        },
         suggestedActions: {
           type: 'array',
           items: { type: 'string' },
@@ -428,8 +423,7 @@ export async function executeGMTool(
   world: WorldManager,
   campaignId: string,
   toolName: string,
-  rawArgs: Record<string, unknown>,
-  media?: { imageGen?: ImageGenerator; onMediaReady?: () => void }
+  rawArgs: Record<string, unknown>
 ): Promise<{ output: string; stateChanged: boolean; failed?: boolean }> {
   const normalized = normalizeToolArgs(toolName, rawArgs);
   if (normalized.error) return { output: normalized.error, stateChanged: false, failed: true };
@@ -707,36 +701,15 @@ export async function executeGMTool(
     }
 
     case 'update_scene': {
-      const imagePrompt = args.imagePrompt ? String(args.imagePrompt) : undefined;
       db.updateCampaignMeta(campaignId, {
         currentScene: args.currentScene ? String(args.currentScene) : undefined,
         atmosphere: args.atmosphere ? String(args.atmosphere) : undefined,
         objectives: Array.isArray(args.objectives) ? args.objectives.map(String) : undefined,
         tensionLevel: typeof args.tensionLevel === 'number' ? Math.max(1, Math.min(5, args.tensionLevel)) : undefined,
-        sceneImagePrompt: imagePrompt,
         suggestedActions: Array.isArray(args.suggestedActions)
           ? args.suggestedActions.map(String).slice(0, 3)
           : undefined,
       });
-
-      if (imagePrompt && media?.imageGen) {
-        const cfg = db.getInternalAIConfig();
-        if (cfg.imageProvider !== 'off') {
-          media.imageGen
-            .generateSceneImage(imagePrompt, {
-              imageProvider: cfg.imageProvider,
-              comfyuiUrl: cfg.comfyuiUrl,
-              comfyuiCheckpoint: cfg.comfyuiCheckpoint,
-            })
-            .then((url) => {
-              if (url) {
-                db.updateCampaignMeta(campaignId, { sceneImageUrl: url });
-                media.onMediaReady?.();
-              }
-            })
-            .catch(() => {});
-        }
-      }
 
       return { output: 'Cena atualizada.', stateChanged: true };
     }

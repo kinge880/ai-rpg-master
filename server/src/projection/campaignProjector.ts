@@ -155,6 +155,7 @@ export interface CampaignSummaryDTO {
   readonly publicBriefing?: string;
   readonly contentLimits?: string;
   readonly playMode: 'rpg' | 'story';
+  readonly visualStyle?: string;
   readonly objectives: readonly string[];
   readonly suggestedActions: readonly string[];
   readonly sceneImageUrl?: string;
@@ -254,6 +255,7 @@ function toCampaignSummaryDTO(c: CampaignSummaryInfo): CampaignSummaryDTO {
     ...(c.publicBriefing !== undefined ? { publicBriefing: String(c.publicBriefing) } : {}),
     ...(c.contentLimits !== undefined ? { contentLimits: String(c.contentLimits) } : {}),
     playMode: c.playMode ?? 'rpg',
+    ...(c.visualStyle ? { visualStyle: String(c.visualStyle) } : {}),
     objectives: Array.isArray(c.objectives) ? c.objectives.map(String) : [],
     suggestedActions: Array.isArray(c.suggestedActions) ? c.suggestedActions.map(String) : [],
     ...(c.sceneImageUrl ? { sceneImageUrl: String(c.sceneImageUrl) } : {}),

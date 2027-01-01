@@ -70,7 +70,7 @@ export interface PreparedVoice {
  * Som da mesa inteira: uma narração por vez, uma única escolha de ligado ou desligado.
  * Usa Web Audio para tocar enquanto a voz ainda está sendo gerada e começar no instante em que a cena aparece.
  */
-class AudioManager {
+export class AudioManager {
   private ctx?: AudioContext;
   private gain?: GainNode;
   private current?: { stop: () => void };

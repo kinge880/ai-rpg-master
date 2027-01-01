@@ -175,7 +175,6 @@ export class MockGMProvider implements AIProvider {
             currentScene: 'Capítulo I · A Vila de Cinza-Bruma',
             atmosphere: 'Neblina densa e silêncio inquietante',
             tensionLevel: 3,
-            imagePrompt: 'misty medieval village square at twilight with ancient stone well and glowing lantern',
             suggestedActions: [
               'Investigar as marcas de sal nas portas',
               'Interrogar o Prefeito Aldric sobre os moradores',

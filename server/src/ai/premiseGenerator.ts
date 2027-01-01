@@ -120,7 +120,7 @@ export async function generateCampaignPremise(
   "worldBible": "Segredos ocultos, vilão e verdade por trás do mistério (apenas para o Mestre).",
   "openingScene": "Capítulo I · Nome do Local",
   "openingNarration": "Narração inicial envolvente (2 parágrafos) terminando com um gancho imediato.",
-  "imagePrompt": "Visual scene description in English for illustration (no text/watermark)",
+  "imagePrompt": "30-50 English words: the exact place, objects, light and people of openingNarration (no art style, no text)",
   "suggestedActions": ["Ação 1", "Ação 2", "Ação 3"],
   "mapNodes": [
     {"id":"start","name":"Local Inicial","type":"village","x":320,"y":380,"discovered":true,"description":"Descrição"},
@@ -149,7 +149,7 @@ export async function generateCampaignPremise(
       openingNarration: parsed.openingNarration,
       imagePrompt:
         parsed.imagePrompt ||
-        'dark fantasy medieval scene, atmospheric dramatic lighting, oil painting',
+        `${parsed.theme || params.theme || 'fantasy'} scene, ${parsed.openingScene || parsed.title}`,
       suggestedActions: Array.isArray(parsed.suggestedActions)
         ? parsed.suggestedActions.slice(0, 3)
         : ['Explorar os arredores', 'Conversar com o grupo', 'Procurar pistas'],

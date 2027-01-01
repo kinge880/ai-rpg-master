@@ -297,6 +297,8 @@ export interface CampaignSummaryInfo {
   publicBriefing?: string;
   contentLimits?: string;
   playMode?: PlayMode;
+  /** Id de VISUAL_STYLES ou descrição livre. Vazio: deduzido do tema. */
+  visualStyle?: string;
   sceneImageUrl?: string;
   sceneImagePrompt?: string;
   suggestedActions?: string[];

@@ -9,6 +9,22 @@ export interface ImageGenConfig {
   comfyuiCheckpoint: string;
 }
 
+export interface SceneImageOptions {
+  style?: string;
+  /** Mesma chave, mesma semente: o lugar mantém composição parecida entre cenas. */
+  seedKey?: string;
+  /** Conferido quando chega a vez na fila, para não gastar GPU com cena que já passou. */
+  isCurrent?: () => boolean;
+}
+
+const DEFAULT_STYLE = 'fantasy digital painting, cinematic lighting';
+
+function seedFrom(key?: string): number {
+  return key
+    ? (crypto.createHash('sha256').update(key).digest().readUInt32BE(0) % 999998) + 1
+    : crypto.randomInt(1, 999999);
+}
+
 export class ImageGenerator {
   private queue: Promise<unknown> = Promise.resolve();
   private mediaDir: string;
@@ -58,51 +74,62 @@ export class ImageGenerator {
     prompt: string,
     width: number,
     height: number,
-    kind: 'scene' | 'portrait' = 'scene'
+    kind: 'scene' | 'portrait' = 'scene',
+    opts: SceneImageOptions = {}
   ): string {
     const styled =
       kind === 'portrait'
-        ? `${prompt}, detailed fantasy RPG character illustration, clear studio rim lighting, crisp colors, clean background, no text, no watermark`
-        : `${prompt}, dark fantasy oil painting, atmospheric dramatic lighting, detailed concept art, no text, no watermark`;
-    const seed = crypto.randomInt(1, 999999);
+        ? `${prompt}, ${opts.style ?? DEFAULT_STYLE}, detailed character illustration, clear lighting, clean background, no text, no watermark`
+        : `${prompt}. ${opts.style ?? DEFAULT_STYLE}, wide shot, detailed, no text, no watermark`;
+    const seed = seedFrom(opts.seedKey);
     return `https://image.pollinations.ai/prompt/${encodeURIComponent(styled)}?width=${width}&height=${height}&model=flux&nologo=true&enhance=false&seed=${seed}`;
   }
 
-  public async generateSceneImage(prompt: string, cfg: ImageGenConfig): Promise<string | undefined> {
+  public async generateSceneImage(
+    prompt: string,
+    cfg: ImageGenConfig,
+    opts: SceneImageOptions = {}
+  ): Promise<string | undefined> {
     return this.enqueue(async () => {
-      if (cfg.imageProvider === 'off') return undefined;
+      if (cfg.imageProvider === 'off' || opts.isCurrent?.() === false) return undefined;
       if (cfg.imageProvider === 'comfyui') {
         try {
           return await this.runComfyTxt2Img(
-            `${prompt}, dark fantasy digital oil painting, cinematic wide angle, dramatic lighting, detailed environment`,
+            `${prompt}. ${opts.style ?? DEFAULT_STYLE}, cinematic wide angle, detailed environment`,
             768,
             448,
-            cfg
+            cfg,
+            seedFrom(opts.seedKey)
           );
         } catch {
-          return this.buildPollinationsUrl(prompt, 768, 512, 'scene');
+          return this.buildPollinationsUrl(prompt, 768, 512, 'scene', opts);
         }
       }
-      return this.buildPollinationsUrl(prompt, 768, 512, 'scene');
+      return this.buildPollinationsUrl(prompt, 768, 512, 'scene', opts);
     });
   }
 
-  public async generateCharacterPortrait(prompt: string, cfg: ImageGenConfig): Promise<string | undefined> {
+  public async generateCharacterPortrait(
+    prompt: string,
+    cfg: ImageGenConfig,
+    opts: Pick<SceneImageOptions, 'style'> = {}
+  ): Promise<string | undefined> {
     return this.enqueue(async () => {
       if (cfg.imageProvider === 'off') return undefined;
       if (cfg.imageProvider === 'comfyui') {
         try {
           return await this.runComfyTxt2Img(
-            `${prompt}, fantasy RPG character portrait, three-quarter body, clear rim lighting, crisp colors, painterly style`,
+            `${prompt}, character portrait, ${opts.style ?? DEFAULT_STYLE}, clear lighting`,
             640,
             768,
-            cfg
+            cfg,
+            seedFrom()
           );
         } catch {
-          return this.buildPollinationsUrl(prompt, 512, 640, 'portrait');
+          return this.buildPollinationsUrl(prompt, 512, 640, 'portrait', opts);
         }
       }
-      return this.buildPollinationsUrl(prompt, 512, 640, 'portrait');
+      return this.buildPollinationsUrl(prompt, 512, 640, 'portrait', opts);
     });
   }
 
@@ -110,7 +137,8 @@ export class ImageGenerator {
     positivePrompt: string,
     width: number,
     height: number,
-    cfg: ImageGenConfig
+    cfg: ImageGenConfig,
+    seed: number
   ): Promise<string> {
     const base = cfg.comfyuiUrl.replace(/\/+$/, '');
     let ckpt = cfg.comfyuiCheckpoint;
@@ -123,7 +151,6 @@ export class ImageGenerator {
     }
 
     const isTurbo = /turbo|lightning/i.test(ckpt);
-    const seed = crypto.randomInt(1, 2147483647);
     const workflow = {
       '3': {
         class_type: 'KSampler',

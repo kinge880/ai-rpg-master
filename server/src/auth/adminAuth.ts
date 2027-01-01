@@ -17,7 +17,10 @@ export function isAdminRequestAuthorized(params: {
   forwardedFor?: string;
   expectedToken: string;
   requireLocalAuth?: boolean;
+  /** Pelo link externo ninguém é anfitrião, nem com o PIN. */
+  outside?: boolean;
 }): boolean {
+  if (params.outside) return false;
   const token = (params.headerToken || '').trim();
   if (token && token === params.expectedToken) {
     return true;

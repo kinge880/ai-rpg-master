@@ -69,7 +69,15 @@ export const GuidePage: React.FC = () => (
           <p>No modo RPG os dados decidem os riscos. No modo história não há dados nem combate por turnos: só suas escolhas.</p>
         </Topic>
         <Topic title="Como jogar com amigos?">
-          <p>Comece a história escolhendo “Com amigos”. O painel mostra um QR Code e um código de sala. Todos precisam estar na mesma rede do computador do anfitrião.</p>
+          <p>Comece a história escolhendo “Com amigos”. O painel mostra um QR Code e um código de sala. Em casa, todos usam a mesma rede do computador do anfitrião.</p>
+          <p>Para quem está longe, o anfitrião cria um link em <strong>Jogar de fora de casa</strong>, no painel. O link deixa de valer quando ele desliga.</p>
+        </Topic>
+        <Topic title="Estou sozinho. Dá para ter ajuda?">
+          <p>Na ficha, toque em <strong>Chamar um companheiro</strong>. A IA cuida dele: luta na vez dele e dá apoio, mas as decisões são suas.</p>
+          <p>Em grupo, cada um pode permitir em Ajustes que a IA cuide do seu personagem quando sair. Sem essa permissão, ninguém joga por você.</p>
+        </Topic>
+        <Topic title="Como a história termina?">
+          <p>Em Ajustes, toque em <strong>Encerrar a história</strong>. Em grupo, todos precisam concordar. O Mestre escreve o epílogo e o destino de cada herói, e você pode reescrever o do seu. O livro em PDF, com texto e imagens, fica para baixar a qualquer momento.</p>
         </Topic>
         <Topic title="Dá para usar a TV?">
           <p>Sim. No navegador da TV, abra o endereço do anfitrião com <strong>/tv</strong> no fim e digite o código da sala. Ela mostra a cena, o mapa e o grupo, sem segredos de ninguém. Com o som ligado nela, os celulares ficam em silêncio.</p>

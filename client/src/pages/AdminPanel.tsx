@@ -6,12 +6,16 @@ import { AudioControl, AudioInvite } from '../components/AudioControl';
 import { useSyncedScene } from '../hooks/useSyncedScene';
 import { useTableSound } from '../hooks/useTableSound';
 import { Backstage } from '../host/Backstage';
+import { OutsidePanel } from '../host/OutsidePanel';
+import { Companion } from '../play/Companion';
+import { BookLink, EndStoryButton } from '../play/StoryEnd';
 import { PartyPanel } from '../host/PartyPanel';
 import { SettingsPanel } from '../host/SettingsPanel';
 import { api, asHost, errorText, hostFetch } from '../lib/api';
 import { Link, useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
+import { isCompanion } from '@rpg/shared';
 import { Chronicle } from '../play/Chronicle';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 import { Wordmark } from '../story/SiteLayout';
@@ -24,7 +28,7 @@ const SECTIONS: Array<{ id: Section; label: string; icon: typeof Play }> = [
   { id: 'config', label: 'Configurar', icon: Settings },
 ];
 const PHASE: Record<CampaignPhase, string> = {
-  session_zero: 'Sessão zero', char_creation: 'Criando personagens', active: 'Em jogo', paused: 'Pausada',
+  session_zero: 'Sessão zero', char_creation: 'Criando personagens', active: 'Em jogo', paused: 'Pausada', finished: 'Terminada',
 };
 
 interface HostData {
@@ -226,6 +230,8 @@ export const AdminPanel: React.FC = () => {
                       <button type="button" onClick={() => setPhase('paused')} className="btn btn-quiet"><Pause className="size-4" /> Pausar</button>
                       <button type="button" disabled={game.gmTyping} onClick={() => game.triggerGM('Avance a cena com iniciativa narrativa, criando um acontecimento ou gancho.')} className="btn btn-primary"><Sparkles className="size-4" /> Fazer a história andar</button>
                     </>
+                  ) : phase === 'finished' ? (
+                    <button type="button" onClick={() => setPhase('active')} className="btn btn-quiet"><Play className="size-4 fill-current" /> Continuar esta história</button>
                   ) : (
                     <button type="button" disabled={!state || state.characters.length === 0} onClick={() => setPhase('active')} className="btn btn-primary text-base">
                       <Play className="size-4 fill-current" /> {phase === 'paused' ? 'Retomar' : `Começar a história${state ? ` (${ready}/${state.players.length} prontos)` : ''}`}
@@ -292,6 +298,19 @@ export const AdminPanel: React.FC = () => {
                 </section>
               )}
               {state && <PartyPanel state={state} />}
+              {state && phase !== 'finished' && (
+                <section>
+                  <h2 className="text-2xl">Companheiro de IA</h2>
+                  {state.characters.filter((c) => isCompanion(c.playerId)).map((c) => <p key={c.id} className="mt-1 text-sm text-slate-300">{c.name}, {c.archetype}, vida {c.hpCurrent}/{c.hpMax}</p>)}
+                  <div className="mt-3"><Companion state={state} onAdd={game.addCompanion} onRemove={game.removeCompanion} /></div>
+                </section>
+              )}
+              <OutsidePanel roomCode={selected.roomCode} />
+              <section className="space-y-2">
+                <h2 className="text-2xl">Guardar a história</h2>
+                <BookLink roomCode={selected.roomCode} />
+                {phase === 'active' && <EndStoryButton group={false} disabled={game.gmTyping || Boolean(turn)} onEnd={game.endStory} />}
+              </section>
             </div>
           </div>
         )}

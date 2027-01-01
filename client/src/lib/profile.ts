@@ -83,6 +83,7 @@ export const ACHIEVEMENTS = [
   { id: 'explorador', title: 'Fora do mapa', text: 'Descubra 4 lugares na mesma história.' },
   { id: 'grupo', title: 'Ninguém solta a mão', text: 'Jogue com mais alguém.' },
   { id: 'tres-historias', title: 'Muitas vidas', text: 'Jogue 3 histórias diferentes.' },
+  { id: 'fim', title: 'Até a última página', text: 'Chegue ao fim de uma história.' },
   { id: 'autor', title: 'Quem conta é você', text: 'Salve uma história sua.' },
 ] as const;
 export type AchievementId = (typeof ACHIEVEMENTS)[number]['id'];
@@ -118,6 +119,7 @@ export function trackPlay(state: CampaignPublicState): void {
     ['primeiro-passo', state.events.some((e) => e.type === 'player_action' && e.actorName === me.name)],
     ['vinte', d20.includes(20)],
     ['um', d20.includes(1) && me.hpCurrent > 0],
+    ['fim', state.campaign.phase === 'finished'],
     ['missao', profile.questsDone.length >= 1],
     ['cinco-missoes', profile.questsDone.length >= 5],
     ['nivel-2', me.level >= 2],

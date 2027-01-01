@@ -64,9 +64,9 @@ const StartDialog: React.FC<{ story: PublicStory; onClose: () => void }> = ({ st
   );
 };
 
-/** Arquivo para mandar a um amigo, que importa em Criar. Leva os segredos, por isso só o anfitrião baixa. */
+/** Arquivo para mandar a um amigo, que importa em Criar. Leva a capa e os segredos, por isso só o anfitrião baixa. */
 const exportStory = async (story: PublicStory) => {
-  const full = await asHost(() => api<StoryTemplate>(`/api/admin/library/${story.id}`)).catch(() => undefined);
+  const full = await asHost(() => api<StoryTemplate>(`/api/admin/library/${story.id}/export`)).catch(() => undefined);
   if (!full) return;
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([JSON.stringify(full, null, 2)], { type: 'application/json' }));

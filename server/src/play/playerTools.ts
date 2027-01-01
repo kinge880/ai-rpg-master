@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import type { Socket } from 'socket.io';
-import type { AttributeKey, GmNote, WorldFact } from '@rpg/shared';
-import { ATTRIBUTE_KEYS } from '@rpg/shared';
+import type { AttributeKey, Character, GmNote, WorldFact } from '@rpg/shared';
+import { ARCHETYPES, ATTRIBUTE_KEYS, isCompanion } from '@rpg/shared';
+import { createCharacterFromInput } from '../engine/rules.js';
+import { endingDetail, MAX_FATE, oneLine } from '../ai/epilogue.js';
 import { askMaster } from '../ai/askMaster.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
@@ -14,6 +16,7 @@ import type { WorldManager } from '../world/worldManager.js';
 
 const MAX_NOTES = 10;
 const MAX_NOTE_LENGTH = 300;
+const AFTER_THE_END = new Set(['client:audio', 'player:table_talk', 'player:edit_fate', 'table:reopen_story']);
 
 export interface PlayerToolsContext {
   socket: Socket;
@@ -31,6 +34,11 @@ export interface PlayerToolsContext {
   revertTurn: (again: boolean) => Promise<void>;
   /** Corta a cena atual e narra outra coisa. */
   changeSubject: () => Promise<void>;
+  endStory: () => Promise<void>;
+  proposeEnding: () => void;
+  /** O estado guardado para desfazer deixa de valer quando o grupo muda. */
+  forgetTurn: () => void;
+  drawPortrait: (char: Character) => void;
 }
 
 /** O que o jogador faz fora da própria ação: notas, dúvidas, equipamento, evolução e voltar atrás. */
@@ -49,6 +57,84 @@ export function registerPlayerTools(ctx: PlayerToolsContext): void {
   socket.use(([event], next) => {
     if (String(event).startsWith('table:comfort_') || event === 'client:audio' || !db.isComfortPaused(campaignId)) return next();
     fail('A mesa está em pausa.');
+  });
+
+  // Depois do fim, só vale o que não muda a história.
+  socket.use(([event], next) => {
+    if (AFTER_THE_END.has(String(event)) || db.getCampaignById(campaignId)?.phase !== 'finished') return next();
+    fail('Esta história terminou.');
+  });
+
+  const alone = () => db.listPlayers(campaignId).length === 1;
+  const leads = () => isHost || (Boolean(playerId) && alone());
+
+  socket.on('table:end_story', async () => {
+    if (!playerId && !isHost) return;
+    if (db.getCampaignById(campaignId)?.phase !== 'active') return void fail('A história precisa estar em andamento.');
+    if (ctx.busy()) return void fail('Espere o Mestre terminar de escrever.');
+    if (db.getCombat(campaignId)?.active) return void fail('Terminem a luta antes de encerrar a história.');
+    if (leads()) return ctx.endStory();
+    if (db.listPlayers(campaignId).filter((p) => p.online).length < 2) return void fail('Espere o grupo voltar, ou peça ao anfitrião para encerrar.');
+    ctx.proposeEnding();
+  });
+
+  socket.on('table:reopen_story', () => {
+    if (!leads() || db.getCampaignById(campaignId)?.phase !== 'finished') return;
+    db.updateCampaignMeta(campaignId, { phase: 'active', currentScene: 'Depois do fim' });
+    db.saveEnding(campaignId, undefined);
+    db.addEvent({ campaignId, type: 'system', visibility: 'public', content: 'A história continua.' });
+    ctx.sync();
+  });
+
+  // O destino do personagem é de quem jogou com ele.
+  socket.on('player:edit_fate', (payload?: { text?: string }) => {
+    const me = playerId ? db.getCharacterByPlayerId(campaignId, playerId) : undefined;
+    const ending = db.getEnding(campaignId);
+    const text = oneLine(payload?.text, MAX_FATE);
+    if (!me || !ending || !text) return;
+    const next = { ...ending, fates: ending.fates.map((f) => (f.characterId === me.id ? { ...f, text, edited: true } : f)) };
+    db.saveEnding(campaignId, next);
+    const card = db.listEvents(campaignId, 200).reverse().find((e) => e.metadata?.card === 'ending');
+    if (card) db.updateEventMetadata(campaignId, card.id, { ...card.metadata, detail: endingDetail(next) });
+    ctx.sync();
+  });
+
+  socket.on('player:allow_cover', (payload?: { allowed?: boolean }) => {
+    if (!playerId) return;
+    const { allowed, active } = db.getAbsence(campaignId);
+    const others = allowed.filter((id) => id !== playerId);
+    db.saveAbsence(campaignId, { allowed: payload?.allowed === true ? [...others, playerId] : others, active: active.filter((id) => id !== playerId) });
+    ctx.sync();
+  });
+
+  const companion = () => db.listCharacters(campaignId).find((c) => isCompanion(c.playerId));
+
+  socket.on('table:add_companion', (payload?: { name?: string; archetypeId?: string }) => {
+    if (!leads()) return;
+    if (ctx.busy()) return void fail('Espere o Mestre terminar de escrever.');
+    if (db.getCombat(campaignId)?.active) return void fail('Terminem a luta antes de chamar alguém.');
+    if (companion()) return void fail('O grupo já tem um companheiro.');
+    const name = oneLine(payload?.name, 40).replace(/[:"]/g, '');
+    const archetype = ARCHETYPES.find((a) => a.id === payload?.archetypeId);
+    if (!name || !archetype) return;
+    if (world.characterNames(campaignId).some((n) => normalizeText(n) === normalizeText(name))) return void fail('Já existe alguém com esse nome no grupo.');
+    ctx.forgetTurn();
+    const char = createCharacterFromInput({ campaignId, playerId: db.addCompanionSeat(campaignId, name), name, race: 'Humano', archetypeId: archetype.id });
+    db.saveCharacter(char);
+    db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `${name}, ${archetype.name}, passa a acompanhar o grupo.` });
+    ctx.sync();
+    ctx.drawPortrait(char);
+  });
+
+  socket.on('table:remove_companion', () => {
+    const char = companion();
+    if (!leads() || !char) return;
+    if (ctx.busy()) return void fail('Espere o Mestre terminar de escrever.');
+    if (db.getCombat(campaignId)?.active) return void fail('Terminem a luta antes de se despedir.');
+    ctx.forgetTurn();
+    db.deletePlayer(campaignId, char.playerId);
+    db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `${char.name} se despede e segue o próprio caminho.` });
+    ctx.sync();
   });
 
   // Qualquer um para a cena. O pedido não leva nome, nem na tela, nem nos eventos, nem no registro do servidor.

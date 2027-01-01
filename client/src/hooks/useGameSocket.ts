@@ -176,6 +176,12 @@ export function useGameSocket(opts: UseGameSocketOptions) {
       return { error: 'O retrato demorou demais. Tente de novo.' };
     }
   };
+  const endStory = () => void socketRef.current?.emit('table:end_story');
+  const reopenStory = () => void socketRef.current?.emit('table:reopen_story');
+  const editFate = (text: string) => void socketRef.current?.emit('player:edit_fate', { text });
+  const allowCover = (allowed: boolean) => void socketRef.current?.emit('player:allow_cover', { allowed });
+  const addCompanion = (name: string, archetypeId: string) => void socketRef.current?.emit('table:add_companion', { name, archetypeId });
+  const removeCompanion = () => void socketRef.current?.emit('table:remove_companion');
   const undoTurn = () => void socketRef.current?.emit('table:undo_turn');
   const trySceneAgain = () => void socketRef.current?.emit('table:try_scene_again');
   const retryTurn = () => void socketRef.current?.emit('table:retry_turn');
@@ -223,6 +229,12 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     comfortPause,
     comfortResume,
     drawNpc,
+    endStory,
+    reopenStory,
+    editFate,
+    allowCover,
+    addCompanion,
+    removeCompanion,
     undoTurn,
     retryTurn,
     trySceneAgain,

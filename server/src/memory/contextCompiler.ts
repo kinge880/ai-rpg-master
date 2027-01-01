@@ -1,3 +1,4 @@
+import { autoPlayedLines } from '../play/autoTurn.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GameEvent, NPCEntity } from '@rpg/shared';
@@ -234,6 +235,7 @@ export function compileGMContext(
     ...(notes.length ? [`NOTAS FIXADAS PELOS JOGADORES: ${notes.map((n) => `${n.author}: ${n.text}`).join(' | ')}`] : []),
     ...worldFactLines(factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId)),
     `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
+    ...autoPlayedLines(db, campaignId),
     '',
     `=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===`,
     `Bíblia do Mundo: ${secrets.worldBible || '(ainda não definida)'}`,

@@ -6,7 +6,10 @@ import type { ImageGenerator } from '../media/imageGenerator.js';
 import { illustrateScene } from '../media/sceneIllustrator.js';
 import type { RoomManager } from '../rooms/roomManager.js';
 import { startStory } from '../library/startStory.js';
-import { draftStory, type DraftRequest } from '../library/storyDraft.js';
+import { coverFromDataUrl, coverToDataUrl } from '../library/coverFile.js';
+import { readAdventure } from '../library/readAdventure.js';
+import { renderBook } from '../library/book.js';
+import { draftStory, MAX_SOURCE, type DraftRequest } from '../library/storyDraft.js';
 import { toPublicStory, type StoryStore } from '../library/storyStore.js';
 
 const NOT_FOUND = { error: 'História não encontrada.' };
@@ -51,6 +54,44 @@ export function registerLibraryRoutes(
       story: story ? toPublicStory(story) : undefined,
     };
     return info;
+  });
+
+  // O livro traz só o que todos da mesa viram, como a tela da TV: o código da sala basta.
+  fastify.get('/api/rooms/:code/livro.pdf', async (req, reply) => {
+    const campaign = db.getCampaignByRoomCode((req.params as { code: string }).code);
+    if (!campaign) return reply.code(404).send({ error: 'Sala não encontrada' });
+    const cover = store.getLink(campaign.id)?.coverImageUrl;
+    const pdf = await renderBook(db, campaign.id, { mediaDir: imageGen?.getMediaDir(), coverUrl: cover });
+    const name = campaign.title.normalize('NFD').replace(/[^\w ]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'historia';
+    return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${name}.pdf"`).send(pdf);
+  });
+
+  // PDF chega cru: em base64 um livro de aventura ficaria um terço maior.
+  fastify.addContentTypeParser('application/pdf', { parseAs: 'buffer', bodyLimit: 40 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+  fastify.post('/api/admin/library/import', { bodyLimit: 40 * 1024 * 1024 }, async (req, reply) => {
+    let source: string;
+    try {
+      source = await readAdventure(req.body);
+    } catch (err) {
+      return reply.code(400).send({ error: message(err) });
+    }
+    try {
+      const draft = await draftStory(db, ai, { source: source.slice(0, MAX_SOURCE) });
+      return { ...draft, cut: source.length > MAX_SOURCE };
+    } catch (err) {
+      return reply.code(502).send({ error: message(err) });
+    }
+  });
+
+  fastify.get('/api/admin/library/:id/export', async (req, reply) => {
+    const story = store.get((req.params as { id: string }).id);
+    if (!story) return reply.code(404).send(NOT_FOUND);
+    return { ...story, coverImageUrl: undefined, coverImageData: coverToDataUrl(story.coverImageUrl, imageGen?.getMediaDir()) };
+  });
+
+  fastify.post('/api/admin/library/cover-file', { bodyLimit: 16 * 1024 * 1024 }, async (req, reply) => {
+    const url = imageGen && coverFromDataUrl(String((req.body as { data?: string } | undefined)?.data ?? ''), imageGen.getMediaDir());
+    return url ? { url } : reply.code(400).send({ error: 'A capa deste arquivo não é uma imagem válida.' });
   });
 
   fastify.get('/api/admin/library/links', async () => store.listLinks());

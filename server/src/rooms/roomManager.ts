@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import type { AttributeKey, DieType, ExplorationRoundState, ThemeVoteState } from '@rpg/shared';
-import { abilityEffect, isHealingItem } from '@rpg/shared';
+import { abilityEffect, isHealingItem, type Character } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { AIOrchestrator } from '../ai/orchestrator.js';
@@ -28,6 +28,9 @@ import { factsFor } from '../world/worldFacts.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import { registerPlayerTools } from '../play/playerTools.js';
 import { needsRecap, publishRecap } from '../ai/recap.js';
+import { growCompanions, playAutoTurn, playsItself } from '../play/autoTurn.js';
+import { endingDetail, writeEnding } from '../ai/epilogue.js';
+import { cameFromOutside } from '../net/outsideAccess.js';
 import { TurnHistory } from '../play/turnHistory.js';
 
 interface SocketAuth {
@@ -191,6 +194,8 @@ export class RoomManager {
   private readonly turns: TurnHistory;
   private adminToken: string;
   private requireLocalAdminAuth: boolean;
+  /** Celular que apaga a tela também cai: a IA só assume o lugar de quem autorizou depois deste tempo. */
+  public coverAfterMs = 2 * 60 * 1000;
 
   constructor(
     private io: SocketIOServer,
@@ -340,6 +345,7 @@ export class RoomManager {
             forwardedFor,
             expectedToken: this.adminToken,
             requireLocalAuth: this.requireLocalAdminAuth,
+            outside: cameFromOutside(socket.handshake.headers),
           })
         ) {
           socket.emit('error:message', 'Acesso administrativo negado. Informe o PIN do anfitrião.');
@@ -381,6 +387,8 @@ export class RoomManager {
         }
         playerId = player.id;
         this.db.setPlayerOnline(campaignId, playerId, true);
+        this.endCover(campaignId, playerId);
+        for (const id of this.db.getAbsence(campaignId).allowed) this.coverLater(campaignId, id);
         socket.join(`room:${campaignId}`);
         socket.join(`player:${playerId}`);
         this.broadcastStateSync(campaignId);
@@ -408,6 +416,10 @@ export class RoomManager {
         busy: () => this.scenes.has(campaignId),
         revertTurn: (again) => this.revertTurn(campaignId, again),
         changeSubject: () => this.changeSubject(campaignId),
+        endStory: () => this.endStory(campaignId),
+        proposeEnding: () => this.proposeEnding(campaignId, playerId),
+        forgetTurn: () => this.turns.forget(campaignId),
+        drawPortrait: (char) => this.drawPortrait(campaignId, char),
         imageGen: this.imageGen,
       });
 
@@ -822,40 +834,7 @@ export class RoomManager {
           this.broadcastStateSync(campaignId);
           this.emitAdminXRay(campaignId);
 
-          if (!payload.portraitUrl && this.imageGen) {
-            const cfg = this.db.getInternalAIConfig();
-            if (cfg.imageProvider !== 'off') {
-              const camp = this.db.getCampaignById(campaignId);
-              buildFaithfulPortraitPrompt(
-                {
-                  name: char.name,
-                  race: char.race,
-                  archetype: char.archetype,
-                  appearance: char.appearance,
-                  theme: camp?.theme,
-                },
-                this.ai,
-                cfg
-              )
-                .then((prompt) =>
-                  this.imageGen!.generateCharacterPortrait(prompt, {
-                    imageProvider: cfg.imageProvider,
-                    comfyuiUrl: cfg.comfyuiUrl,
-                    comfyuiCheckpoint: cfg.comfyuiCheckpoint,
-                  }, { style: resolveVisualStyle(camp?.visualStyle, camp?.theme) })
-                )
-                .then((url) => {
-                  if (url) {
-                    const latest = this.db.getCharacterById(campaignId, char.id);
-                    if (latest) {
-                      this.db.saveCharacter({ ...latest, portraitUrl: url });
-                      this.broadcastStateSync(campaignId);
-                    }
-                  }
-                })
-                .catch(() => {});
-            }
-          }
+          if (!payload.portraitUrl) this.drawPortrait(campaignId, char);
         }
       );
 
@@ -968,6 +947,11 @@ export class RoomManager {
         const onlinePlayers = this.db.listPlayers(campaignId).filter((p) => p.online);
         const allApproved = onlinePlayers.every((p) => vote.approvals.includes(p.id));
         if (allApproved) {
+          if (vote.purpose === 'ending') {
+            this.themeVotes.delete(campaignId);
+            void this.endStory(campaignId);
+            return;
+          }
           vote.status = 'approved_pending_input';
           this.db.addEvent({
             campaignId,
@@ -984,7 +968,7 @@ export class RoomManager {
         async (payload: { mode: 'develop' | 'surprise'; baseIdea?: string; theme?: string }) => {
           if (!playerId) return;
           const vote = this.themeVotes.get(campaignId);
-          if (!vote || vote.status !== 'approved_pending_input' || vote.initiatedByPlayerId !== playerId) {
+          if (!vote || vote.purpose || vote.status !== 'approved_pending_input' || vote.initiatedByPlayerId !== playerId) {
             return;
           }
 
@@ -1097,6 +1081,7 @@ export class RoomManager {
         if (playerId) {
           this.db.setPlayerOnline(campaignId, playerId, false);
           this.broadcastStateSync(campaignId);
+          this.coverLater(campaignId, playerId);
           if (this.heldRolls.has(campaignId) && this.groupRolls(campaignId).length === 0) {
             this.narrateHeldRolls(campaignId).catch((err) => console.error('[RoomManager] Falha ao narrar os dados:', err));
             return;
@@ -1108,6 +1093,29 @@ export class RoomManager {
         }
       });
     });
+  }
+
+  /** Retrato em segundo plano: a mesa não espera por ele. */
+  private drawPortrait(campaignId: string, char: Character): void {
+    const cfg = this.db.getInternalAIConfig();
+    const imageGen = this.imageGen;
+    if (!imageGen || cfg.imageProvider === 'off') return;
+    const camp = this.db.getCampaignById(campaignId);
+    buildFaithfulPortraitPrompt({ name: char.name, race: char.race, archetype: char.archetype, appearance: char.appearance, theme: camp?.theme }, this.ai, cfg)
+      .then((prompt) =>
+        imageGen.generateCharacterPortrait(
+          prompt,
+          { imageProvider: cfg.imageProvider, comfyuiUrl: cfg.comfyuiUrl, comfyuiCheckpoint: cfg.comfyuiCheckpoint },
+          { style: resolveVisualStyle(camp?.visualStyle, camp?.theme) }
+        )
+      )
+      .then((url) => {
+        const latest = url ? this.db.getCharacterById(campaignId, char.id) : undefined;
+        if (!url || !latest) return;
+        this.db.saveCharacter({ ...latest, portraitUrl: url });
+        this.broadcastStateSync(campaignId);
+      })
+      .catch(() => {});
   }
 
   /** Quem não rolou a tempo perde o teste. Devolve os nomes para o Mestre. */
@@ -1235,11 +1243,112 @@ export class RoomManager {
         this.io.to(`admin:${campaignId}`).emit('admin:error', res.error);
         if (!res.narrationEvent) this.failedScenes.set(campaignId, { promptHint, secretPlayerId });
       }
+      growCompanions(this.db, this.world, campaignId);
       this.broadcastStateSync(campaignId);
       this.emitAdminXRay(campaignId);
     } finally {
       this.io.to(`room:${campaignId}`).emit('gm:typing', false);
     }
+  }
+
+  /** Teste pedido a quem não tem jogador na cadeira: o servidor rola e o Mestre reage junto com os dados dos outros. */
+  private async rollForAbsent(campaignId: string): Promise<void> {
+    const due = () => this.db.listPendingDiceRequests(campaignId).filter((r) => !r.resolved && playsItself(this.db, campaignId, r.targetPlayerId));
+    for (let i = 0; i < 2 && due().length > 0; i++) {
+      for (const r of due()) {
+        try {
+          const { result, event } = this.world.executePlayerRoll({ campaignId, playerId: r.targetPlayerId, requestId: r.id });
+          this.io.to(`room:${campaignId}`).emit('event:new', event);
+          this.heldRolls.set(campaignId, [
+            ...(this.heldRolls.get(campaignId) ?? []),
+            `${result.characterName} rolou ${result.die} para "${result.reason}": total ${result.total} (grau: ${result.degree}). Continue a narrativa reagindo ao resultado.`,
+          ]);
+        } catch {
+          this.db.saveDiceRequest({ ...r, resolved: true });
+        }
+      }
+      this.broadcastStateSync(campaignId);
+      if (this.groupRolls(campaignId).length > 0) return;
+      const held = this.heldRolls.get(campaignId) ?? [];
+      this.heldRolls.delete(campaignId);
+      if (held.length > 0) await this.narrate(campaignId, held.join('\n'));
+    }
+    for (const r of due()) this.db.saveDiceRequest({ ...r, resolved: true });
+  }
+
+  /** Quem autorizou e segue fora depois da espera passa a ser guiado pela IA, se ainda houver gente na mesa. */
+  private coverLater(campaignId: string, playerId: string): void {
+    const waits = () => {
+      const { allowed, active } = this.db.getAbsence(campaignId);
+      const players = this.db.listPlayers(campaignId);
+      return allowed.includes(playerId) && !active.includes(playerId) && players.some((p) => p.online) && players.some((p) => p.id === playerId && !p.online);
+    };
+    if (!waits()) return;
+    setTimeout(() => {
+      try {
+        const char = this.db.getCharacterByPlayerId(campaignId, playerId);
+        if (!char || this.db.getCampaignById(campaignId)?.phase !== 'active' || !waits()) return;
+        const absence = this.db.getAbsence(campaignId);
+        this.db.saveAbsence(campaignId, { ...absence, active: [...absence.active, playerId] });
+        this.db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `Enquanto o jogador não volta, a IA cuida de ${char.name}, como combinado.` });
+        this.broadcastStateSync(campaignId);
+        this.runInBackground(campaignId, () => this.settleCombat(campaignId));
+      } catch {
+        // O servidor fechou durante a espera.
+      }
+    }, this.coverAfterMs).unref();
+  }
+
+  private endCover(campaignId: string, playerId: string): void {
+    const absence = this.db.getAbsence(campaignId);
+    if (!absence.active.includes(playerId)) return;
+    this.db.saveAbsence(campaignId, { ...absence, active: absence.active.filter((id) => id !== playerId) });
+    const name = this.db.getCharacterByPlayerId(campaignId, playerId)?.name;
+    this.db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `${name ?? 'O jogador'} está de volta às mãos do próprio jogador.` });
+  }
+
+  /** Em grupo, encerrar a história precisa do sim de todos que estão na mesa. */
+  private proposeEnding(campaignId: string, playerId: string): void {
+    const players = this.db.listPlayers(campaignId);
+    const me = players.find((p) => p.id === playerId);
+    if (!me || this.themeVotes.has(campaignId)) return;
+    this.themeVotes.set(campaignId, {
+      id: crypto.randomUUID(), initiatedByPlayerId: playerId, initiatedByName: me.name, approvals: [playerId], rejections: [], status: 'voting', purpose: 'ending',
+    });
+    this.db.addEvent({ campaignId, type: 'system', visibility: 'public', actorName: me.name, content: `${me.name} propôs encerrar a história. Todos precisam concordar.` });
+    this.broadcastStateSync(campaignId);
+  }
+
+  /** Escreve o epílogo e fecha a mesa. Se a IA falhar, a história continua como estava. */
+  private async endStory(campaignId: string): Promise<void> {
+    await this.runScene(campaignId, async () => {
+      const room = this.io.to(`room:${campaignId}`);
+      if (this.db.getCampaignById(campaignId)?.phase !== 'active') return;
+      if (this.db.getCombat(campaignId)?.active) {
+        room.emit('error:message', 'Terminem a luta antes de encerrar a história.');
+        this.broadcastStateSync(campaignId);
+        return;
+      }
+      room.emit('gm:typing', true);
+      try {
+        const ending = await writeEnding(this.db, this.ai, campaignId);
+        this.turns.forget(campaignId);
+        for (const r of this.db.listPendingDiceRequests(campaignId)) if (!r.resolved) this.db.saveDiceRequest({ ...r, resolved: true });
+        this.heldRolls.delete(campaignId);
+        this.failedScenes.delete(campaignId);
+        this.explorationActed.get(campaignId)?.clear();
+        this.db.saveEnding(campaignId, ending);
+        this.db.updateCampaignMeta(campaignId, { phase: 'finished', currentScene: 'Epílogo', suggestedActions: [] });
+        this.db.addEvent({ campaignId, type: 'narration', visibility: 'public', actorName: 'Mestre', content: ending.text });
+        this.db.addEvent({ campaignId, type: 'system', visibility: 'public', content: 'Fim da história', metadata: { card: 'ending', detail: endingDetail(ending) } });
+      } catch (err) {
+        console.warn('[Epílogo]', err);
+        room.emit('error:message', 'O Mestre não conseguiu escrever o fim agora. A história continua aberta; tente de novo.');
+      } finally {
+        room.emit('gm:typing', false);
+        this.broadcastStateSync(campaignId);
+      }
+    });
   }
 
   private turnKey(campaignId: string): string | undefined {
@@ -1259,6 +1368,9 @@ export class RoomManager {
    */
   private async settleCombat(campaignId: string, playedTurn?: string): Promise<void> {
     let played = playedTurn ?? this.playedTurns.get(campaignId);
+    await this.rollForAbsent(campaignId);
+    /** O que os aliados da IA fizeram e o Mestre ainda não contou. */
+    let untold: string[] = [];
     let enemyTurns = this.db.getCombat(campaignId)?.initiativeOrder.length ?? 0;
     for (;;) {
       const key = this.turnKey(campaignId);
@@ -1276,16 +1388,31 @@ export class RoomManager {
 
       const combat = this.db.getCombat(campaignId);
       const current = combat?.active ? combat.initiativeOrder[combat.currentTurnIndex] : undefined;
-      if (!combat || current?.kind !== 'enemy') return;
-      if (this.db.getCampaignById(campaignId)?.phase === 'paused' || enemyTurns-- <= 0) return;
+      const phase = this.db.getCampaignById(campaignId)?.phase;
+      const goesOn = phase !== 'paused' && phase !== 'finished' && enemyTurns-- > 0;
+      if (goesOn && current?.playerId && playsItself(this.db, campaignId, current.playerId)) {
+        played = this.turnKey(campaignId);
+        const done = playAutoTurn(this.db, this.world, campaignId, current.playerId);
+        if (done) untold.push(done);
+        this.broadcastStateSync(campaignId);
+        continue;
+      }
+      const allies = untold.length ? `Antes disso, sem jogador na cadeira: ${untold.join(' ')} Já está registrado: conte em uma ou duas frases, sem números e sem chamar ferramenta para isso.` : '';
+      untold = [];
+      if (!goesOn || !combat || current?.kind !== 'enemy') {
+        if (allies && phase === 'active') {
+          await this.narrate(campaignId, `${allies}${current ? ` Agora é a vez de ${current.name}: pare aí e passe a palavra.` : ' A luta acabou: conte como o lugar fica.'}`);
+        }
+        return;
+      }
 
       played = this.turnKey(campaignId);
       const foes = this.enemiesInARow(campaignId);
       await this.narrate(
         campaignId,
-        foes.length > 1
+        (allies && `${allies}\n`) + (foes.length > 1
           ? `Turno dos inimigos, nesta ordem: ${foes.map((f) => `"${f.name}"`).join(', ')} (Rodada ${combat.round} de combate). Cada um age uma vez. Chame as ferramentas de todos na mesma resposta e conte tudo em uma cena só, curta.`
-          : `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`
+          : `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`)
       );
       // Os colegas já agiram na mesma narração. Se o Mestre avançou o turno por conta própria, a chave mudou.
       if (this.turnKey(campaignId) !== played) continue;
@@ -1368,6 +1495,8 @@ export class RoomManager {
       gmNotes: this.db.getGmNotes(campaignId),
       worldFacts: factsFor(this.db.getWorldFacts(campaignId), view.viewKind === 'player' ? view.viewerPlayerId : undefined),
       comfortPause: this.db.isComfortPaused(campaignId),
+      ending: this.db.getEnding(campaignId),
+      absence: this.db.getAbsence(campaignId),
       canRevert: !this.scenes.has(campaignId) && this.turns.canRevert(campaignId),
       gmFailed: Boolean(failed) && !this.scenes.has(campaignId) && (!failed?.secretPlayerId || (view.viewKind === 'player' && view.viewerPlayerId === failed.secretPlayerId)),
     };

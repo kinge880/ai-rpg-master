@@ -13,6 +13,7 @@ import { GameDatabase } from './db/database.js';
 import { WorldManager } from './world/worldManager.js';
 import { AIOrchestrator } from './ai/orchestrator.js';
 import { RoomManager } from './rooms/roomManager.js';
+import { OutsideAccess } from './net/outsideAccess.js';
 import { createLocalHttps } from './net/localHttps.js';
 import { getLanIp, registerApiRoutes } from './routes/api.js';
 import { registerLibraryRoutes } from './routes/library.js';
@@ -33,6 +34,7 @@ export interface AppServerInstance {
   adminToken: string;
   /** Abre a porta segura, que o microfone do celular exige. */
   listenHttps: (port: number) => Promise<boolean>;
+  outside: OutsideAccess;
   close: () => Promise<void>;
 }
 
@@ -78,9 +80,11 @@ export async function createAppServer(options?: {
     requireLocalAdminAuth: options?.requireLocalAdminAuth,
   });
   const secure: { port?: number; server?: https.Server } = {};
+  const outside = new OutsideAccess(fastify, (server) => void io.attach(server));
   registerApiRoutes(fastify, db, world, rooms, port, imageGen, ai, {
     adminToken,
     securePort: () => secure.port,
+    outside,
     requireLocalAdminAuth: options?.requireLocalAdminAuth,
     wiki,
   });
@@ -123,6 +127,7 @@ export async function createAppServer(options?: {
     rooms,
     wiki,
     adminToken,
+    outside,
     listenHttps: async (securePort) => {
       const dir = db.dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-https-')) : path.dirname(db.dbPath);
       const server = await createLocalHttps(fastify, getLanIp(), path.join(dir, 'certificado-local.json'));
@@ -138,6 +143,7 @@ export async function createAppServer(options?: {
       return true;
     },
     close: async () => {
+      outside.close();
       secure.server?.closeAllConnections();
       secure.server?.close();
       await io.close();

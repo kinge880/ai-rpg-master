@@ -789,6 +789,8 @@ export async function executeGMTool(
 
     case 'advance_campaign_phase': {
       const phase = args.phase as CampaignPhase;
+      // Encerrar a história é decisão da mesa, não do Mestre.
+      if (!['session_zero', 'char_creation', 'active', 'paused'].includes(phase)) return { output: 'Fase inválida.', stateChanged: false };
       world.advancePhase(campaignId, phase);
       return { output: `Fase da campanha alterada para: ${phase}.`, stateChanged: true };
     }

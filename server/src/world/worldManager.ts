@@ -349,7 +349,7 @@ export class WorldManager {
     const result: DiceRollResult = {
       requestId: req?.id,
       playerId: params.playerId,
-      playerName: player?.name ?? 'Jogador',
+      playerName: player?.name ?? char?.name ?? 'Jogador',
       characterName: char?.name ?? player?.name ?? 'Personagem',
       reason,
       die: check.die,

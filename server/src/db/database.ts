@@ -27,8 +27,10 @@ import type {
   GmNote,
   WorldFact,
   Quest,
+  StoryEnding,
+  AbsenceState,
 } from '@rpg/shared';
-import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR, isCompanion, newCompanionId } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 import {
   assertCampaignId,
@@ -113,7 +115,18 @@ interface CampaignSettings {
   gmNotes?: GmNote[];
   worldFacts?: WorldFact[];
   comfortPause?: boolean;
+  ending?: StoryEnding;
+  absence?: AbsenceState;
+  bookMarks?: BookMark[];
 }
+
+/** Ponto do livro da campanha: capítulo novo depois de um evento, ou a imagem de uma narração. */
+export interface BookMark {
+  eventId: string;
+  title?: string;
+  image?: string;
+}
+const MAX_BOOK_MARKS = 400;
 
 export interface PlayerRecord extends Player {
   sessionToken: string;
@@ -543,6 +556,11 @@ export class GameDatabase {
         JSON.stringify(updates.suggestedActions ?? current.suggestedActions ?? []),
         campaignId
       );
+    const last = updates.sceneImageUrl ? this.getLatestPublicNarrationId(cid) : undefined;
+    if (updates.sceneImageUrl && last) this.addBookMark(cid, { eventId: last, image: updates.sceneImageUrl });
+    if (updates.currentScene && updates.currentScene !== current.currentScene) {
+      this.addBookMark(cid, { eventId: this.listEvents(cid, 1)[0]?.id ?? '', title: updates.currentScene });
+    }
     if (updates.playMode) this.saveCampaignSettings(cid, { playMode: updates.playMode });
     if (updates.visualStyle !== undefined) this.saveCampaignSettings(cid, { visualStyle: updates.visualStyle });
   }
@@ -586,6 +604,31 @@ export class GameDatabase {
 
   public setComfortPause(campaignId: string, comfortPause: boolean): void {
     this.saveCampaignSettings(assertCampaignId(campaignId), { comfortPause });
+  }
+
+  public getEnding(campaignId: string): StoryEnding | undefined {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).ending;
+  }
+
+  public saveEnding(campaignId: string, ending: StoryEnding | undefined): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { ending });
+  }
+
+  public getAbsence(campaignId: string): AbsenceState {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).absence ?? { allowed: [], active: [] };
+  }
+
+  public saveAbsence(campaignId: string, absence: AbsenceState): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { absence });
+  }
+
+  public listBookMarks(campaignId: string): BookMark[] {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).bookMarks ?? [];
+  }
+
+  private addBookMark(campaignId: string, mark: BookMark): void {
+    const others = this.listBookMarks(campaignId).filter((m) => !(mark.image && m.image && m.eventId === mark.eventId));
+    this.saveCampaignSettings(assertCampaignId(campaignId), { bookMarks: [...others, mark].slice(-MAX_BOOK_MARKS) });
   }
 
   public getLatestPublicNarrationId(campaignId: string): string | undefined {
@@ -676,6 +719,15 @@ export class GameDatabase {
     return { id, campaignId, name: name.trim(), sessionToken, online: true };
   }
 
+  /** O aliado da IA precisa de uma linha em players por causa da ficha, mas não conta como jogador da mesa. */
+  public addCompanionSeat(campaignId: string, name: string): string {
+    const id = newCompanionId(crypto.randomUUID());
+    this.db
+      .prepare('INSERT INTO players (id, campaign_id, name, session_token, online, created_at) VALUES (?, ?, ?, ?, 0, ?)')
+      .run(id, assertCampaignId(campaignId), name, crypto.randomBytes(24).toString('hex'), new Date().toISOString());
+    return id;
+  }
+
   public getPlayerByToken(campaignId: string, token: string): PlayerRecord | undefined {
     const row = this.db
       .prepare('SELECT * FROM players WHERE campaign_id = ? AND session_token = ?')
@@ -695,7 +747,7 @@ export class GameDatabase {
   }
 
   public listPlayers(campaignId: string): Player[] {
-    const rows = this.db.prepare('SELECT * FROM players WHERE campaign_id = ? ORDER BY created_at ASC').all(campaignId);
+    const rows = this.db.prepare('SELECT * FROM players WHERE campaign_id = ? ORDER BY created_at ASC').all(campaignId).filter((row) => !isCompanion(String((row as { id: string }).id)));
     const chars = this.listCharacters(campaignId);
     return rows.map((row) => {
       const r = toPlain<{ id: string; campaign_id: string; name: string; online: number; ready: number }>(row);

@@ -4,7 +4,7 @@ import {
   ARCHETYPES, COVER_SCENES, STORY_GENRES, STORY_LENGTHS, VISUAL_STYLES,
   type CoverScene, type StoryHero, type StoryNpc, type StoryTemplate,
 } from '@rpg/shared';
-import { api, asHost, errorText, storage } from '../lib/api';
+import { api, ApiError, asHost, errorText, hostFetch, storage } from '../lib/api';
 import { STORY_SPARKS } from '../lib/names';
 import { earn } from '../lib/profile';
 import { Link, useRouter } from '../lib/router';
@@ -50,8 +50,38 @@ const lines = (value: string) => value.split('\n');
 const importStory = (raw: unknown): Draft => {
   const source = raw as Record<string, unknown> | null;
   if (!source || typeof source.title !== 'string' || typeof source.premise !== 'string') throw new Error('formato');
-  const known = Object.entries(EMPTY).filter(([k, v]) => typeof source[k] === typeof v && Array.isArray(source[k]) === Array.isArray(v));
+  const known = Object.entries({ ...EMPTY, visualStyle: '' }).filter(([k, v]) => typeof source[k] === typeof v && Array.isArray(source[k]) === Array.isArray(v));
   return { ...EMPTY, ...Object.fromEntries(known.map(([k]) => [k, source[k]])) };
+};
+
+const DRAFT_NOTE = 'Aventura importada. Confira os segredos e a primeira cena antes de salvar.';
+
+/** Uma história baixada daqui volta inteira, com a capa; texto e PDF são adaptados pela IA. */
+const readFile = async (file: File): Promise<{ draft: Draft; note: string } | undefined> => {
+  if (/\.json$/i.test(file.name)) {
+    let raw: Record<string, unknown>;
+    let draft: Draft;
+    try {
+      raw = JSON.parse(await file.text());
+      draft = importStory(raw);
+    } catch {
+      throw new Error('Este arquivo não é uma história baixada daqui.');
+    }
+    const data = raw.coverImageData;
+    const cover = typeof data === 'string' ? await asHost(() => api<{ url: string }>('/api/admin/library/cover-file', { method: 'POST', body: { data } })).catch(() => undefined) : undefined;
+    return { draft: { ...draft, coverImageUrl: cover?.url }, note: 'História importada. Confira e salve para colocar na sua biblioteca.' };
+  }
+  const pdf = /\.pdf$/i.test(file.name);
+  const body = pdf ? file : JSON.stringify({ text: await file.text() });
+  const res = await asHost(async () => {
+    const r = await hostFetch('/api/admin/library/import', { method: 'POST', body, headers: { 'Content-Type': pdf ? 'application/pdf' : 'application/json' } });
+    const json = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(json.error || 'Não foi possível ler este arquivo.', r.status);
+    return json as { story: StoryTemplate; generatedBy: string; cut: boolean };
+  });
+  if (!res) return undefined;
+  const note = res.generatedBy === 'offline' ? 'Nenhuma IA está configurada, então o texto foi para os segredos do Mestre, até o limite de 6.000 letras. Complete os outros campos.' : DRAFT_NOTE;
+  return { draft: res.story, note: res.cut ? `${note} O arquivo é muito longo, então o final ficou de fora.` : note };
 };
 
 const IdeaStep: React.FC<{ initialIdea: string; onReady: (draft: Draft, note?: string) => void }> = ({ initialIdea, onReady }) => {
@@ -109,22 +139,29 @@ const IdeaStep: React.FC<{ initialIdea: string; onReady: (draft: Draft, note?: s
             <Upload className="size-4" /> Importar arquivo
             <input
               type="file"
-              accept="application/json,.json"
+              accept=".json,.pdf,.txt,.md"
+              disabled={busy}
               className="sr-only"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 e.target.value = '';
                 if (!file) return;
+                setBusy(true);
+                setError(undefined);
                 try {
-                  onReady(importStory(JSON.parse(await file.text())), 'História importada. Confira e salve para colocar na sua biblioteca.');
-                } catch {
-                  setError('Este arquivo não é uma história baixada daqui.');
+                  const read = await readFile(file);
+                  if (read) onReady(read.draft, read.note);
+                } catch (err) {
+                  setError(errorText(err));
+                } finally {
+                  setBusy(false);
                 }
               }}
             />
           </label>
         </div>
-        {busy && <p role="status" className="text-sm text-slate-400">A IA está criando personagens, lugares e um segredo. Pode levar até um minuto.</p>}
+        <p className="text-sm text-slate-400">Dá para importar uma história baixada daqui ou uma aventura em PDF ou texto.</p>
+        {busy && <p role="status" className="text-sm text-slate-400">A IA está preparando personagens, lugares e segredos. Pode levar até um minuto, ou alguns em um arquivo longo.</p>}
       </form>
     </div>
   );

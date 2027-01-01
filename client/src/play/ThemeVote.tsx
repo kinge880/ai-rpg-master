@@ -11,6 +11,7 @@ export const ThemeVote: React.FC<ThemeVoteProps> = ({ state, onVote, onSubmit })
   const [idea, setIdea] = useState('');
   const vote = state.themeVote;
   if (!vote) return null;
+  const ending = vote.purpose === 'ending';
   const giveUp = (
     <button type="button" onClick={() => onVote(false)} className="btn btn-ghost mt-2 w-full">Continuar na história atual</button>
   );
@@ -19,7 +20,7 @@ export const ThemeVote: React.FC<ThemeVoteProps> = ({ state, onVote, onSubmit })
     <div className="m-3 rounded-xl bg-raised p-4">
       {vote.status === 'voting' ? (
         <>
-          <p className="font-semibold">{vote.initiatedByName} quer trocar a história da mesa</p>
+          <p className="font-semibold">{vote.initiatedByName} {ending ? 'propôs encerrar a história' : 'quer trocar a história da mesa'}</p>
           {vote.approvals.includes(state.myPlayerId) ? (
             <><p className="mt-1 text-sm text-slate-300">Você concordou. {vote.approvals.length} de {state.players.filter((p) => p.online).length} até agora.</p>{giveUp}</>
           ) : (

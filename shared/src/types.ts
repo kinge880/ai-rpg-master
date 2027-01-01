@@ -1,6 +1,6 @@
 export type AttributeKey = 'FOR' | 'DES' | 'CON' | 'INT' | 'SAB' | 'CAR';
 
-export type CampaignPhase = 'session_zero' | 'char_creation' | 'active' | 'paused';
+export type CampaignPhase = 'session_zero' | 'char_creation' | 'active' | 'paused' | 'finished';
 
 export type DieType = 'd4' | 'd6' | 'd8' | 'd10' | 'd12' | 'd20';
 
@@ -98,7 +98,27 @@ export interface ThemeVoteState {
   approvals: string[];
   rejections: string[];
   status: 'voting' | 'approved_pending_input';
+  /** O grupo decide encerrar a história, e não trocar por outra. */
+  purpose?: 'ending';
 }
+
+/** Fim da campanha. O destino é do jogador: ele pode reescrever o do próprio personagem. */
+export interface StoryEnding {
+  text: string;
+  fates: Array<{ characterId: string; name: string; text: string; edited?: boolean }>;
+  endedAt: string;
+}
+
+/** Quem autorizou a IA a jogar por si na ausência, e por quem ela está jogando agora. */
+export interface AbsenceState {
+  allowed: string[];
+  active: string[];
+}
+
+const COMPANION_PREFIX = 'companion:';
+export const newCompanionId = (id: string) => `${COMPANION_PREFIX}${id}`;
+/** Aliado guiado pela IA: tem ficha como os outros, mas ninguém na cadeira dele. */
+export const isCompanion = (playerId?: string) => Boolean(playerId?.startsWith(COMPANION_PREFIX));
 
 export interface NPCEntity {
   id: string;
@@ -451,6 +471,8 @@ export interface CampaignPublicState {
   worldFacts?: WorldFact[];
   /** Alguém pediu para parar. Quem foi, ninguém sabe. */
   comfortPause?: boolean;
+  ending?: StoryEnding;
+  absence?: AbsenceState;
   /** A última rodada ainda pode ser desfeita ou respondida de novo. */
   canRevert?: boolean;
   /** A última cena falhou (IA fora do ar, por exemplo) e pode ser pedida de novo. */

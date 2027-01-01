@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
-import { BookOpen, Coins, Dices, EyeOff, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
+import { BookOpen, Coins, Dices, EyeOff, Feather, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
 import { isImageLoaded } from '../lib/images';
 import { CoverArt } from '../story/CoverArt';
 
@@ -32,6 +32,7 @@ const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
   quest_failed: { label: 'Missão perdida', icon: Flag },
   fight: { label: 'Fim da luta', icon: Swords },
   level_up: { label: 'Subiu de nível', icon: Star },
+  ending: { label: 'O destino de cada um', icon: Feather },
 };
 
 /** Momentos que merecem parar a leitura: missão aberta, missão cumprida e nível novo. */
@@ -43,6 +44,17 @@ const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ 
       <section aria-label={label} className="rounded-xl border border-lamp/60 bg-night p-5 text-slate-100">
         <h3 className="flex items-center gap-2.5 font-display text-xl font-semibold text-lamp"><Icon className="size-5" aria-hidden="true" /> {label}</h3>
         <p className="story-text mt-2">{event.content}</p>
+      </section>
+    );
+  }
+  if (meta.card === 'ending') {
+    const fates = (meta.detail ?? '').split('\n').filter(Boolean).map((line) => line.split(/: (.*)/));
+    return (
+      <section aria-label={label} className="rounded-xl border border-lamp/60 bg-night p-5 text-slate-100">
+        <h3 className="flex items-center gap-2.5 font-display text-2xl font-semibold text-lamp"><Icon className="size-5" aria-hidden="true" /> {label}</h3>
+        <dl className="mt-3 space-y-4">
+          {fates.map(([who, fate]) => <div key={who}><dt className="font-display text-xl font-semibold break-words">{who}</dt><dd className="story-text mt-1">{fate}</dd></div>)}
+        </dl>
       </section>
     );
   }

@@ -32,6 +32,7 @@ import type { AIOrchestrator } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { isAdminRequestAuthorized, resolveAdminToken } from '../auth/adminAuth.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
+import { cameFromOutside, type OutsideAccess } from '../net/outsideAccess.js';
 import { getMemoryTelemetry } from '../memory/telemetry.js';
 
 export function getLanIp(): string {
@@ -63,7 +64,7 @@ export function registerApiRoutes(
   port: number,
   imageGen?: ImageGenerator,
   ai?: AIOrchestrator,
-  authOptions?: { adminToken?: string; requireLocalAdminAuth?: boolean; wiki?: WikiEngine; securePort?: () => number | undefined }
+  authOptions?: { adminToken?: string; requireLocalAdminAuth?: boolean; wiki?: WikiEngine; securePort?: () => number | undefined; outside?: OutsideAccess }
 ): void {
   const joinCode = async (roomCode: string) => {
     const joinUrl = `http://${getLanIp()}:${port}/play/${roomCode}`;
@@ -73,7 +74,11 @@ export function registerApiRoutes(
   const expectedAdminToken = resolveAdminToken(authOptions?.adminToken);
 
   fastify.addHook('onRequest', async (req, reply) => {
-    const urlPath = req.url.split('?')[0];
+    // A rota encontrada, e não o texto do endereço: "/api/%61dmin" chega à mesma rota.
+    const urlPath = req.routeOptions.url ?? req.url.split('?')[0];
+    if (cameFromOutside(req.headers) && urlPath.startsWith('/api/admin')) {
+      return reply.code(403).send({ error: 'O painel do anfitrião só abre na rede de casa.' });
+    }
     if (!urlPath.startsWith('/api/admin/') || urlPath === '/api/admin/auth/verify') {
       return;
     }
@@ -96,6 +101,7 @@ export function registerApiRoutes(
         forwardedFor,
         expectedToken: expectedAdminToken,
         requireLocalAuth: authOptions?.requireLocalAdminAuth,
+        outside: cameFromOutside(req.headers),
       })
     ) {
       return reply.code(401).send({
@@ -113,7 +119,9 @@ export function registerApiRoutes(
     return { ok: true };
   });
 
-  fastify.get('/api/server-info', async () => {
+  fastify.get('/api/server-info', async (req) => {
+    // Quem vem de fora já está em HTTPS e não precisa do endereço da rede de casa.
+    if (cameFromOutside(req.headers)) return {};
     const lanIp = getLanIp();
     return {
       lanIp,
@@ -121,6 +129,13 @@ export function registerApiRoutes(
       baseUrl: `http://${lanIp}:${port}`,
       ...(authOptions?.securePort?.() ? { secureUrl: `https://${lanIp}:${authOptions.securePort()}` } : {}),
     };
+  });
+
+  fastify.get('/api/admin/outside', async () => authOptions?.outside?.status());
+  fastify.post('/api/admin/outside', async (req) => {
+    if ((req.body as { on?: boolean } | undefined)?.on === true) return authOptions?.outside?.open();
+    authOptions?.outside?.close();
+    return authOptions?.outside?.status();
   });
 
   // --- Admin: Campaigns ---
@@ -328,6 +343,9 @@ export function registerApiRoutes(
     const { phase } = (req.body || {}) as { phase: CampaignPhase };
     const campaign = db.getCampaignById(id);
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    // O fim tem caminho próprio, com epílogo; voltar a jogar apaga o destino escrito.
+    if (!['session_zero', 'char_creation', 'active', 'paused'].includes(phase)) return reply.code(400).send({ error: 'Fase inválida.' });
+    if (campaign.phase === 'finished') db.saveEnding(id, undefined);
     world.advancePhase(id, phase);
     rooms.broadcastStateSync(id);
     rooms.emitAdminXRay(id);

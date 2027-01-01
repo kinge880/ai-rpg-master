@@ -1,3 +1,4 @@
+import { autoPlayed } from '../play/autoTurn.js';
 import type { AIProviderName, GameEvent } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
@@ -749,6 +750,7 @@ export class AIOrchestrator {
         combatActive: storyMode || Boolean(combat?.active),
         declaredActions,
         rolledAttacks,
+        freeCharacters: autoPlayed(this.db, campaignId).map((c) => c.name),
         roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
       });
 
@@ -787,6 +789,7 @@ export class AIOrchestrator {
               combatActive: storyMode || Boolean(combat?.active),
         declaredActions,
         rolledAttacks,
+        freeCharacters: autoPlayed(this.db, campaignId).map((c) => c.name),
         roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
             });
           }

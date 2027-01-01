@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
+import { isCompanion } from '@rpg/shared';
 import { ArrowLeft, BookOpen, Flag, Hand, Heart, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X, Zap } from 'lucide-react';
 import { CharacterSheet } from '../components/CharacterSheet';
 import { TacticalMap } from '../components/TacticalMap';
@@ -12,6 +13,8 @@ import { storage } from '../lib/api';
 import { Chronicle } from './Chronicle';
 import { Codex } from './Codex';
 import { ComfortPause } from './ComfortPause';
+import { Companion } from './Companion';
+import { BookLink, EndStoryButton, StoryEnd } from './StoryEnd';
 import { Composer } from './Composer';
 import { GmNotes } from './GmNotes';
 import { Quests } from './Quests';
@@ -41,6 +44,12 @@ export interface PlayActions {
   drawNpc: (id: string) => Promise<{ error?: string }>;
   comfortPause: () => void;
   comfortResume: (choice: { change: boolean; avoid?: string }) => void;
+  endStory: () => void;
+  reopenStory: () => void;
+  editFate: (text: string) => void;
+  allowCover: (allowed: boolean) => void;
+  addCompanion: (name: string, archetypeId: string) => void;
+  removeCompanion: () => void;
   undoTurn: () => void;
   retryTurn: () => void;
   trySceneAgain: () => void;
@@ -205,7 +214,10 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
     : (state.campaign.suggestedActions ?? []).slice(0, 3);
 
   const party = state.characters.filter((c) => c.playerId !== state.myPlayerId);
+  const finished = state.campaign.phase === 'finished';
+  const solo = state.players.length === 1;
   const waitingStart = state.campaign.phase !== 'active';
+  const canEnd = connected && !gmTyping && !inCombat && state.campaign.phase === 'active' && !state.themeVote;
 
   return (
     <div className={`group/mesa grid h-dvh [--tabs:3.5rem] [--top-bar:calc(4rem+var(--safe-top))] short:[--tabs:2.5rem] short:[--top-bar:calc(3rem+var(--safe-top))] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] lg:grid-rows-[auto_minmax(0,1fr)] ${panel ? 'lg:grid-cols-[minmax(0,1fr)_25rem]' : ''}`}>
@@ -289,7 +301,9 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
             {!inCombat && <AudioInvite narration={latestNarration} campaignId={state.campaign.id} />}
             {state.activeAIProvider === 'mock' && <p className="px-4 pt-2 text-sm text-slate-400 short:hidden">Modo de teste: respostas prontas, sem IA.</p>}
             <ThemeVote state={state} onVote={actions.voteTheme} onSubmit={actions.submitNewTheme} />
-            {shownRoll || (withDice && pending) ? (
+            {finished ? (
+              <StoryEnd state={state} onFate={actions.editFate} onReopen={actions.reopenStory} />
+            ) : shownRoll || (withDice && pending) ? (
               <RollStage
                 key={shownRoll ? 'resultado' : pending?.id}
                 request={shownRoll ? undefined : pending}
@@ -354,22 +368,34 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                   onRaise={actions.raiseAttribute}
                   onLearn={actions.learnAbility}
                 />
-                {party.length > 0 && (
+                {(party.length > 0 || solo) && (
                   <section>
-                    <h3 className="text-xl">Seu grupo</h3>
-                    <ul className="mt-2 divide-y divide-line">
+                    <h3 className="text-xl">{party.length > 0 ? 'Seu grupo' : 'Jogando sozinho'}</h3>
+                    <ul className="my-2 divide-y divide-line">
                       {party.map((c) => (
                         <li key={c.id} className="flex items-center justify-between gap-3 py-3">
-                          <span><span className="block font-semibold">{c.name}</span><span className="text-sm text-slate-400">{c.archetype}</span></span>
+                          <span><span className="block font-semibold">{c.name}</span><span className="text-sm text-slate-400">{c.archetype}{isCompanion(c.playerId) ? ', guiado pela IA' : state.absence?.active.includes(c.playerId) ? ', ausente, a IA cuida' : ''}</span></span>
                           <Vital label="Vida" value={c.hpCurrent} max={c.hpMax} tone="bg-ember" />
                         </li>
                       ))}
                     </ul>
+                    {solo && <Companion state={state} onAdd={actions.addCompanion} onRemove={actions.removeCompanion} />}
                   </section>
                 )}
               </div>
             )}
-            {panel === 'missoes' && <Quests quests={quests} onAct={compose} />}
+            {panel === 'missoes' && (
+              <div className="space-y-8">
+                <Quests quests={quests} onAct={compose} />
+                {!finished && quests.length > 0 && !quests.some((q) => q.status === 'active') && (
+                  <section>
+                    <h3 className="text-xl">Chegou a hora do fim?</h3>
+                    <p className="mt-1 mb-3 text-sm text-slate-300">Não há missão aberta. Dá para seguir jogando ou fechar a história com um epílogo.</p>
+                    <EndStoryButton group={!solo} disabled={!canEnd} onEnd={() => { actions.endStory(); if (!isWide()) setPanel(null); }} />
+                  </section>
+                )}
+              </div>
+            )}
             {panel === 'mapa' && (
               <div className="space-y-6">
                 {inCombat && <TacticalMap tacticalMap={state.tacticalMap} combat={state.combat} me={me} onMoveToken={actions.moveToken} />}
@@ -421,10 +447,24 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                     <input type="range" min={0} max={1} step={0.05} value={voice.ambience} onChange={(e) => voice.setAmbienceVolume(Number(e.target.value))} className="w-40 accent-lamp" />
                   </label>
                 </section>
+                {!solo && (
+                  <section>
+                    <h3 className="text-xl">Se eu sair</h3>
+                    <button type="button" role="switch" aria-checked={Boolean(state.absence?.allowed.includes(state.myPlayerId))} disabled={!connected} onClick={() => actions.allowCover(!state.absence?.allowed.includes(state.myPlayerId))} className="btn btn-quiet mt-3 w-full justify-between">
+                      A IA cuida do meu personagem
+                      <span className="text-lamp">{state.absence?.allowed.includes(state.myPlayerId) ? 'Sim' : 'Não'}</span>
+                    </button>
+                    <p className="mt-1.5 text-sm text-slate-400">Vale depois de dois minutos fora. Ele luta com a arma e acompanha o grupo, sem gastar nada nem decidir por você. Ao voltar, o personagem é seu de novo.</p>
+                  </section>
+                )}
                 <section>
                   <h3 className="text-xl">Mesa</h3>
                   <p className="mt-2 text-sm text-slate-300">Sala {state.campaign.roomCode}, {withDice ? 'modo RPG' : 'modo história'}.</p>
-                  {!state.themeVote && <button type="button" onClick={actions.startThemeVote} className="btn btn-quiet mt-3 w-full">{state.players.length > 1 ? 'Propor outra história ao grupo' : 'Trocar de história'}</button>}
+                  <div className="mt-3 space-y-2">
+                    <BookLink roomCode={state.campaign.roomCode} />
+                    {!finished && <EndStoryButton group={!solo} disabled={!canEnd} onEnd={() => { actions.endStory(); if (!isWide()) setPanel(null); }} />}
+                  </div>
+                  {!finished && !state.themeVote && <button type="button" onClick={actions.startThemeVote} className="btn btn-quiet mt-2 w-full">{state.players.length > 1 ? 'Propor outra história ao grupo' : 'Trocar de história'}</button>}
                 </section>
               </div>
             )}

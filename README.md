@@ -26,6 +26,13 @@ Com uma placa NVIDIA, abra `INSTALAR_VOZ.bat` uma vez. Ele baixa cerca de 8 GB p
 
 Para trocar ou desligar: **Configurações > Voz**. A janela do servidor mostra, em cada cena, quanto a voz demorou.
 
+### Jogar com amigos de fora de casa (opcional, grátis)
+Abra `INSTALAR_ACESSO_EXTERNO.bat` uma vez para instalar o [cloudflared](https://github.com/cloudflare/cloudflared) (Apache 2.0). Depois, no painel do anfitrião, abra a mesa e use **Jogar de fora de casa > Criar link**.
+
+- O link é temporário e muda a cada vez. Desligar no painel ou fechar o servidor cancela o convite.
+- Só entra quem tem o link, e o painel do anfitrião não abre por ele, nem com o PIN.
+- O tráfego passa pela rede da Cloudflare, em um serviço gratuito sem garantia de disponibilidade.
+
 ### Liberar Firewall do Windows (para os celulares acessarem no Wi-Fi)
 Execute o PowerShell como Administrador e rode:
 ```powershell
@@ -40,6 +47,9 @@ powershell -ExecutionPolicy Bypass -File .\scripts\open-firewall.ps1
 5. Os 4 jogadores escaneiam o QR Code pelo celular (no mesmo Wi-Fi) e entram na sala.
 6. Para escolher, criar e jogar histórias (sozinho ou com amigos), abra `http://localhost:3000/`. Cada história pode ser jogada como RPG, com dados, ou como história, só com escolhas.
 7. Quem nunca jogou pode começar por `http://localhost:3000/como-jogar`. Heróis, favoritas e conquistas ficam em **Perfil**, guardados só naquele aparelho.
+
+8. Em **Criar**, dá para importar uma aventura em PDF ou texto, ou uma história baixada de outro computador. O PDF é lido no seu PC; o texto vai para a IA configurada.
+9. Ao encerrar a história, o Mestre escreve o epílogo. O livro da campanha em PDF fica em **Ajustes**, no celular, e no painel.
 
 ## Testes Automatizados
 ```powershell

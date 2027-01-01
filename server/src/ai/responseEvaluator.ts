@@ -84,6 +84,8 @@ export function evaluateGMResponse(params: {
   declaredActions?: string[];
   /** Golpes que o jogador acabou de rolar: a habilidade citada aqui já foi paga. */
   rolledAttacks?: string[];
+  /** Aliados da IA e ausentes que autorizaram: por eles, o Mestre pode decidir. */
+  freeCharacters?: string[];
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
@@ -182,7 +184,7 @@ export function evaluateGMResponse(params: {
   }
 
   // 2c. O personagem é do jogador: o Mestre não fala nem decide por ele
-  const puppeted = findPuppetedCharacters(text, params.characters, params.declaredActions ?? []);
+  const puppeted = findPuppetedCharacters(text, params.characters.filter((c) => !params.freeCharacters?.includes(c.name)), params.declaredActions ?? []);
   if (puppeted.length > 0) {
     intent = false;
     violations.push(

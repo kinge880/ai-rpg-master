@@ -140,6 +140,29 @@ describe('Dados na mão do jogador', () => {
     expect(hit).toBe(t.rolls[0].natural !== 1);
   });
 
+  it('curar pelo cartão vale na hora com uma narração, e ação rápida não gasta a vez', async () => {
+    const t = await table(['Kael', 'Ana'], () => ({ text: 'A luz fecha as feridas de Ana.' }));
+    const [kael] = await t.connect();
+    app.db.saveCharacter({ ...t.sheet('Ana'), hpCurrent: 3 });
+    app.db.saveCharacter({ ...t.sheet('Kael'), abilities: [...t.sheet('Kael').abilities, { id: 'ab-olho-clinico', name: 'Olho Clínico', costPE: 1, description: '' }] });
+    t.fight(['Kael', 'Ana', 'Goblin'], [{ name: 'Goblin', hp: 50, defense: 12 }]);
+    const map = app.db.getTacticalMap(t.id)!;
+    app.db.saveTacticalMap(t.id, { ...map, tiles: map.tiles.map((r) => r.map(() => 'floor' as const)) });
+
+    kael.emit('player:action', { text: 'Uso Olho Clínico contra Goblin', actionId: 'q1' });
+    await t.until(() => t.states[0].tacticalMap?.tokens.some((x) => x.affected?.length));
+    expect(t.turnOf()).toBe('Kael');
+    expect(t.prompts).toHaveLength(0);
+
+    kael.emit('player:action', { text: 'Uso Curar Ferimentos Leves em Kael', actionId: 'q2' });
+    await t.until(() => t.errors.some((e) => e.includes('vida cheia')));
+    kael.emit('player:action', { text: 'Uso Curar Ferimentos Leves em Ana', actionId: 'q3' });
+    await t.until(() => t.turnOf() === 'Ana' && t.events('narration').length === 1);
+    expect(t.sheet('Ana').hpCurrent).toBeGreaterThan(3);
+    expect(t.sheet('Kael').peCurrent).toBe(t.sheet('Kael').peMax - 3);
+    expect(t.prompts).toHaveLength(1);
+  });
+
   it('sem energia, a habilidade é recusada e nada muda', async () => {
     const t = await table(['Kael']);
     app.db.saveCharacter({ ...t.sheet('Kael'), peCurrent: 1, abilities: [{ id: 'ab', name: 'Golpe Devastador', costPE: 2, damageDice: '1d10', description: '' }] });

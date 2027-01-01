@@ -12,6 +12,7 @@ import type { AIToolDefinition } from './types.js';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { resolveHazardDamage } from '../engine/rules.js';
+import type { EnemySetup } from '../engine/combat.js';
 
 export const GM_TOOLS: AIToolDefinition[] = [
   {
@@ -132,12 +133,13 @@ export const GM_TOOLS: AIToolDefinition[] = [
   {
     name: 'use_ability',
     description:
-      'Ativa uma habilidade ou magia da ficha do personagem debitando PE atomicamente. Falha se a habilidade não existir ou se faltar PE. Para habilidade que causa dano a um inimigo, use resolve_attack com abilityName.',
+      'Ativa uma habilidade da ficha: debita o PE e o servidor já aplica cura, proteção ou medo. Não repita o efeito em outra ferramenta. Para habilidade que causa dano a um inimigo, use resolve_attack com abilityName.',
     parameters: {
       type: 'object',
       properties: {
         characterName: { type: 'string' },
         abilityName: { type: 'string' },
+        targetName: { type: 'string', description: 'Quem recebe a cura, a proteção ou o efeito. Sem isto, o próprio personagem.' },
       },
       required: ['characterName', 'abilityName'],
     },
@@ -145,7 +147,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
   {
     name: 'resolve_attack',
     description:
-      'Resolve um ataque no motor D20. Se o atacante é personagem de um jogador, ele recebe o pedido para rolar o próprio dado. Se não houver combate ativo, inicia automaticamente o combate e iniciativa.',
+      'Resolve um ataque no motor D20. Se o atacante é personagem de um jogador, ele recebe o pedido para rolar o próprio dado. Sem combate ativo, inicia um. O servidor anda com quem ataca até alcançar o alvo; se não alcançar, narre só o avanço.',
     parameters: {
       type: 'object',
       properties: {
@@ -165,6 +167,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
       type: 'object',
       properties: {
         mapTitle: { type: 'string' },
+        scenery: { type: 'string', enum: ['masmorra', 'floresta', 'taverna', 'caverna', 'rua', 'navio', 'instalacao'] },
         enemies: {
           type: 'array',
           items: {
@@ -175,6 +178,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
               defense: { type: 'number' },
               attackBonus: { type: 'number' },
               damageDice: { type: 'string' },
+              ranged: { type: 'boolean', description: 'Ataca de longe.' },
             },
             required: ['name', 'hp', 'defense'],
           },
@@ -574,6 +578,7 @@ export async function executeGMTool(
         campaignId,
         characterName: String(args.characterName || ''),
         abilityName: String(args.abilityName || ''),
+        targetName: typeof args.targetName === 'string' && args.targetName.trim() ? args.targetName : undefined,
       });
       return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
     }
@@ -641,13 +646,14 @@ export async function executeGMTool(
         };
       }
       const enemies = Array.isArray(args.enemies) && args.enemies.length > 0
-        ? (args.enemies as Array<{ name: string; hp: number; defense: number; attackBonus?: number; damageDice?: string }>).map(
+        ? (args.enemies as EnemySetup[]).map(
             (e) => ({ ...e, name: String(e?.name || 'Inimigo') })
           )
         : [{ name: 'Inimigo', hp: 12, defense: 12 }];
       const res = world.startCombat({
         campaignId,
         mapTitle: String(args.mapTitle || 'Arena de Combate'),
+        scenery: typeof args.scenery === 'string' ? args.scenery : undefined,
         enemies,
       });
       const orderText = res.combat.initiativeOrder.map((e) => `${e.name} (${e.initiative})`).join(', ');

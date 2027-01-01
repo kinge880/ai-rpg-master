@@ -6,6 +6,7 @@ import type {
   CampaignPublicState,
   Character,
   CombatStance,
+  CombatState,
   DiceRollRequest,
   DiceRollResult,
   DieType,
@@ -17,11 +18,30 @@ import type {
   NarrativePlan,
   PublicNPC,
   QuestReward,
+  FightTally,
   TacticalMapState,
+  TacticalToken,
+  TimedEffect,
 } from '@rpg/shared';
-import { ATTRIBUTE_LABELS, ATTR_SCORE_CAP, CONDITION_RULES, EQUIPMENT_CATALOG, SKILLS, scoreToModifier } from '@rpg/shared';
+import {
+  ATTRIBUTE_LABELS,
+  ATTR_SCORE_CAP,
+  CONDITION_RULES,
+  ENEMY_SPEED,
+  EQUIPMENT_CATALOG,
+  SKILLS,
+  abilityEffect,
+  abilityReach,
+  canReach,
+  characterSpeed,
+  isHealingItem,
+  planApproach,
+  reachable,
+  scoreToModifier,
+  weaponReach,
+} from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
-import { resolveCheck } from '../engine/dice.js';
+import { resolveCheck, rollDice, rollDiceExpression } from '../engine/dice.js';
 import {
   applyFirstAid,
   applyHpChange,
@@ -33,7 +53,8 @@ import {
   syncCharacterDefenses,
   tickBleeding,
 } from '../engine/rules.js';
-import { advanceTurn, createDefaultDungeonMap, moveTokenOnGrid, resolveTokenAttack, startCombatState } from '../engine/combat.js';
+import { advanceTurn, createBattleMap, moveTokenOnGrid, resolveTokenAttack, startCombatState, type EnemySetup } from '../engine/combat.js';
+import { pickScenery } from '../engine/scenery.js';
 import {
   checkCharacterCanAct,
   consumeInventoryItem,
@@ -47,6 +68,10 @@ import {
 const UNARMED_DAMAGE = '1d4';
 /** Dano de uma arma que não consta no catálogo de regras. */
 const UNKNOWN_WEAPON_DAMAGE = '1d6';
+
+const timed = (effects: TimedEffect[] | undefined, key: 'attack' | 'reflexos') => (effects ?? []).reduce((sum, e) => sum + (e[key] ?? 0), 0);
+const withEffect = (effects: TimedEffect[] | undefined, next: TimedEffect) => [...(effects ?? []).filter((e) => e.name !== next.name), next];
+const list = (names: string[]) => names.join(', ').replace(/, ([^,]+)$/, ' e $1');
 
 type NewItem = { name: string; type?: InventoryItem['type']; description?: string; quantity?: number };
 
@@ -500,9 +525,26 @@ export class WorldManager {
         content: summary,
         ...(char.level > before.level ? { metadata: { card: 'level_up', detail: `${char.name} chegou ao nível ${char.level}` } } : {}),
       });
+      const loot = [
+        (params.goldDelta ?? 0) > 0 ? `${params.goldDelta} PO` : '',
+        (params.xpDelta ?? 0) > 0 ? `${params.xpDelta} XP` : '',
+        params.addItem ? params.addItem.name : '',
+      ].filter(Boolean);
+      if (loot.length > 0 && !this.secretTurns.has(params.campaignId)) this.addFightLoot(params.campaignId, `${char.name}: ${loot.join(', ')}`);
     }
 
     return { ok: true, updated: char, changed: changes.length > 0, summary };
+  }
+
+  /** O que o grupo ganha até a cena seguinte à luta entra no resumo dela. */
+  private addFightLoot(campaignId: string, line: string): void {
+    const recent = this.db.listEvents(campaignId, 40);
+    const at = recent.map((e) => e.metadata?.card).lastIndexOf('fight');
+    if (at < 0 || this.db.getCombat(campaignId)?.active) return;
+    if (recent.slice(at).filter((e) => e.type === 'narration').length > 1) return;
+    const fight = recent[at];
+    const so = typeof fight.metadata?.reward === 'string' ? `${fight.metadata.reward}\n` : '';
+    this.db.updateEventMetadata(campaignId, fight.id, { ...fight.metadata, reward: so + line });
   }
 
   public characterNames(campaignId: string): string[] {
@@ -743,28 +785,170 @@ export class WorldManager {
     return { ok: true, updated: tx.character, summary: tx.reason };
   }
 
+  /** Cura de habilidade ou poção: um quarto da vida ou o dado, o que for maior. Estanca sangramento. */
+  private heal(campaignId: string, target: Character, dice: string, bonus: number): { amount: number; summary: string } {
+    const amount = Math.min(target.hpMax - target.hpCurrent, Math.max(Math.ceil(target.hpMax / 4), rollDiceExpression(dice).total + bonus));
+    const { summary } = this.updateCharacterState({
+      campaignId,
+      characterName: target.name,
+      hpDelta: amount,
+      ...(target.conditions.includes('Sangrando') ? { removeCondition: 'Sangrando' } : {}),
+    });
+    return { amount, summary };
+  }
+
+  private cannotHeal(target: Character | undefined, name: string): string | undefined {
+    if (!target) return `"${name}" não faz parte do grupo.`;
+    if (target.conditions.includes('Morto')) return `${target.name} morreu. Cura não traz de volta.`;
+    if (target.hpCurrent >= target.hpMax) return `${target.name} já está com a vida cheia.`;
+    return undefined;
+  }
+
+  /** Curar alguém em combate exige estar ao lado. */
+  private tooFarToTouch(campaignId: string, from: Character, to: Character): string | undefined {
+    const map = this.db.getCombat(campaignId)?.active ? this.db.getTacticalMap(campaignId) : undefined;
+    const a = map?.tokens.find((t) => t.characterId === from.id);
+    const b = map?.tokens.find((t) => t.characterId === to.id);
+    return map && a && b && !canReach(map, a, b, 1) ? `${to.name} está longe. Chegue ao lado primeiro.` : undefined;
+  }
+
+  /** Bebe ou dá uma poção de cura: gasta o item e recupera a vida na mesma operação. */
+  public useHealingItem(params: { campaignId: string; characterName: string; itemName: string; targetName?: string; check?: boolean }): { ok: boolean; summary: string } {
+    const refuse = (summary: string) => ({ ok: false, summary });
+    const char = this.findCharacter(params.campaignId, params.characterName);
+    if (!char) return refuse('Personagem não encontrado.');
+    const act = checkCharacterCanAct(char);
+    if (!act.ok) return refuse(act.reason);
+    const found = findByName(char.inventory, params.itemName);
+    if (found.status !== 'found' || !isHealingItem(found.entry)) return refuse(`"${params.itemName}" não é uma poção de cura da sua mochila.`);
+    const target = params.targetName ? this.findCharacter(params.campaignId, params.targetName) : char;
+    const no = this.cannotHeal(target, params.targetName ?? '') ?? this.tooFarToTouch(params.campaignId, char, target!);
+    if (no) return refuse(no);
+    if (params.check) return { ok: true, summary: '' };
+    const used = this.consumeCharacterItem({ campaignId: params.campaignId, characterName: char.name, itemName: found.entry.name });
+    if (!used.ok) return used;
+    const fresh = this.findCharacter(params.campaignId, target!.name)!;
+    const { amount, summary } = this.heal(params.campaignId, fresh, '1d8', 2);
+    this.score(params.campaignId, `char-${char.id}`, { healed: amount });
+    return { ok: true, summary: `${char.name} usou ${found.entry.name}. ${summary}` };
+  }
+
+  /**
+   * Usa uma habilidade da ficha: gasta a energia e aplica o efeito dela. As proteções e os medos têm prazo em rodadas,
+   * então só valem números durante o combate. Com `check`, diz se daria certo sem mudar nada.
+   */
   public useAbilityForCharacter(params: {
     campaignId: string;
     characterName: string;
     abilityName: string;
+    targetName?: string;
+    check?: boolean;
   }): { ok: boolean; updated?: Character; summary: string } {
-    const char = this.findCharacter(params.campaignId, params.characterName);
-    if (!char) {
-      return { ok: false, summary: `Personagem "${params.characterName}" não encontrado.` };
-    }
+    const { campaignId } = params;
+    const refuse = (summary: string) => ({ ok: false, summary });
+    const char = this.findCharacter(campaignId, params.characterName);
+    if (!char) return refuse(`Personagem "${params.characterName}" não encontrado.`);
     const tx = useCharacterAbility(char, params.abilityName);
-    if (!tx.ok || !tx.character) {
-      return { ok: false, summary: tx.reason };
+    if (!tx.ok || !tx.character || !tx.ability) return refuse(tx.reason);
+    const effect = abilityEffect(tx.ability);
+    const name = tx.ability.name;
+    const combat = this.db.getCombat(campaignId);
+    const fighting = combat?.active ? combat : undefined;
+    const map = fighting && this.db.getTacticalMap(campaignId);
+    const me = map?.tokens.find((t) => t.characterId === char.id);
+
+    let apply = (): string => '';
+    if (effect?.kind === 'heal') {
+      const target = params.targetName ? this.findCharacter(campaignId, params.targetName) : char;
+      const no = this.cannotHeal(target, params.targetName ?? '') ?? this.tooFarToTouch(campaignId, char, target!);
+      if (no) return refuse(no);
+      apply = () => {
+        const { amount, summary } = this.heal(campaignId, this.findCharacter(campaignId, target!.name)!, '1d8', char.attributes.SAB);
+        this.score(campaignId, `char-${char.id}`, { healed: amount });
+        return summary;
+      };
+    } else if (effect && fighting && map && me) {
+      const near = (t: TacticalToken) => canReach(map, me, t, effect.reach);
+      const foes = map.tokens.filter((t) => t.kind === 'enemy' && t.hpCurrent > 0);
+      const until = (dice: string) => fighting.round + rollDiceExpression(dice).total;
+      const mark = (ids: string[], next: TimedEffect) =>
+        this.db.saveTacticalMap(campaignId, { ...map, tokens: map.tokens.map((t) => (ids.includes(t.id) ? { ...t, effects: withEffect(t.effects, next) } : t)) });
+
+      if (effect.kind === 'guard') {
+        const target = params.targetName && effect.reach > 0 ? this.findCharacter(campaignId, params.targetName) : char;
+        const token = map.tokens.find((t) => t.characterId === target?.id);
+        if (!target || !token) return refuse(`"${params.targetName}" não está na luta.`);
+        if (!near(token)) return refuse(`${target.name} está fora do alcance de ${name}.`);
+        apply = () => {
+          const fresh = this.findCharacter(campaignId, target.name)!;
+          const { fortitude, reflexos, vontade } = effect;
+          const next = { name, untilRound: until(effect.rounds), fortitude, reflexos, vontade };
+          this.db.saveCharacter(syncCharacterDefenses({ ...fresh, effects: withEffect(fresh.effects, next) }));
+          const rounds = next.untilRound - fighting.round;
+          return `${target.name}: ${effect.note} ${rounds === 1 ? 'até a próxima vez' : `por ${rounds} rodadas`}.`;
+        };
+      } else if (effect.kind === 'fear') {
+        const inReach = foes.filter(near);
+        if (inReach.length === 0) return refuse(`Nenhum inimigo perto o bastante para ${name}.`);
+        apply = () => {
+          const shaken = inReach.filter((t) => rollDice(20, 1)[0] + Math.floor((t.attackBonus ?? 3) / 2) < 12 + char.attributes.CAR);
+          if (shaken.length === 0) return 'Nenhum inimigo se abalou.';
+          const untilRound = until(effect.rounds);
+          mark(shaken.map((t) => t.id), { name: 'Abalado', untilRound, attack: -2, reflexos: -2 });
+          return `${list(shaken.map((t) => t.name))}: abalado, -2 no ataque e na defesa até a rodada ${untilRound}.`;
+        };
+      } else if (effect.kind === 'expose') {
+        const found = params.targetName ? findByName(foes, params.targetName) : undefined;
+        const target = found ? (found.status === 'found' ? found.entry : undefined) : foes.length === 1 ? foes[0] : undefined;
+        if (!target) return refuse(`Escolha um inimigo de pé para ${name}.`);
+        if (!near(target)) return refuse(`${target.name} está fora de vista para ${name}.`);
+        apply = () => {
+          mark([target.id], { name: 'Ponto fraco exposto', untilRound: until(effect.rounds), reflexos: -effect.penalty });
+          return `${target.name}: ponto fraco exposto, defesa -${effect.penalty}.`;
+        };
+      } else {
+        if (fighting.initiativeOrder[fighting.currentTurnIndex]?.tokenId !== me.id) return refuse(`${name} só vale na própria vez.`);
+        apply = () => {
+          const walked = fighting.moved?.[me.id] ?? 0;
+          this.db.saveCombat(campaignId, { ...fighting, moved: { ...fighting.moved, [me.id]: walked - characterSpeed(char) } });
+          return `${char.name} ganha outro movimento neste turno.`;
+        };
+      }
     }
+    if (params.check) return { ok: true, summary: '' };
+
     this.db.saveCharacter(tx.character);
+    const outcome = apply();
+    const summary = `${tx.reason}${outcome ? ` ${outcome}` : ''}`;
     this.db.addEvent({
-      campaignId: params.campaignId,
+      campaignId,
       type: 'state_change',
-      ...this.eventAudience(params.campaignId),
-      actorName: tx.character.name,
-      content: tx.reason,
+      ...this.eventAudience(campaignId),
+      actorName: char.name,
+      // A cura já aparece na própria mudança da ficha.
+      content: effect?.kind === 'heal' ? tx.reason : summary,
+      metadata: { ability: name },
     });
-    return { ok: true, updated: tx.character, summary: tx.reason };
+    return { ok: true, updated: this.findCharacter(campaignId, char.name), summary };
+  }
+
+  /** Soma no placar da luta em andamento. */
+  private score(campaignId: string, tokenId: string, add: Partial<FightTally>): void {
+    const combat = this.db.getCombat(campaignId);
+    if (!combat?.active) return;
+    const was = combat.tally?.[tokenId] ?? { damage: 0, hits: 0, healed: 0, downed: [] };
+    this.db.saveCombat(campaignId, {
+      ...combat,
+      tally: {
+        ...combat.tally,
+        [tokenId]: {
+          damage: was.damage + (add.damage ?? 0),
+          hits: was.hits + (add.hits ?? 0),
+          healed: was.healed + (add.healed ?? 0),
+          downed: [...was.downed, ...(add.downed ?? [])],
+        },
+      },
+    });
   }
 
   public resolveCombatAttack(params: {
@@ -779,6 +963,8 @@ export class WorldManager {
     askPlayer?: boolean;
     /** Sem aviso na crônica: quem chamou registra o resultado. */
     quiet?: boolean;
+    /** Recusa, sem andar, quando o alvo está longe demais para este turno. */
+    onlyInReach?: boolean;
   }): {
     ok: boolean;
     summary: string;
@@ -812,7 +998,8 @@ export class WorldManager {
       return refuse(`Operação rejeitada: ${attackerChar!.name} já rolou o ataque desta vez. Narre o resultado registrado.`);
     }
 
-    if (!this.db.getCombat(params.campaignId)?.active) {
+    const opening = !this.db.getCombat(params.campaignId)?.active;
+    if (opening) {
       // O mapa de um combate encerrado não serve de referência: só as fichas dizem quem existe.
       const targetIsCharacter = Boolean(this.findCharacter(params.campaignId, params.targetName));
       if (!attackerChar && !targetIsCharacter) {
@@ -836,17 +1023,18 @@ export class WorldManager {
       });
     }
 
-    const map = this.db.getTacticalMap(params.campaignId);
+    let map = this.db.getTacticalMap(params.campaignId);
     if (!map) return refuse('Combate ativo sem mapa tático registrado.');
     // Quem está de pé tem preferência, para que nomes repetidos não apontem para um corpo caído.
+    const tokens = map.tokens;
     const findToken = (name: string) => {
-      const standing = findByName(map.tokens.filter((t) => t.hpCurrent > 0), name);
-      return standing.status === 'missing' ? findByName(map.tokens, name) : standing;
+      const standing = findByName(tokens.filter((t) => t.hpCurrent > 0), name);
+      return standing.status === 'missing' ? findByName(tokens, name) : standing;
     };
     const describeMiss = (role: string, name: string, lookup: ReturnType<typeof findToken>) =>
       lookup.status === 'ambiguous'
         ? `${role} "${name}" é ambíguo: ${lookup.options.map((t) => t.name).join(', ')}.`
-        : `${role} "${name}" não está no combate ativo. Participantes: ${map.tokens.map((t) => t.name).join(', ')}.`;
+        : `${role} "${name}" não está no combate ativo. Participantes: ${tokens.map((t) => t.name).join(', ')}.`;
 
     const attackerLookup = findToken(attackerChar?.name ?? params.attackerName);
     if (attackerLookup.status !== 'found') {
@@ -869,11 +1057,33 @@ export class WorldManager {
     const attribute: AttributeKey =
       ability?.attribute ?? (attackerChar && attackerChar.attributes.DES > attackerChar.attributes.FOR ? 'DES' : 'FOR');
 
+    const open =
+      asksPlayer &&
+      !targetChar &&
+      this.db.listPendingDiceRequests(params.campaignId).some((r) => !r.resolved && r.attack && r.targetPlayerId === attackerChar!.playerId);
+    if (open) return refuse(`Operação rejeitada: ${attackerChar!.name} já tem um ataque esperando o dado.`);
+
+    // Quem ataca anda até alcançar o alvo, com o movimento que resta. O golpe que abre a luta já parte de perto.
+    const reach = attackerChar ? (ability ? abilityReach(ability, weapon) : weaponReach(weapon)) : (attackerToken.reach ?? 1);
+    const combat = this.db.getCombat(params.campaignId)!;
+    const walked = combat.moved?.[attackerToken.id] ?? 0;
+    const speed = attackerChar ? characterSpeed(attackerChar) : ENEMY_SPEED;
+    const plan = planApproach(map, attackerToken.id, targetToken.id, reach, opening ? Infinity : Math.max(0, speed - walked));
+    if (plan?.status === 'far' && params.onlyInReach) return refuse(`${targetToken.name} está longe demais neste turno.`);
+    if (plan && plan.cost > 0) {
+      map = { ...map, tokens: map.tokens.map((t) => (t.id === attackerToken.id ? { ...t, x: plan.x, y: plan.y } : t)) };
+      this.db.saveTacticalMap(params.campaignId, map);
+      if (!opening) this.db.saveCombat(params.campaignId, { ...combat, moved: { ...combat.moved, [attackerToken.id]: walked + plan.cost } });
+    }
+    if (plan?.status === 'far') {
+      const summary = `${attackerToken.name} ${plan.cost > 0 ? `avançou ${plan.cost === 1 ? 'uma casa' : `${plan.cost} casas`}, mas ainda não alcança` : 'não alcança'} ${targetToken.name}. Nenhum golpe foi dado.`;
+      if (!params.quiet) {
+        this.db.addEvent({ campaignId: params.campaignId, type: 'state_change', ...this.eventAudience(params.campaignId), actorName: 'Sistema D20', content: summary });
+      }
+      return { ok: true, summary };
+    }
+
     if (asksPlayer && attackerChar && !targetChar) {
-      const open = this.db
-        .listPendingDiceRequests(params.campaignId)
-        .some((r) => !r.resolved && r.attack && r.targetPlayerId === attackerChar.playerId);
-      if (open) return refuse(`Operação rejeitada: ${attackerChar.name} já tem um ataque esperando o dado.`);
       this.db.saveDiceRequest({
         id: crypto.randomUUID(),
         campaignId: params.campaignId,
@@ -899,8 +1109,8 @@ export class WorldManager {
 
     const attackBonus = attackerChar
       ? attackerChar.attributes[attribute] + 2
-      : (attackerToken.attackBonus ?? 3);
-    const targetDefense = targetChar?.defense ?? targetToken.defense;
+      : (attackerToken.attackBonus ?? 3) + timed(attackerToken.effects, 'attack');
+    const targetDefense = targetChar?.defense ?? targetToken.defense + timed(targetToken.effects, 'reflexos');
 
     const attackRes = resolveTokenAttack({
       attackerBonus: attackBonus,
@@ -932,6 +1142,12 @@ export class WorldManager {
         ),
       };
       this.db.saveTacticalMap(params.campaignId, nextMap);
+      const fell = nextTargetHp <= 0 && targetToken.hpCurrent > 0;
+      this.score(params.campaignId, attackerToken.id, {
+        hits: 1,
+        damage: Math.min(attackRes.damage, targetToken.hpCurrent),
+        downed: fell ? [targetToken.name] : [],
+      });
     }
 
     const summary = `${attackerToken.name} atacou ${targetToken.name}${ability ? ` com ${ability.name} (-${ability.costPE} PE)` : ''} (d20 ${attackRes.attackRoll} -> total ${attackRes.attackTotal} vs DEF ${targetDefense}): ${
@@ -1147,7 +1363,8 @@ export class WorldManager {
   public startCombat(params: {
     campaignId: string;
     mapTitle: string;
-    enemies: Array<{ name: string; hp: number; defense: number; attackBonus?: number; damageDice?: string }>;
+    scenery?: string;
+    enemies: EnemySetup[];
   }) {
     const chars = this.db.listCharacters(params.campaignId);
     // Inimigos de mesmo nome recebem número: sem isso, ninguém saberia qual deles foi atingido.
@@ -1164,7 +1381,9 @@ export class WorldManager {
         defense: Number.isFinite(e.defense) ? e.defense : 12,
       };
     });
-    const tacticalMap = createDefaultDungeonMap(params.mapTitle, chars, enemies);
+    const campaign = this.db.getCampaignById(params.campaignId);
+    const scenery = pickScenery(params.scenery, params.mapTitle, campaign?.currentScene, campaign?.theme);
+    const tacticalMap = createBattleMap(params.mapTitle, scenery, chars, enemies);
     this.db.saveTacticalMap(params.campaignId, tacticalMap);
     const combat = startCombatState(params.campaignId, chars, tacticalMap);
     this.db.saveCombat(params.campaignId, combat);
@@ -1195,10 +1414,22 @@ export class WorldManager {
         return { ok: false, reason: `Aguarde seu turno (turno de ${activeEntry.name}).` };
       }
     }
+    if (char.hpCurrent <= 0) return { ok: false, reason: `${char.name} está caído e não consegue andar.` };
 
     const res = moveTokenOnGrid(tMap, token.id, targetX, targetY);
-    if (res.ok) {
-      this.db.saveTacticalMap(campaignId, res.map);
+    if (!res.ok) return res;
+    if (combat?.active) {
+      const walked = combat.moved?.[token.id] ?? 0;
+      const left = Math.max(0, characterSpeed(char) - walked);
+      const cost = reachable(tMap, token, left).get(`${targetX},${targetY}`);
+      if (cost === undefined) {
+        return { ok: false, reason: left > 0 ? `Longe demais: ${left === 1 ? 'resta 1 casa' : `restam ${left} casas`} neste turno.` : 'Você já andou tudo neste turno.' };
+      }
+      this.db.saveCombat(campaignId, { ...combat, moved: { ...combat.moved, [token.id]: walked + cost } });
+    }
+    this.db.saveTacticalMap(campaignId, res.map);
+    if (combat?.active && tMap.tiles[targetY][targetX] === 'hazard') {
+      this.updateCharacterState({ campaignId, characterName: char.name, hpDelta: -rollDice(4, 1)[0] });
     }
     return res;
   }
@@ -1265,20 +1496,61 @@ export class WorldManager {
       next = advanceTurn(next);
     }
     this.db.saveCombat(campaignId, next);
+    this.expireEffects(campaignId, combat, next);
     if (next.round > combat.round) this.applyBleedingRound(campaignId);
     return next;
   }
 
+  /** Proteção do jogador vence no começo da vez dele; medo do inimigo, no fim da vez dele, para sempre pegar um ataque. */
+  private expireEffects(campaignId: string, before: CombatState, after: CombatState): void {
+    const ended = before.initiativeOrder[before.currentTurnIndex];
+    const map = this.db.getTacticalMap(campaignId);
+    if (map && ended.kind === 'enemy' && map.tokens.some((t) => t.id === ended.tokenId && t.effects?.length)) {
+      this.db.saveTacticalMap(campaignId, {
+        ...map,
+        tokens: map.tokens.map((t) => (t.id === ended.tokenId ? { ...t, effects: t.effects?.filter((e) => e.untilRound > before.round) } : t)),
+      });
+    }
+    const starting = after.initiativeOrder[after.currentTurnIndex];
+    const char = starting.characterId ? this.db.getCharacterById(campaignId, starting.characterId) : undefined;
+    const lasting = char?.effects?.filter((e) => e.untilRound > after.round);
+    if (char && lasting && lasting.length < char.effects!.length) this.db.saveCharacter(syncCharacterDefenses({ ...char, effects: lasting }));
+  }
+
   public endCombat(campaignId: string) {
     const combat = this.db.getCombat(campaignId);
-    if (!combat) return undefined;
+    if (!combat?.active) return combat;
     const ended = { ...combat, active: false };
     this.db.saveCombat(campaignId, ended);
+    for (const c of this.db.listCharacters(campaignId)) {
+      if (c.effects?.length) this.db.saveCharacter(syncCharacterDefenses({ ...c, effects: [] }));
+    }
+
+    const tokens = this.db.getTacticalMap(campaignId)?.tokens ?? [];
+    const side = (kind: TacticalToken['kind']) => tokens.filter((t) => t.kind === kind);
+    const up = (kind: TacticalToken['kind']) => side(kind).filter((t) => t.hpCurrent > 0);
+    const tally = (t: TacticalToken) => combat.tally?.[t.id] ?? { damage: 0, hits: 0, healed: 0, downed: [] };
+    const heroes = side('player').map((t) => {
+      const { damage, hits, healed, downed } = tally(t);
+      const did = [
+        hits ? `${damage} de dano em ${hits === 1 ? '1 acerto' : `${hits} acertos`}` : '',
+        healed ? `curou ${healed}` : '',
+        downed.length ? `derrubou ${list(downed)}` : '',
+      ].filter(Boolean);
+      return `${t.name}: ${did.join(', ') || (t.hpCurrent > 0 ? 'saiu de pé' : 'caiu na luta')}`;
+    });
+    const against = side('enemy').reduce((sum, t) => sum + tally(t).damage, 0);
+    const fled = up('enemy').map((t) => t.name);
+    const rounds = combat.round === 1 ? '1 rodada' : `${combat.round} rodadas`;
     this.db.addEvent({
       campaignId,
       type: 'system',
       visibility: 'public',
-      content: 'O combate foi encerrado.',
+      content: fled.length === 0 ? `Vitória em ${rounds}` : up('player').length === 0 ? `O grupo caiu em ${rounds}` : `A luta terminou em ${rounds}`,
+      metadata: {
+        card: 'fight',
+        detail: [...heroes, ...(against ? [`Inimigos: ${against} de dano no grupo`] : []), ...(fled.length ? [`Ainda de pé: ${list(fled)}`] : [])].join('\n'),
+      },
     });
     return ended;
   }

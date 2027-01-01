@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { AttributeKey, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
+import type { AttributeKey, Character, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
 import { Dices, Hourglass, SendHorizontal, SkipForward, Swords, X } from 'lucide-react';
-import { ENEMY_STATUS } from '../components/TacticalMap';
 import { VoiceMicButton } from '../components/VoiceMicButton';
+import { ActionCards } from './ActionCards';
 
 const DICE: DieType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'];
 const DEFENSES: Array<[label: string, attribute: AttributeKey, reason: string]> = [
@@ -33,7 +33,8 @@ interface ComposerProps {
   disabled: boolean;
   disabledReason?: string;
   myPlayerId: string;
-  weapon?: string;
+  me?: Character;
+  onMove: (x: number, y: number) => void;
   combat?: CombatState;
   tacticalMap?: TacticalMapView;
   round?: ExplorationRoundState;
@@ -61,7 +62,6 @@ export const Composer: React.FC<ComposerProps> = (props) => {
   // Perguntar e combinar não gastam a vez, então valem enquanto se espera os outros.
   const lockedIn = (m: Mode) => (m === 'perguntar' ? props.disabled || asking : m === 'grupo' ? props.disabled : blocked);
   const locked = lockedIn(mode);
-  const enemies = combat?.active && myTurn ? (tacticalMap?.tokens ?? []).filter((t) => t.kind === 'enemy' && t.status !== 'down') : [];
 
   // A caixa cresce com o texto, inclusive quando ele vem da ficha ou do mapa.
   useEffect(() => {
@@ -147,20 +147,8 @@ export const Composer: React.FC<ComposerProps> = (props) => {
         </div>
       )}
 
-      {!blocked && !draft && enemies.length > 0 && (
-        <div className="rail -mx-3 scroll-px-3 !gap-2 px-3 !pb-0 sm:mx-0 sm:flex-wrap sm:px-0 flat:w-full"  aria-label="Alvos">
-          {enemies.map((e) => (
-            <button
-              key={e.id}
-              type="button"
-              onClick={() => void submit(`Ataco ${e.name}${props.weapon ? ` com ${props.weapon}` : ''}`, 'fazer')}
-              className="flex min-h-11 items-center gap-2 rounded-lg border border-ember/50 px-3.5 text-sm font-semibold text-slate-100 hover:bg-ember/10"
-            >
-              <Swords className="size-4 text-ember" /> Atacar {e.name}
-              {e.status && <span className="font-normal text-slate-400">{ENEMY_STATUS[e.status]}</span>}
-            </button>
-          ))}
-        </div>
+      {!blocked && !draft && !diceOpen && !asked && mode === 'fazer' && props.me && combat?.active && tacticalMap && (
+        <ActionCards me={props.me} combat={combat} map={tacticalMap} onAct={(text) => void submit(text, 'fazer')} onMove={props.onMove} />
       )}
 
       {diceOpen && onFreeRoll && (

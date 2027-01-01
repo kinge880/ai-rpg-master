@@ -13,6 +13,7 @@ import type {
   Player,
   PublicNPC,
   TacticalMapState,
+  Scenery,
   TacticalTileType,
   TacticalTokenView,
   WorldMapState,
@@ -152,6 +153,7 @@ export interface PublicCombatDTO {
   readonly initiativeOrder: readonly CombatInitiativeEntry[];
   readonly playerParticipants: readonly { id: string; name: string; hpCurrent: number; hpMax: number }[];
   readonly enemyParticipants: readonly { id: string; name: string; status: EnemyHealthStatus }[];
+  readonly moved: Readonly<Record<string, number>>;
 }
 
 export interface AdminCombatDTO extends PublicCombatDTO {
@@ -170,6 +172,7 @@ export interface PublicTacticalMapDTO {
     kind: 'player' | 'enemy' | 'object';
   }[];
   readonly title: string;
+  readonly scenery?: Scenery;
   readonly width: number;
   readonly height: number;
   readonly tiles: readonly (readonly TacticalTileType[])[];
@@ -487,6 +490,7 @@ function toPublicCombatDTO(
     })),
     playerParticipants,
     enemyParticipants,
+    moved: Object.fromEntries(Object.entries(combat.moved ?? {}).map(([id, n]) => [id, Number(n)])),
   };
 }
 
@@ -599,6 +603,7 @@ function toPublicTacticalMapDTO(map: TacticalMapState | undefined, includeHidden
     color: String(t.color),
     avatarInitials: String(t.avatarInitials),
     status: classifyEnemyHealth(Number(t.hpCurrent), Number(t.hpMax)),
+    ...(t.effects?.length ? { affected: t.effects.map((e) => String(e.name)) } : {}),
     ...(t.kind === 'player' || includeHiddenEnemies
       ? { hpCurrent: Number(t.hpCurrent), hpMax: Number(t.hpMax), defense: Number(t.defense) }
       : {}),
@@ -610,6 +615,7 @@ function toPublicTacticalMapDTO(map: TacticalMapState | undefined, includeHidden
     gridHeight: Number(map.height),
     visibleTokens,
     title: String(map.title),
+    ...(map.scenery ? { scenery: map.scenery } : {}),
     width: Number(map.width),
     height: Number(map.height),
     tiles: map.tiles,

@@ -714,7 +714,7 @@ export class AIOrchestrator {
 
       const recentForRolls = this.db.listEvents(campaignId, 40);
       const sinceNarration = recentForRolls.slice(recentForRolls.map((e) => e.type).lastIndexOf('narration') + 1);
-      const rolledAttacks = sinceNarration.filter((e) => e.type === 'roll_result' && e.metadata?.attack).map((e) => String(e.metadata?.reason ?? ''));
+      const rolledAttacks = sinceNarration.filter((e) => e.metadata?.attack || e.metadata?.ability).map((e) => String(e.metadata?.ability ?? e.metadata?.reason ?? ''));
       let evalResult = evaluateGMResponse({
         narrationText: finalNarration,
         toolsExecuted,

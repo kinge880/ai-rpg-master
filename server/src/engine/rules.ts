@@ -40,7 +40,7 @@ export function validateAttributeScores(scores: Record<AttributeKey, number>): {
 }
 
 export function calculateDefenses(
-  character: Pick<Character, 'attributes' | 'armorBonus' | 'inventory' | 'conditions' | 'stance'>
+  character: Pick<Character, 'attributes' | 'armorBonus' | 'inventory' | 'conditions' | 'stance' | 'effects'>
 ): Defenses {
   const equippedArmorReflex = character.inventory
     .filter((i) => i.type === 'armor' && i.equipped)
@@ -72,19 +72,21 @@ export function calculateDefenses(
   const conMod = character.attributes.CON ?? 0;
   const sabMod = character.attributes.SAB ?? 0;
 
+  const timed = (key: 'fortitude' | 'reflexos' | 'vontade') => (character.effects ?? []).reduce((sum, e) => sum + (e[key] ?? 0), 0);
+
   return {
-    fortitude: Math.max(0, passiveBase + conMod + equippedArmorFort + condDefPenalty),
+    fortitude: Math.max(0, passiveBase + conMod + equippedArmorFort + condDefPenalty + timed('fortitude')),
     reflexos:
       passiveBase === 0
         ? 0
-        : Math.max(0, passiveBase + desMod + armorReflex + stanceBonus + condDefPenalty),
-    vontade: Math.max(0, passiveBase + sabMod + condDefPenalty),
+        : Math.max(0, passiveBase + desMod + armorReflex + stanceBonus + condDefPenalty + timed('reflexos')),
+    vontade: Math.max(0, passiveBase + sabMod + condDefPenalty + timed('vontade')),
   };
 }
 
 export function calculateDefense(
   character: Pick<Character, 'attributes' | 'armorBonus' | 'inventory'> &
-    Partial<Pick<Character, 'conditions' | 'stance'>>
+    Partial<Pick<Character, 'conditions' | 'stance' | 'effects'>>
 ): number {
   return calculateDefenses({
     attributes: character.attributes,
@@ -92,6 +94,7 @@ export function calculateDefense(
     inventory: character.inventory,
     conditions: character.conditions ?? [],
     stance: character.stance ?? 'normal',
+    effects: character.effects,
   }).reflexos;
 }
 

@@ -127,7 +127,6 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
     .map((r) => r.targetCharacterName)
     .filter((name) => state.players.some((p) => p.online && p.id === state.characters.find((c) => c.name === name)?.playerId));
   const latestNarration = [...state.events].reverse().find((e) => e.type === 'narration');
-  const weapon = me?.inventory.find((i) => i.type === 'weapon' && i.equipped)?.name;
 
   useEffect(() => {
     if (lastRoll?.playerId === state.myPlayerId) setShownRoll(lastRoll);
@@ -278,7 +277,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
         <div className="border-t border-line bg-panel text-slate-100">
           <div className="mx-auto max-w-[46rem]">
             {errorMsg && <p role="alert" className="mx-4 mt-3 rounded-lg bg-ember/15 px-3 py-2 text-sm">{errorMsg}</p>}
-            <AudioInvite narration={latestNarration} campaignId={state.campaign.id} />
+            {!inCombat && <AudioInvite narration={latestNarration} campaignId={state.campaign.id} />}
             {state.activeAIProvider === 'mock' && <p className="px-4 pt-2 text-sm text-slate-400 short:hidden">Modo de teste: respostas prontas, sem IA.</p>}
             <ThemeVote state={state} onVote={actions.voteTheme} onSubmit={actions.submitNewTheme} />
             {shownRoll || (withDice && pending) ? (
@@ -311,7 +310,8 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                       : `Tudo pronto. A história começa quando o anfitrião der a largada (${state.players.filter((p) => p.ready).length} de ${state.players.length} prontos).`
                 }
                 myPlayerId={state.myPlayerId}
-                weapon={weapon}
+                me={me}
+                onMove={actions.moveToken}
                 combat={state.combat}
                 tacticalMap={state.tacticalMap}
                 round={state.explorationRound}
@@ -362,7 +362,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
             {panel === 'missoes' && <Quests quests={quests} onAct={compose} />}
             {panel === 'mapa' && (
               <div className="space-y-6">
-                {inCombat && <TacticalMap tacticalMap={state.tacticalMap} combat={state.combat} myPlayerId={state.myPlayerId} onMoveToken={actions.moveToken} />}
+                {inCombat && <TacticalMap tacticalMap={state.tacticalMap} combat={state.combat} me={me} onMoveToken={actions.moveToken} />}
                 <WorldMap worldMap={state.worldMap} onTravel={inCombat ? undefined : (place) => compose(`Vou para ${place}`)} />
               </div>
             )}

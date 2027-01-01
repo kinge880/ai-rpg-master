@@ -1,3 +1,4 @@
+import { OPENAI_MODEL } from '@rpg/shared';
 import { requestSignal, type AIGenerateParams, type AIGenerateResult, type AIProvider, type AIToolCall } from '../types.js';
 
 export class OpenAIProvider implements AIProvider {
@@ -33,7 +34,7 @@ export class OpenAIProvider implements AIProvider {
     });
 
     const body: Record<string, unknown> = {
-      model: params.model || 'gpt-4o',
+      model: params.model || OPENAI_MODEL,
       messages: formattedMessages,
       temperature: params.temperature ?? 0.8,
     };
@@ -51,6 +52,8 @@ export class OpenAIProvider implements AIProvider {
         ? { type: 'function', function: { name: params.toolChoice } }
         : 'auto';
     }
+    // Nestes modelos, o Chat Completions só aceita ferramentas e temperatura com o raciocínio desligado.
+    if (/^gpt-(?:5\.[4-9]|[6-9]|\d\d)/.test(String(body.model))) body.reasoning_effort = 'none';
 
     const send = () =>
       fetch(`${cleanBase}/chat/completions`, {
@@ -64,9 +67,10 @@ export class OpenAIProvider implements AIProvider {
       });
     let res = await send();
     let errText = res.ok ? '' : await res.text();
-    // Modelos de raciocínio só aceitam a temperatura padrão.
-    if (res.status === 400 && /temperature/i.test(errText)) {
-      delete body.temperature;
+    // Modelos de raciocínio só aceitam a temperatura padrão, e alguns não deixam desligar o raciocínio.
+    for (const field of ['reasoning_effort', 'temperature']) {
+      if (res.status !== 400 || !(field in body) || !errText.toLowerCase().includes(field)) continue;
+      delete body[field];
       res = await send();
       errText = res.ok ? '' : await res.text();
     }

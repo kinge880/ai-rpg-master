@@ -4,7 +4,8 @@ import { GeminiProvider } from '../server/src/ai/providers/gemini.js';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
 import { GameDatabase } from '../server/src/db/database.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
-import { CLAUDE_MASTER, currentClaudeModel } from '@rpg/shared';
+import { OpenAIProvider } from '../server/src/ai/providers/openai.js';
+import { CLAUDE_MASTER, OPENAI_MODEL, currentClaudeModel, currentOpenAIModel } from '@rpg/shared';
 
 const tool = { name: 'request_roll', description: 'Pede um teste', parameters: { type: 'object', properties: {} } };
 
@@ -63,6 +64,23 @@ describe('conversa com cada IA', () => {
     expect(sent[1].messages).toHaveLength(3);
     expect(sent[1].messages[2].content.map((b: { tool_use_id: string }) => b.tool_use_id)).toEqual(['a', 'b']);
     expect(sent[1].tool_choice).toEqual({ type: 'none' });
+  });
+
+  it('OpenAI: modelo novo usa ferramentas com o raciocínio desligado, e o que ele recusar sai do pedido', async () => {
+    const sent: Array<Record<string, any>> = [];
+    const replies = [
+      new Response(JSON.stringify({ error: { message: "Unsupported value: 'reasoning_effort' does not support 'none'" } }), { status: 400 }),
+      new Response(JSON.stringify({ error: { message: "'temperature' is not supported" } }), { status: 400 }),
+      new Response(JSON.stringify({ choices: [{ message: { content: 'A porta cede.' } }] }), { status: 200 }),
+    ];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => (sent.push(JSON.parse(String(init.body))), replies.shift()));
+    const res = await new OpenAIProvider('k').generate({ model: OPENAI_MODEL, messages: [{ role: 'user', content: 'Empurro' }], tools: [tool] });
+    expect(sent[0]).toMatchObject({ model: OPENAI_MODEL, reasoning_effort: 'none', temperature: 0.8 });
+    expect(sent[2]).not.toHaveProperty('reasoning_effort');
+    expect(sent[2]).not.toHaveProperty('temperature');
+    expect(res.text).toBe('A porta cede.');
+    expect(currentOpenAIModel('gpt-4o', 'https://api.openai.com/v1')).toBe(OPENAI_MODEL);
+    expect(currentOpenAIModel('gpt-4o', 'http://127.0.0.1:1234/v1')).toBe('gpt-4o');
   });
 
   it('modelo aposentado vira o atual; modelo desconhecido fica como está', () => {

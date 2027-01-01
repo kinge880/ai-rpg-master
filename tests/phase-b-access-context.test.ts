@@ -602,6 +602,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'revertibleTurns', // indexado por campaignId, limpo por TurnHistory.forget
       'playedTurns', // indexado por campaignId
       'heldRolls', // indexado por campaignId, limpo por clearCampaignRuntimeState
+      'writing', // indexado por campaignId, limpo por clearCampaignRuntimeState
       'failedScenes', // indexado por campaignId, limpo por clearCampaignRuntimeState
       'themeVotes', // indexado por campaignId
       'explorationActed', // indexado por campaignId

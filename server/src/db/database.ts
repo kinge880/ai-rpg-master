@@ -30,7 +30,7 @@ import type {
   StoryEnding,
   AbsenceState,
 } from '@rpg/shared';
-import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR, currentClaudeModel, isCompanion, newCompanionId } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR, currentClaudeModel, currentOpenAIModel, isCompanion, newCompanionId } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 import {
   assertCampaignId,
@@ -207,11 +207,13 @@ export class GameDatabase {
       const p = toPlain<{ key: string; value: string }>(r);
       map[p.key] = p.value;
     }
+    const openaiBaseUrl = map.openaiBaseUrl || 'https://api.openai.com/v1';
+    const current = (model?: string) => currentOpenAIModel(currentClaudeModel(model), openaiBaseUrl);
     return {
       defaultProvider: (map.defaultProvider as AIProviderName) || 'mock',
-      masterModel: currentClaudeModel(map.masterModel) || 'gemini-3.5-flash-lite',
-      fastModel: currentClaudeModel(map.fastModel) || 'gemini-3.5-flash-lite',
-      openaiBaseUrl: map.openaiBaseUrl || 'https://api.openai.com/v1',
+      masterModel: current(map.masterModel) || 'gemini-3.5-flash-lite',
+      fastModel: current(map.fastModel) || 'gemini-3.5-flash-lite',
+      openaiBaseUrl,
       nvidiaBaseUrl: map.nvidiaBaseUrl || 'https://integrate.api.nvidia.com/v1',
       openaiKey: map.openaiKey || '',
       geminiKey: map.geminiKey || '',

@@ -19,9 +19,9 @@ const NODE_EMOJI: Record<MapNode['type'], string> = {
 };
 
 export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
-  const [selectedNode, setSelectedNode] = useState<MapNode | null>(
-    worldMap.nodes.find((n) => n.id === worldMap.partyNodeId) ?? worldMap.nodes[0] ?? null
-  );
+  const [picked, setPicked] = useState<string>();
+  // Só o id fica guardado: um lugar descoberto com o mapa aberto aparece já com o nome.
+  const selectedNode = worldMap.nodes.find((n) => n.id === picked) ?? worldMap.nodes.find((n) => n.id === worldMap.partyNodeId) ?? worldMap.nodes[0];
 
   /** Lugar tocável com o dedo e pelo teclado. */
   const pick = (node: MapNode, label: string) => ({
@@ -29,8 +29,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
     tabIndex: 0,
     'aria-label': label,
     className: 'cursor-pointer',
-    onClick: () => setSelectedNode(node),
-    onKeyDown: (e: React.KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setSelectedNode(node)),
+    onClick: () => setPicked(node.id),
+    onKeyDown: (e: React.KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setPicked(node.id)),
   });
 
   return (

@@ -9,9 +9,9 @@ import type {
   VoiceProviderName,
 } from '@rpg/shared';
 import { Activity, Cpu, Image as ImageIcon, Plus, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react';
-import { AUTO_NARRATOR, AUTO_VOICE, CLAUDE_FAST, CLAUDE_MASTER, NARRATORS } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, CLAUDE_FAST, CLAUDE_MASTER, NARRATORS, OPENAI_MODEL } from '@rpg/shared';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
-import { hostFetch } from '../lib/api';
+import { api, errorText } from '../lib/api';
 
 const VOICES: Record<'gemini' | 'edge', ReadonlyArray<readonly [string, string]>> = {
   gemini: [
@@ -102,9 +102,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
     if (settingsTab !== 'voice' || voiceProvider !== 'local') return;
     let active = true;
     const check = () =>
-      hostFetch('/api/admin/voz-local')
-        .then((r) => r.json())
-        .then((s: LocalVoiceStatus) => active && setLocalVoice(s))
+      api<LocalVoiceStatus>('/api/admin/voz-local')
+        .then((s) => active && setLocalVoice(s))
         .catch(() => {});
     void check();
     const timer = setInterval(check, 5000);
@@ -115,13 +114,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
   }, [settingsTab, voiceProvider]);
   const testing = voice.speakingId === 'test-voice';
 
-  const loadAll = async () => {
-    const [cfgRes, logsRes, poolRes] = await Promise.all([
-      hostFetch('/api/admin/config'),
-      hostFetch('/api/admin/usage'),
-      hostFetch('/api/admin/key-pool?provider=nvidia'),
+  /** Consumo e chaves. Separado do resto: testar a conexão não pode apagar o que ainda não foi salvo no formulário. */
+  const loadUsage = async () => {
+    const [logs, pool] = await Promise.all([
+      api<AIUsageLog[]>('/api/admin/usage'),
+      api<AIKeyPoolItemPublic[]>('/api/admin/key-pool?provider=nvidia'),
     ]);
-    const cfg = (await cfgRes.json()) as AIConfigPublic;
+    setUsageLogs(logs);
+    setKeyPool(pool);
+  };
+  /** Servidor desligado ou pedido recusado vira um aviso na tela. */
+  const attempt = async (action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } catch (err) {
+      showBanner(errorText(err), 'err');
+    }
+  };
+
+  const loadAll = async () => {
+    const [cfg] = await Promise.all([api<AIConfigPublic>('/api/admin/config'), loadUsage()]);
     setAiConfig(cfg);
     setMasterModel(cfg.masterModel);
     setFastModel(cfg.fastModel);
@@ -134,9 +146,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
     setVoiceName(cfg.voiceName || AUTO_VOICE);
     setVoiceRate(cfg.voiceRate || '+0%');
     setVoiceStyle(cfg.voiceStyle || AUTO_NARRATOR);
-
-    setUsageLogs(await logsRes.json());
-    setKeyPool(await poolRes.json());
   };
 
   useEffect(() => {
@@ -158,8 +167,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
         fast: 'gemini-3.5-flash-lite',
       },
       openai: {
-        master: 'gpt-4o',
-        fast: 'gpt-4o-mini',
+        master: OPENAI_MODEL,
+        fast: OPENAI_MODEL,
       },
       mock: {
         master: 'mock-gm-v1',
@@ -167,21 +176,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
       },
     };
     const chosen = defaultModels[provider];
-    const res = await hostFetch('/api/admin/config', {
+    const updated = await api<AIConfigPublic>('/api/admin/config', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: {
         defaultProvider: provider,
         masterModel: chosen.master,
         fastModel: chosen.fast,
-      }),
+      },
     });
-    if (!res.ok) {
-      const failure = (await res.json().catch(() => ({}))) as { error?: string };
-      showBanner(failure.error || 'Não foi possível salvar. Tente de novo.', 'err');
-      return;
-    }
-    const updated = (await res.json()) as AIConfigPublic;
     setAiConfig(updated);
     onSaved(updated);
     setMasterModel(updated.masterModel);
@@ -190,12 +192,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
     showBanner(provider === 'mock' ? 'Modo de teste ligado.' : `${PROVIDER_META.find((p) => p.id === provider)?.label} agora é o Mestre. Confira a chave e teste a conexão.`);
   };
 
-  const handleSaveConfig = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const res = await hostFetch('/api/admin/config', {
+  const saveConfig = async () => {
+    const updated = await api<AIConfigPublic>('/api/admin/config', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: {
         masterModel,
         fastModel,
         openaiBaseUrl,
@@ -210,20 +210,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
         openaiKey: openaiKey || undefined,
         geminiKey: geminiKey || undefined,
         anthropicKey: anthropicKey || undefined,
-      }),
+      },
     });
-    if (!res.ok) {
-      const failure = (await res.json().catch(() => ({}))) as { error?: string };
-      showBanner(failure.error || 'Não foi possível salvar. Tente de novo.', 'err');
-      return;
-    }
-    const updated = (await res.json()) as AIConfigPublic;
     setAiConfig(updated);
     onSaved(updated);
     setOpenaiKey('');
     setGeminiKey('');
     setAnthropicKey('');
     showBanner('Configurações salvas.');
+  };
+
+  const handleSaveConfig = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    void attempt(saveConfig);
   };
 
   const activeProvider: AIProviderName = aiConfig?.defaultProvider || 'nvidia';
@@ -277,7 +276,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         <button
                           key={p.id}
                           type="button"
-                          onClick={() => handleQuickProviderSwitch(p.id)}
+                          onClick={() => attempt(() => handleQuickProviderSwitch(p.id))}
                           className={`rounded-xl p-3 border text-left transition ${
                             active
                               ? 'bg-lamp/15 border-lamp text-white'
@@ -324,12 +323,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             <button
                               type="button"
                               disabled={loadingModels}
-                              onClick={async () => {
+                              onClick={() => attempt(async () => {
                                 setLoadingModels(true);
                                 try {
-                                  const r = await hostFetch('/api/admin/nvidia/models');
-                                  const d = await r.json();
-                                  if (d.ok && Array.isArray(d.models)) {
+                                  const d = await api<{ ok: boolean; models?: Array<string>; error?: string }>('/api/admin/nvidia/models');
+                                  if (d.ok && d.models) {
                                     setNvidiaModels(d.models);
                                     showBanner(`${d.models.length} modelos NVIDIA NIM carregados!`);
                                   } else {
@@ -338,7 +336,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                 } finally {
                                   setLoadingModels(false);
                                 }
-                              }}
+                              })}
                               className="btn btn-quiet px-3"
                             >
                               <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
@@ -350,12 +348,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           <button
                             type="button"
                             disabled={loadingModels}
-                            onClick={async () => {
+                            onClick={() => attempt(async () => {
                               setLoadingModels(true);
                               try {
-                                const r = await hostFetch('/api/admin/gemini/models');
-                                const d = await r.json();
-                                if (d.ok && Array.isArray(d.models)) {
+                                const d = await api<{ ok: boolean; models?: Array<{ id: string; displayName: string }>; error?: string }>('/api/admin/gemini/models');
+                                if (d.ok && d.models) {
                                   setGeminiModels(d.models);
                                   showBanner(`${d.models.length} modelos Gemini carregados!`);
                                 } else {
@@ -364,7 +361,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               } finally {
                                 setLoadingModels(false);
                               }
-                            }}
+                            })}
                             className="btn btn-quiet px-3"
                           >
                             <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
@@ -421,9 +418,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               {activeProvider === 'gemini' && (
                                 <>
                                   <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Recomendado)</option>
-                                  <option value="gemini-3.5-flash">gemini-3.5-flash</option>
-                                  <option value="gemini-3.5-pro">gemini-3.5-pro</option>
-                                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                                  <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                                  <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview</option>
                                   {geminiModels.map((m) => (
                                     <option key={m.id} value={m.id}>
                                       {m.id}
@@ -433,9 +429,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               )}
                               {activeProvider === 'openai' && (
                                 <>
-                                  <option value="gpt-4o">gpt-4o</option>
-                                  <option value="gpt-4o-mini">gpt-4o-mini</option>
-                                  <option value="o3-mini">o3-mini</option>
+                                  <option value={OPENAI_MODEL}>{OPENAI_MODEL} (Recomendado)</option>
+                                  <option value="gpt-6-sol">gpt-6-sol (Mais caro)</option>
                                 </>
                               )}
                             </select>
@@ -479,13 +474,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               {activeProvider === 'gemini' && (
                                 <>
                                   <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
-                                  <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                                  <option value="gemini-3.8-flash">gemini-3.8-flash</option>
                                 </>
                               )}
                               {activeProvider === 'openai' && (
                                 <>
-                                  <option value="gpt-4o-mini">gpt-4o-mini</option>
-                                  <option value="gpt-4o">gpt-4o</option>
+                                  <option value={OPENAI_MODEL}>{OPENAI_MODEL}</option>
                                 </>
                               )}
                             </select>
@@ -612,20 +606,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                       <button
                         type="button"
                         disabled={testingAI}
-                        onClick={async () => {
+                        onClick={() => attempt(async () => {
                           setTestingAI(true);
                           try {
-                            const r = await hostFetch('/api/admin/test-ai', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: '{}',
-                            });
-                            setAiTestResult(await r.json());
-                            loadAll();
+                            setAiTestResult(null);
+                            setAiTestResult(await api('/api/admin/test-ai', { method: 'POST', body: {} }));
+                            await loadUsage();
                           } finally {
                             setTestingAI(false);
                           }
-                        }}
+                        })}
                         className="btn btn-quiet"
                       >
                         {testingAI ? 'Testando…' : 'Testar conexão'}
@@ -686,21 +676,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           />
                           <button
                             type="button"
-                            onClick={async () => {
+                            onClick={() => attempt(async () => {
                               if (!newPoolKeys.trim()) return;
-                              const r = await hostFetch('/api/admin/key-pool', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ provider: 'nvidia', keys: newPoolKeys }),
-                              });
-                              if (r.ok) {
-                                const d = await r.json();
-                                setKeyPool(d.pool || []);
-                                setNewPoolKeys('');
-                                setShowAddKeys(false);
-                                showBanner(`${d.addedCount} chave(s) NVIDIA NIM adicionada(s) ao pool!`);
-                              }
-                            }}
+                              const d = await api<{ pool?: AIKeyPoolItemPublic[]; addedCount: number }>('/api/admin/key-pool', { method: 'POST', body: { provider: 'nvidia', keys: newPoolKeys } });
+                              setKeyPool(d.pool || []);
+                              setNewPoolKeys('');
+                              setShowAddKeys(false);
+                              showBanner(`${d.addedCount} chave(s) NVIDIA NIM adicionada(s) ao pool!`);
+                            })}
                             className="btn btn-primary shrink-0"
                           >
                             Salvar chaves
@@ -737,26 +720,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const r = await hostFetch(`/api/admin/key-pool/${item.id}`, {
-                                      method: 'PATCH',
-                                      headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ active: !item.active }),
-                                    });
-                                    if (r.ok) setKeyPool((await r.json()).pool || []);
-                                  }}
+                                  onClick={() => attempt(async () => setKeyPool((await api<{ pool?: AIKeyPoolItemPublic[] }>(`/api/admin/key-pool/${item.id}`, { method: 'PATCH', body: { active: !item.active } })).pool || []))}
                                   className="btn btn-ghost px-3"
                                 >
                                   {item.active ? 'Pausar' : 'Ativar'}
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const r = await hostFetch(`/api/admin/key-pool/${item.id}`, {
-                                      method: 'DELETE',
-                                    });
-                                    if (r.ok) setKeyPool((await r.json()).pool || []);
-                                  }}
+                                  onClick={() => attempt(async () => setKeyPool((await api<{ pool?: AIKeyPoolItemPublic[] }>(`/api/admin/key-pool/${item.id}`, { method: 'DELETE' })).pool || []))}
                                   className="btn btn-danger px-3"
                                 >
                                   Remover
@@ -823,10 +794,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         <span className="text-sm font-semibold text-slate-300">Conexão ComfyUI Local</span>
                         <button
                           type="button"
-                          onClick={async () => {
-                            const r = await hostFetch('/api/admin/comfyui/status');
-                            setComfyStatus(await r.json());
-                          }}
+                          onClick={() => attempt(async () => setComfyStatus(await api('/api/admin/comfyui/status')))}
                           className="btn btn-quiet px-3"
                         >
                           Testar ComfyUI
@@ -879,20 +847,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     <button
                       type="button"
                       disabled={testingImg}
-                      onClick={async () => {
+                      onClick={() => attempt(async () => {
                         setTestingImg(true);
                         try {
-                          const r = await hostFetch('/api/admin/test-image', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ kind: 'scene' }),
-                          });
-                          const d = await r.json();
+                          const d = await api<{ url?: string | null }>('/api/admin/test-image', { method: 'POST', body: { kind: 'scene' } });
                           setTestImgUrl(d.url || null);
+                          if (!d.url) showBanner('A imagem não pôde ser gerada. Confira a opção escolhida e salve antes de testar.', 'err');
                         } finally {
                           setTestingImg(false);
                         }
-                      }}
+                      })}
                       className="btn btn-quiet"
                     >
                       {testingImg ? 'Gerando imagem…' : 'Gerar imagem de teste'}

@@ -113,3 +113,33 @@ it('o anfitrião baixa o backup, apaga a mesa e abre de novo', async () => {
   const back = app.db.getCampaignByRoomCode(t.c.roomCode)!;
   expect(app.db.listCharacters(back.id).map((x) => x.name)).toEqual(['Ana']);
 });
+
+it('chave que não vale mais leva de volta à entrada da mesa', async () => {
+  const t = table();
+  await page.goto(`${base}/play/${t.c.roomCode}#chave=antiga`);
+  await page.getByRole('button', { name: 'Entrar de novo' }).click();
+  await page.fill('#join-name', 'Bia');
+  await page.locator('button[type=submit]').click();
+  await page.waitForSelector('#hero-name');
+});
+
+it('história importada com itens tortos abre no editor, agora e na próxima visita', async () => {
+  const file = path.join(dir, 'torta.json');
+  fs.writeFileSync(file, JSON.stringify({ title: 'Torta', premise: 'Um teste', coverScene: 'nada', genre: 7, characters: [null, { name: 'Guia' }], questions: [null], suggestedActions: [null, 'Olhar'] }));
+  await page.goto(`${base}/criar`);
+  await page.setInputFiles('input[type=file]', file);
+  await page.waitForSelector('#npc-name-0');
+  await page.reload();
+  expect(await page.inputValue('#npc-name-0')).toBe('Guia');
+});
+
+it('as configurações trocam de IA e avisam quando o servidor não responde', async () => {
+  await page.goto(`${base}/admin?aba=config`);
+  await page.getByRole('button', { name: /OpenAI/ }).click();
+  await page.getByText('OpenAI agora é o Mestre').waitFor();
+  expect(app.db.getInternalAIConfig().masterModel).toBe('gpt-6-luna');
+  await page.route('**/api/admin/config', (r) => r.abort());
+  await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await page.getByText('Sem conexão com o servidor').waitFor();
+  app.db.updateAIConfig({ defaultProvider: 'mock' });
+});

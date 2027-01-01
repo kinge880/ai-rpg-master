@@ -21,7 +21,7 @@ export interface SceneMood {
   tension?: number;
 }
 
-const MALE_VOICES = ['pt-BR-AntonioNeural', 'en-US-BrianMultilingualNeural'];
+const MALE_VOICES = ['pt-BR-AntonioNeural'];
 const FEMALE_VOICES = ['pt-BR-FranciscaNeural', 'pt-BR-ThalitaMultilingualNeural'];
 const FEMININE = /\b(mulher|ela|senhora|dama|garota|menina|moca|rainha|princesa|bruxa|feiticeira|sacerdotisa|taverneira|estalajadeira|guerreira|curandeira|velha|mae|irma|filha|avo|deusa|elfa|ana|capita|guardia)\b/;
 const MASCULINE = /\b(homem|ele|senhor|garoto|menino|moco|rei|principe|bruxo|feiticeiro|sacerdote|taverneiro|estalajadeiro|guerreiro|curandeiro|ferreiro|velho|pai|irmao|filho|deus|elfo|anao|capitao|guarda)\b/;
@@ -43,7 +43,8 @@ function characterVoice(speaker: SpeakerInfo | undefined, narrator: { voice: str
   const pitch = [-18, -9, 8, 16][stableNumber(speaker.name, 4)];
   const rate = [-5, 0, 5, 9][stableNumber(`${speaker.name}~`, 4)];
   if (!pool) return { voice: narrator.voice, rate, pitch: narrator.pitch + pitch };
-  return { voice: pool.find((v) => v !== narrator.voice) ?? pool[0], rate, pitch };
+  const voice = pool[stableNumber(speaker.name, pool.length)];
+  return { voice, rate, pitch: voice === narrator.voice ? narrator.pitch + pitch : pitch };
 }
 
 interface Span {

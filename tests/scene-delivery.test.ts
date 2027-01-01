@@ -55,7 +55,7 @@ describe('Direção de voz', () => {
     const say = (text: string) => directNarration({ text, narrator, speakers });
     const scene = say('A porta range. “Entrem logo”, diz Aldric. “Eles já sabem”, sussurra Mirena.');
     const voice = (part: string) => scene.find((s) => s.text.includes(part))!;
-    expect(voice('Eles já').voice).toContain('Francisca');
+    expect(voice('Eles já').voice).toMatch(/Francisca|Thalita/);
     expect(voice('Entrem').voice).not.toBe(voice('Eles já').voice);
     const { voice: v, rate, pitch } = say('Horas depois, “boa noite”, diz Aldric.').find((s) => s.text.includes('boa'))!;
     expect({ v, rate, pitch }).toEqual({ v: voice('Entrem').voice, rate: voice('Entrem').rate, pitch: voice('Entrem').pitch });
@@ -99,6 +99,22 @@ describe('Produção da voz', () => {
     expect(await gen.start({ text: 'Outra cena.', provider: 'gemini', geminiKey: 'k' }).firstAudio).toBe(true);
     expect(calls.filter((c) => c.startsWith('gemini'))).toHaveLength(1);
     expect(calls.filter((c) => c.startsWith('edge')).every((c) => c.includes('Neural'))).toBe(true);
+  });
+
+  it('voz do Edge que falha cede lugar à reserva e não é tentada de novo em seguida', async () => {
+    const asked: string[] = [];
+    const gen = new VoiceGenerator(tmp(), {
+      gemini: async function* () {},
+      edge: async (s) => {
+        asked.push(s.voice);
+        if (s.voice.startsWith('en-US')) throw new Error('fora do ar');
+        return Buffer.from(s.text);
+      },
+    });
+    const say = (text: string) => gen.start({ text, provider: 'edge', voiceName: 'en-US-AndrewMultilingualNeural' }).firstAudio;
+    expect(await say('Primeira.')).toBe(true);
+    expect(await say('Segunda.')).toBe(true);
+    expect(asked).toEqual(['en-US-AndrewMultilingualNeural', 'pt-BR-AntonioNeural', 'pt-BR-AntonioNeural']);
   });
 
   it('entrega os trechos na ordem mesmo produzindo em paralelo', async () => {

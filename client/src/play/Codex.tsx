@@ -28,7 +28,7 @@ export const Codex: React.FC<{ state: CampaignPublicState; onAct: (text: string)
   const [tab, setTab] = useState<'pessoas' | 'historia' | 'notas'>('pessoas');
   const notesKey = `rpg_notes_${state.campaign.roomCode}`;
   const [notes, setNotes] = useState(() => storage.read(notesKey));
-  const { objectives, publicBriefing, contentLimits } = state.campaign;
+  const { publicBriefing, contentLimits } = state.campaign;
 
   return (
     <div className="space-y-5">
@@ -58,12 +58,6 @@ export const Codex: React.FC<{ state: CampaignPublicState; onAct: (text: string)
 
       {tab === 'historia' && (
         <div className="space-y-7">
-          {objectives.length > 0 && (
-            <section>
-              <h3 className="text-xl">Objetivos</h3>
-              <ul className="mt-2 list-disc space-y-1.5 pl-5 text-slate-200 marker:text-lamp">{objectives.map((o) => <li key={o}>{o}</li>)}</ul>
-            </section>
-          )}
           <section>
             <h3 className="text-xl">O que já aconteceu</h3>
             {state.journal.length > 0 ? (

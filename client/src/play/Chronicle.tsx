@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
-import { Coins, Dices, EyeOff, Heart, Package, Sparkles, Star, Pause, Play, Swords, Volume2 } from 'lucide-react';
+import { Coins, Dices, EyeOff, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
 import { isImageLoaded } from '../lib/images';
 import { CoverArt } from '../story/CoverArt';
 
@@ -23,6 +23,34 @@ const changeIcon = (content: string) => {
 /** Falas em destaque, para achar de relance quem disse o quê no meio da narração. */
 const withSpeech = (text: string): React.ReactNode[] =>
   text.split(/("[^"\n]+"|“[^”\n]+”)/).map((part, i) => (i % 2 ? <span key={i} style={{ color: 'var(--story-speech)' }}>{part}</span> : part));
+
+const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
+  quest_active: { label: 'Nova missão', icon: Flag },
+  quest_done: { label: 'Missão concluída', icon: Trophy },
+  quest_failed: { label: 'Missão perdida', icon: Flag },
+  level_up: { label: 'Subiu de nível', icon: Star },
+};
+
+/** Momentos que merecem parar a leitura: missão aberta, missão cumprida e nível novo. */
+const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ event, action }) => {
+  const meta = event.metadata as { card: string; detail?: string; reward?: string };
+  const { label, icon: Icon } = CARDS[meta.card];
+  const levelUp = meta.card === 'level_up';
+  const title = levelUp ? meta.detail : event.content.replace(/^[^:]+: /, '');
+  return (
+    <div className={`flex gap-4 rounded-xl border bg-night p-4 text-slate-100 ${meta.card === 'quest_failed' ? 'border-line' : 'border-lamp/60'}`}>
+      <Icon className={`mt-1 size-6 shrink-0 ${meta.card === 'quest_failed' ? 'text-slate-400' : 'text-lamp'}`} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm text-slate-400">{label}</p>
+        <p className="font-display text-xl leading-tight font-semibold">{title}</p>
+        {!levelUp && meta.detail && <p className="mt-1 text-sm text-slate-300">{meta.detail}</p>}
+        {levelUp && <p className="mt-1 text-sm text-slate-300">{event.content}</p>}
+        {meta.reward && meta.card !== 'quest_failed' && <p className="mt-1.5 text-sm font-semibold text-lamp-soft">{meta.card === 'quest_done' ? 'Ganhou' : 'Recompensa'}: {meta.reward}</p>}
+        {action}
+      </div>
+    </div>
+  );
+};
 
 /** Ilustração da cena. A imagem anterior (ou o desenho da história) fica embaixo até a nova carregar. */
 const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene }> = ({ title, imageUrl, cover }) => {
@@ -56,9 +84,16 @@ interface ChronicleProps {
   speakingId?: string | null;
   paused?: boolean;
   onListen?: (event: GameEvent) => void;
+  /** Só quando a última rodada ainda pode voltar atrás. */
+  onUndo?: () => void;
+  onRetry?: () => void;
+  /** Aparece no cartão de nível do próprio personagem. */
+  levelAction?: (event: GameEvent) => React.ReactNode;
+  /** Escolhas da cena, logo depois do texto. */
+  children?: React.ReactNode;
 }
 
-export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen }) => {
+export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen, onUndo, onRetry, levelAction, children }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
   const firstPaint = useRef(true);
@@ -98,16 +133,15 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
               <div key={ev.id} ref={isLatest ? latestRef : undefined}>
                 {isLatest && <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />}
                 <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
-                {onListen && (
-                  <button
-                    type="button"
-                    onClick={() => onListen(ev)}
-                    className="mt-2 -ml-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium hover:underline"
-                    style={{ color: 'var(--story-muted)' }}
-                  >
-                    {speakingId !== ev.id ? <><Volume2 className="size-4" /> Ouvir</> : paused ? <><Play className="size-4" /> Continuar</> : <><Pause className="size-4" /> Pausar</>}
-                  </button>
-                )}
+                <div className="mt-2 -ml-2 flex flex-wrap" style={{ color: 'var(--story-muted)' }}>
+                  {onListen && (
+                    <button type="button" onClick={() => onListen(ev)} className="story-tool">
+                        {speakingId !== ev.id ? <><Volume2 className="size-4" /> Ouvir</> : paused ? <><Play className="size-4" /> Continuar</> : <><Pause className="size-4" /> Pausar</>}
+                      </button>
+                  )}
+                  {isLatest && onUndo && <button type="button" onClick={onUndo} className="story-tool"><Undo2 className="size-4" /> Desfazer</button>}
+                  {isLatest && onRetry && <button type="button" onClick={onRetry} className="story-tool"><RefreshCw className="size-4" /> Outra versão</button>}
+                </div>
               </div>
             );
           }
@@ -146,6 +180,9 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
               </div>
             );
           }
+          if (typeof ev.metadata?.card === 'string' && CARDS[ev.metadata.card]) {
+            return <MomentCard key={ev.id} event={ev} action={levelAction?.(ev)} />;
+          }
           const Icon = changeIcon(ev.content);
           return (
             <p key={ev.id} className="flex items-start gap-2.5 rounded-lg px-3.5 py-2.5 text-sm" style={{ background: 'var(--story-card)' }}>
@@ -158,6 +195,7 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
             <span className="lamp-glow size-2.5 rounded-full" style={{ background: 'var(--story-accent)' }} /> O Mestre está escrevendo
           </p>
         )}
+        {!gmTyping && children}
       </div>
     </div>
   );

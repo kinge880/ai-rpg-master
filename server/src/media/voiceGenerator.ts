@@ -9,7 +9,10 @@ const GEMINI_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
 const EDGE_FALLBACK_VOICE = 'pt-BR-AntonioNeural';
 /** Sem o primeiro som neste prazo, a cena segue com a voz neural gratuita. */
 const GEMINI_FIRST_AUDIO_MS = 3500;
-const EDGE_PARALLEL = 3;
+const EDGE_PARALLEL = 4;
+/** As vozes saudáveis respondem em até 1,5 s. Sem resposta aqui, o trecho vai para a voz reserva. */
+const EDGE_FIRST_AUDIO_MS = 2500;
+const EDGE_VOICE_PAUSE_MS = 10 * 60_000;
 const KEEP_FILES_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** Limpa a marcação e mantém os parágrafos, que viram pausas na fala. */
@@ -177,6 +180,7 @@ async function edgeSpeech(segment: SpeechSegment, signal: AbortSignal): Promise<
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 5000, synthesisTimeoutMs: 8000 });
   const stop = () => tts.close();
   signal.addEventListener('abort', stop, { once: true });
+  let silent: NodeJS.Timeout | undefined;
   try {
     await tts.setMetadata(segment.voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
     const { audioStream } = tts.toStream(escapeXml(segment.text), {
@@ -184,11 +188,16 @@ async function edgeSpeech(segment: SpeechSegment, signal: AbortSignal): Promise<
       pitch: signed(segment.pitch, 'Hz'),
     });
     const chunks: Buffer[] = [];
-    for await (const chunk of audioStream) chunks.push(Buffer.from(chunk as Buffer));
+    silent = setTimeout(() => audioStream.destroy(new Error(`${segment.voice} não respondeu a tempo`)), EDGE_FIRST_AUDIO_MS);
+    for await (const chunk of audioStream) {
+      clearTimeout(silent);
+      chunks.push(Buffer.from(chunk as Buffer));
+    }
     const audio = Buffer.concat(chunks);
     if (audio.length < 256) throw new Error('Áudio retornado pelo Edge TTS está vazio.');
     return audio;
   } finally {
+    clearTimeout(silent);
     signal.removeEventListener('abort', stop);
     tts.close();
   }
@@ -198,6 +207,8 @@ export class VoiceGenerator {
   private ttsDir: string;
   private narrationJobs = new Map<string, NarrationJob>();
   private geminiBlockedUntil = 0;
+  /** Vozes que falharam há pouco: os próximos trechos vão direto para a reserva. */
+  private edgeBlockedUntil: Record<string, number> = {};
 
   constructor(
     mediaRootDir: string = path.join(process.cwd(), 'data', 'media'),
@@ -326,9 +337,17 @@ export class VoiceGenerator {
       active++;
       try {
         if (job.signal.aborted) return undefined;
+        const spare = { ...segment, voice: EDGE_FALLBACK_VOICE };
+        if (Date.now() < (this.edgeBlockedUntil[segment.voice] ?? 0)) return await this.engines.edge(spare, job.signal).catch(() => undefined);
         return await this.engines
           .edge(segment, job.signal)
-          .catch(() => this.engines.edge({ ...segment, voice: EDGE_FALLBACK_VOICE }, job.signal))
+          .catch((err) => {
+            if (!job.signal.aborted && segment.voice !== EDGE_FALLBACK_VOICE) {
+              this.edgeBlockedUntil[segment.voice] = Date.now() + EDGE_VOICE_PAUSE_MS;
+              console.warn('[Voz] Trocando pela voz reserva:', err instanceof Error ? err.message : err);
+            }
+            return this.engines.edge(spare, job.signal);
+          })
           .catch(() => undefined);
       } finally {
         active--;

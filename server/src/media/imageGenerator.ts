@@ -118,10 +118,16 @@ export class ImageGenerator {
     const publicUrl = this.buildPollinationsUrl(prompt, 768, 512, 'scene', opts);
     const url = key ? publicUrl.replace('https://image.pollinations.ai/prompt/', 'https://gen.pollinations.ai/image/') : publicUrl;
     try {
-      const res = await fetch(url, {
-        headers: key ? { Authorization: `Bearer ${key}` } : {},
-        signal: AbortSignal.timeout(25_000),
-      });
+      const request = () =>
+        fetch(url, { headers: key ? { Authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(25_000) });
+      let res = await request();
+      // Sem chave, o serviço libera uma imagem por vez e informa quando aceita a próxima.
+      const wait = Number(res.headers.get('retry-after'));
+      if ((res.status === 402 || res.status === 429) && wait > 0 && wait <= 45) {
+        await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
+        if (opts.isCurrent?.() === false) return undefined;
+        res = await request();
+      }
       const type = res.headers.get('content-type') ?? '';
       if (!res.ok || !type.startsWith('image/')) throw new Error(`resposta ${res.status} ${type}`);
       const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';

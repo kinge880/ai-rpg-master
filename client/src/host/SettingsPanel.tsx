@@ -25,10 +25,10 @@ const VOICES: Record<'gemini' | 'edge', ReadonlyArray<readonly [string, string]>
     ['Aoede', 'Aoede, leve'],
   ],
   edge: [
-    ['en-US-AndrewMultilingualNeural', 'Andrew, multilíngue'],
     ['pt-BR-AntonioNeural', 'Antônio, brasileiro'],
     ['pt-BR-FranciscaNeural', 'Francisca, brasileira'],
     ['pt-BR-ThalitaMultilingualNeural', 'Thalita, brasileira'],
+    ['en-US-AndrewMultilingualNeural', 'Andrew, multilíngue (instável)'],
   ],
 };
 

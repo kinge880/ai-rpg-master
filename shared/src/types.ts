@@ -400,7 +400,13 @@ export interface AdminXRayState {
 
 export type AIProviderName = 'nvidia' | 'anthropic' | 'gemini' | 'openai' | 'mock';
 export type ImageProviderName = 'pollinations' | 'comfyui' | 'off';
-export type VoiceProviderName = 'gemini' | 'edge' | 'browser' | 'off';
+export type VoiceProviderName = 'local' | 'gemini' | 'edge' | 'browser' | 'off';
+
+/** Voz que roda no computador do anfitrião. "ausente" quer dizer que ainda não foi instalada. */
+export interface LocalVoiceStatus {
+  state: 'ausente' | 'desligada' | 'carregando' | 'pronta' | 'falhou';
+  detail: string;
+}
 
 export interface AIKeyPoolItemPublic {
   id: string;

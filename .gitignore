@@ -24,3 +24,9 @@ scripts/audit-full/
 *.log
 .DS_Store
 Thumbs.db
+
+# Voz local do narrador
+voice-server/.venv/
+voice-server/.uv/
+voice-server/teste.wav
+__pycache__/

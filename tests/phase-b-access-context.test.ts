@@ -401,6 +401,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'recordKeySuccess',
       'recordKeyFailure',
       'updateAIConfig',
+      'adoptLocalVoice', // configuração global de voz, como updateAIConfig; não lê nem grava dados de campanha
       'generateRoomCode',
       'mapCampaignRow',
       'listCampaigns',

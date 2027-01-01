@@ -5,6 +5,7 @@ import type {
   AIProviderName,
   AIUsageLog,
   ImageProviderName,
+  LocalVoiceStatus,
   VoiceProviderName,
 } from '@rpg/shared';
 import { Activity, Cpu, Image as ImageIcon, Plus, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react';
@@ -33,6 +34,14 @@ const VOICES: Record<'gemini' | 'edge', ReadonlyArray<readonly [string, string]>
 };
 
 type SettingsSubTab = 'ia' | 'images' | 'voice' | 'logs';
+
+const LOCAL_VOICE_HELP: Record<LocalVoiceStatus['state'], string> = {
+  ausente: 'Ainda não instalada. Feche o servidor, abra INSTALAR_VOZ.bat na pasta do jogo e inicie o servidor de novo. Precisa de placa NVIDIA. Até lá, uma voz reserva narra as cenas.',
+  desligada: 'Instalada, mas desligada. Ela liga quando você salvar esta opção.',
+  carregando: 'Carregando na placa de vídeo. Pode levar um ou dois minutos.',
+  pronta: 'Pronta para narrar.',
+  falhou: 'Não conseguiu iniciar. Uma voz reserva narra as cenas.',
+};
 
 const PROVIDER_META: Array<{ id: AIProviderName; label: string; subtitle: string }> = [
   { id: 'nvidia', label: 'NVIDIA NIM', subtitle: 'Pool + Proxy CF' },
@@ -88,6 +97,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
 
 
   const voice = useVoiceNarrator();
+  const [localVoice, setLocalVoice] = useState<LocalVoiceStatus>();
+  useEffect(() => {
+    if (settingsTab !== 'voice' || voiceProvider !== 'local') return;
+    let active = true;
+    const check = () =>
+      hostFetch('/api/admin/voz-local')
+        .then((r) => r.json())
+        .then((s: LocalVoiceStatus) => active && setLocalVoice(s))
+        .catch(() => {});
+    void check();
+    const timer = setInterval(check, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [settingsTab, voiceProvider]);
   const testing = voice.speakingId === 'test-voice';
 
   const loadAll = async () => {
@@ -869,22 +894,27 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                   <div>
                     <h3 className="text-sm font-bold text-lamp-soft">Narração por Voz do Mestre</h3>
                     <p className="text-sm text-slate-400">
-                      Quem narra as suas histórias. Cada personagem ganha uma voz própria durante a cena.
+                      Quem narra as suas histórias. Uma voz só, a do mestre, conta a cena inteira.
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     {(
                       [
                         {
+                          id: 'local',
+                          title: 'Voz deste PC',
+                          desc: 'O Cronista das Sombras, grave e tenso. Grátis, usa a placa de vídeo',
+                        },
+                        {
                           id: 'gemini',
                           title: 'Gemini Narrador',
-                          desc: 'A atuação mais expressiva. Usa sua chave do Gemini',
+                          desc: 'Voz expressiva. Usa sua chave do Gemini',
                         },
                         {
                           id: 'edge',
                           title: 'Edge TTS Neural',
-                          desc: 'Grátis, sem chave. Entra sozinho se o Gemini falhar',
+                          desc: 'Grátis e mais simples. Entra sozinho se as outras falharem',
                         },
                         {
                           id: 'browser',
@@ -916,6 +946,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                       </button>
                     ))}
                   </div>
+
+                  {voiceProvider === 'local' && localVoice && (
+                    <p role="status" className="rounded-xl border border-line bg-night p-3.5 text-sm text-slate-300">
+                      {LOCAL_VOICE_HELP[localVoice.state]}
+                      {localVoice.state === 'falhou' && localVoice.detail && (
+                        <span className="mt-1 block text-slate-400">{localVoice.detail}</span>
+                      )}
+                    </p>
+                  )}
 
                   {(voiceProvider === 'gemini' || voiceProvider === 'edge') && (
                     <>
@@ -979,7 +1018,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               {
                                 id: 'test-voice',
                                 content:
-                                  'A névoa rasteja sob a porta de carvalho. Do outro lado, alguém respira devagar...\n“Não abram!”, grita o velho Aldric. “Ela ainda está aí fora.”\nO trinco gira sozinho. O que vocês fazem?',
+                                  'A névoa rasteja sob a porta de carvalho. Do outro lado, alguém respira devagar...\nO velho Aldric recua e implora que ninguém abra.\nO trinco gira sozinho. O que vocês fazem?',
                               },
                               { voiceProvider, voiceName, voiceStyle, rate: voiceRate }
                             )

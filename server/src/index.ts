@@ -14,6 +14,7 @@ import { getLanIp, registerApiRoutes } from './routes/api.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { StoryStore } from './library/storyStore.js';
 import { ImageGenerator } from './media/imageGenerator.js';
+import { isLocalVoiceInstalled, startLocalVoice } from './media/localVoice.js';
 import { resolveAdminToken } from './auth/adminAuth.js';
 import { WikiEngine } from './wiki/wikiEngine.js';
 
@@ -197,6 +198,11 @@ if (isDirectRun) {
         const child = spawn(comfyCmd, [], { detached: true, stdio: 'ignore', shell: true });
         child.unref();
       }
+    }
+
+    if (isLocalVoiceInstalled()) {
+      app.db.adoptLocalVoice();
+      if (app.db.getInternalAIConfig().voiceProvider === 'local') startLocalVoice();
     }
 
     if (app.db.listCampaigns().length === 0) {

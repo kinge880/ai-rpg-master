@@ -21,6 +21,11 @@ npm.cmd run build
 npm.cmd start
 ```
 
+### Voz do narrador no próprio PC (opcional, grátis)
+Com uma placa NVIDIA, abra `INSTALAR_VOZ.bat` uma vez. Ele baixa cerca de 8 GB para a pasta `voice-server` e para o cache do Hugging Face, e toca um teste no fim. Na próxima vez que o servidor iniciar, o **Cronista das Sombras** ([Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS), licença Apache 2.0) passa a narrar as cenas. Sem ele, o jogo usa as vozes da internet.
+
+Para trocar ou desligar: **Configurações > Voz**. A janela do servidor mostra, em cada cena, quanto a voz demorou.
+
 ### Liberar Firewall do Windows (para os celulares acessarem no Wi-Fi)
 Execute o PowerShell como Administrador e rode:
 ```powershell

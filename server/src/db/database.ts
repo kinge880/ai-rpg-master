@@ -27,7 +27,7 @@ import type {
   GmNote,
   Quest,
 } from '@rpg/shared';
-import { AUTO_NARRATOR, AUTO_VOICE } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 import {
   assertCampaignId,
@@ -343,6 +343,16 @@ export class GameDatabase {
     for (const [k, v] of entries) {
       upsert.run(k, String(v));
     }
+  }
+
+  /** Na primeira vez com a voz local instalada, ela vira a voz do jogo. Depois vale o que o anfitrião escolher. */
+  public adoptLocalVoice(): boolean {
+    const added = this.db
+      .prepare('INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING')
+      .run('localVoiceAdopted', 'true');
+    if (Number(added.changes) === 0) return false;
+    this.updateAIConfig({ voiceProvider: 'local', voiceName: AUTO_VOICE, voiceStyle: LOCAL_NARRATOR });
+    return true;
   }
 
   // --- Campaigns ---

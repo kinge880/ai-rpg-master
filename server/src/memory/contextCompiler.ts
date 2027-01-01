@@ -9,6 +9,8 @@ import { GM_TOOLS } from '../ai/tools.js';
 import type { GameDatabase } from '../db/database.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
+import { contentWords } from '../ai/lexicon.js';
+import { compileNarrationContext, publicKnowledge } from './narrationContext.js';
 import { factsFor, worldFactLines } from '../world/worldFacts.js';
 import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from './telemetry.js';
 
@@ -16,6 +18,8 @@ export interface ContextCompilerOptions {
   maxContextTokens?: number;
   recentEventsLimit?: number;
   audience?: MemoryAudience;
+  /** O Mestre dirige a cena e outro contexto, sem segredos, escreve o texto. */
+  direct?: boolean;
 }
 
 function estimateTokens(text: string): number {
@@ -114,10 +118,14 @@ export function compileGMContext(
   messages: AIMessage[];
   telemetry: MemoryRetrievalTelemetry | null;
   retrieval?: RetrievedCampaignMemory;
+  /** Contexto de quem escreve a cena, sem nenhum segredo. */
+  narrator: AIMessage[];
+  /** O que a mesa já sabe. */
+  known: string[];
 } {
   const started = performance.now();
   const campaign = db.getCampaignById(campaignId);
-  if (!campaign) return { messages: [], telemetry: null };
+  if (!campaign) return { messages: [], telemetry: null, narrator: [], known: [] };
 
   const maxContextTokens = options?.maxContextTokens ?? 9000;
   const recentLimit = options?.recentEventsLimit ?? 14;
@@ -165,12 +173,12 @@ export function compileGMContext(
   const recentIds = new Set(rawRecentEvents.map((e) => e.id));
   const recentText = [campaign.currentScene, ...recentEvents.map((e) => e.content)].join(' ');
   // Inverte para priorizar os 4 eventos MAIS NOVOS na query FTS5
-  const newestEventsText = [...recentEvents]
-    .reverse()
-    .slice(0, 4)
-    .map((e) => e.content)
-    .join(' ');
-  const ftsSourceText = `${newestEventsText} ${campaign.currentScene}`.trim();
+  // Em grupo, cada ação nova cede palavras por vez: a última a chegar não pode gastar a consulta inteira.
+  const newest = [...recentEvents].reverse().slice(0, 4).map((e) => e.content);
+  const lastScene = recentEvents.map((e) => e.type === 'narration').lastIndexOf(true);
+  const freshActions = recentEvents.slice(lastScene + 1).filter((e) => e.type === 'player_action').map((e) => contentWords(e.content));
+  const shared = Array.from({ length: 12 }, (_, i) => freshActions.map((words) => words[i] ?? '').join(' ')).join(' ');
+  const ftsSourceText = `${freshActions.length > 1 ? shared : ''} ${newest.join(' ')} ${campaign.currentScene}`.trim();
 
   // Nível 2: Recuperação FTS5 + 1-hop apenas sobre histórico relevante e autorizado para a audiência
   const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience);
@@ -304,7 +312,7 @@ export function compileGMContext(
 
   const tierRulesLines = rulesSnippets.map((r) => `=== REGRA (${r.title}) ===\n${r.content}`);
 
-  const baseSystem = `${buildGMSystemPrompt(campaign.phase, campaign.playMode)}\n\n${tier1Lines.join('\n')}`;
+  const baseSystem = `${buildGMSystemPrompt(campaign.phase, campaign.playMode, options?.direct)}\n\n${tier1Lines.join('\n')}`;
   let systemContent = baseSystem;
 
   const tier2Joined = tier2Lines.join('\n');
@@ -441,5 +449,28 @@ export function compileGMContext(
     // Non-fatal if campaign row doesn't exist in mock tests
   }
 
-  return { messages, telemetry, retrieval };
+  const facts = factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId);
+  const npcsAround = relevantNpcs.filter((n) => recentLower.includes(n.name.toLowerCase()) || n.status === 'dead' || (partyNodeName && n.location?.toLowerCase() === partyNodeName));
+  const narrator = compileNarrationContext({
+    campaign,
+    characters: chars,
+    npcs: npcsAround,
+    combat,
+    factLines: worldFactLines(facts),
+    discoveredClues: plan.discoveredClues,
+    notes,
+    remembered: [
+      ...retrieval.memories.filter((m) => !m.validTo && m.visibility !== 'gm_only').map((m) => `${m.status === 'confirmed' ? '' : 'Não confirmado: '}${m.content}`),
+      ...retrieval.historicalEvents.filter((e) => e.visibility !== 'gm_only').map((e) => `${e.actorName ?? 'Mestre'}: ${e.content}`),
+      ...summaries.slice(-1).map((s) => s.summary),
+    ].slice(0, 9),
+    recent: recentEvents
+      .map((ev, i) => ({ ev, message: formattedRecent[i] }))
+      .filter(({ ev }) => ['narration', 'npc_dialogue', 'player_action', 'whisper', 'roll_result'].includes(ev.type) && ev.visibility !== 'gm_only')
+      .map(({ message }) => message),
+    onlyFor: audience?.mode === 'private' ? audience.targetCharacterName : undefined,
+  });
+  const known = publicKnowledge({ campaign, events: recentEvents, npcs: allNpcs, clues: plan.discoveredClues, facts: facts.map((f) => f.text) });
+
+  return { messages, telemetry, retrieval, narrator, known };
 }

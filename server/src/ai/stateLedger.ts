@@ -4,6 +4,8 @@ import type { GameDatabase } from '../db/database.js';
 import type { WorldManager } from '../world/worldManager.js';
 import { rollDiceExpression } from '../engine/dice.js';
 import { findByName, normalizeText } from '../engine/transactions.js';
+import { contentStems, contentWords } from './lexicon.js';
+import { sentences } from './secrets.js';
 import type { WorldNews } from '../world/worldFacts.js';
 import { executeGMTool, type ToolExecutionRecord } from './tools.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
@@ -70,6 +72,22 @@ export const LEDGER_TOOL: AIToolDefinition = {
           required: ['npc', 'fact', 'evidence'],
         },
       },
+      agency: {
+        type: 'array',
+        description: 'Personagem de jogador que fala, decide, sente ou age por vontade própria na narração sem o jogador ter declarado. Quase sempre vazio.',
+        items: {
+          type: 'object',
+          properties: { character: { type: 'string' }, evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' } },
+          required: ['character', 'evidence'],
+        },
+      },
+      search: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'De 4 a 10 palavras que NÃO estão na narração e com que alguém perguntaria por esta cena daqui a meses: sinônimos, a categoria das coisas e o nome comum do que houve (navio afundou: naufrágio, barco, desastre). Vazio se nada importante aconteceu.',
+      },
+      unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
     required: ['changes'],
   },
@@ -82,6 +100,7 @@ const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a fich
 - Uma compra é um único "purchase" com item e amount (preço total). Use o preço dito pelo jogador ou pelo vendedor. Não liste também gold_spend e item_gain.
 - evidence deve ser copiado literalmente da narração.
 Em facts, anote só promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret) e boato contado (rumor). Não anote intenção, pergunta, nem o que já está em FATOS CONHECIDOS.
+Em agency, aponte só vontade inventada: fala, escolha, sentimento ou ato que não está em AÇÕES DOS JOGADORES. Não aponte o resultado da ação declarada, o que o personagem percebe, nem reflexo do corpo (cair, tremer, recuar com o golpe).
 Responda apenas chamando ${LEDGER_TOOL.name}.`;
 
 export interface NarratedChange {
@@ -174,6 +193,60 @@ export function parseLedgerNews(
   });
   return { news: { facts, settled }, leaks };
 }
+
+/** Outras palavras para achar esta cena no futuro. As que já estão no texto não ajudam. */
+export function parseSearchTerms(res: AIGenerateResult, narration: string): string | undefined {
+  const raw = readPayload(res)?.search;
+  const words = contentWords((Array.isArray(raw) ? raw : []).map(String).join(' '));
+  const said = new Set(contentWords(narration));
+  return [...new Set(words)].filter((w) => !said.has(w)).slice(0, 16).join(' ') || undefined;
+}
+
+/** O que o segundo leitor viu sobre a vontade dos jogadores. */
+export interface SceneAudit {
+  narration: string;
+  agency: Array<{ character: string; sentence: string }>;
+  unanswered: string[];
+}
+
+/** A IA aponta; o servidor só aceita o que está escrito na cena e não foi declarado por ninguém. */
+export function parseSceneAudit(
+  res: AIGenerateResult,
+  scene: { narration: string; actions: Array<{ actor: string; text: string }>; characters: string[]; declared: string[] }
+): SceneAudit {
+  const payload = readPayload(res) ?? {};
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  const same = (a: string, b: string) => normalizeText(a) === normalizeText(b) || normalizeText(a).split(' ')[0] === normalizeText(b).split(' ')[0];
+  const declared = contentStems([...scene.declared, ...scene.actions.map((a) => a.text)].join(' '));
+  const agency = list(payload.agency).flatMap((a) => {
+    if (!a || typeof a !== 'object') return [];
+    const { character, evidence } = a as Record<string, unknown>;
+    const who = scene.characters.find((c) => same(c, String(character ?? '')));
+    const quote = String(evidence ?? '').trim();
+    if (!who || !quote || !isGrounded(quote, scene.narration)) return [];
+    const own = contentStems(who);
+    const ideas = [...contentStems(quote)].filter((w) => !own.has(w));
+    // Metade das ideias já estava na fala do jogador: é o resultado do que ele declarou.
+    if (ideas.length === 0 || ideas.filter((w) => declared.has(w)).length / ideas.length >= 0.5) return [];
+    const sentence = sentences(scene.narration).find((s) => normalizeText(s).includes(normalizeText(quote)) || isGrounded(quote, s));
+    return sentence && !sentence.endsWith('?') ? [{ character: who, sentence }] : [];
+  });
+  const told = ` ${normalizeText(scene.narration)} `;
+  const unanswered = list(payload.unanswered).flatMap((n) => {
+    const action = scene.actions.find((a) => same(a.actor, String(n)));
+    // Se a cena traz o nome e as ideias da ação, houve resposta.
+    if (!action) return [];
+    const ideas = [...contentStems(action.text)];
+    const met = told.includes(` ${normalizeText(action.actor).split(' ')[0]} `) && ideas.some((w) => contentStems(scene.narration).has(w));
+    return met ? [] : [action.actor];
+  });
+  return { narration: scene.narration, agency: agency.slice(0, 4), unanswered: [...new Set(unanswered)] };
+}
+
+export const auditViolations = (audit: SceneAudit | undefined): string[] => [
+  ...(audit?.agency ?? []).map((a) => `"${a.sentence.slice(0, 180)}" decide, sente ou age por ${a.character} sem o jogador ter declarado. Retire essa parte e mostre só o que ${a.character} percebe.`),
+  ...(audit?.unanswered.length ? [`Ficou sem resposta a ação de ${audit.unanswered.join(', ')}. Mostre o resultado do que fez.`] : []),
+];
 
 /** Lê a resposta da conferência; undefined quando a IA não devolveu a estrutura pedida. */
 export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | undefined {

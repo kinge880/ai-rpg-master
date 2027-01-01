@@ -1,0 +1,4 @@
+{
+  "sobre": "Notas de gente, para saber se o juiz de IA concorda com quem joga. Uma linha por cena: id da situação, rótulo do relatório, nota de 0 a 5 e um comentário. npm run evolution:comparar mostra a diferença média.",
+  "notas": []
+}

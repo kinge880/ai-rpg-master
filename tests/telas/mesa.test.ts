@@ -143,3 +143,18 @@ it('as configurações trocam de IA e avisam quando o servidor não responde', a
   await page.getByText('Sem conexão com o servidor').waitFor();
   app.db.updateAIConfig({ defaultProvider: 'mock' });
 });
+
+it('o anfitrião vê por que cada cena saiu como saiu', async () => {
+  const t = table();
+  const step = (stage: 'direcao' | 'narracao' | 'avaliacao', notes?: string[]) => ({ stage, ms: 1200, ...(notes ? { notes } : {}) });
+  app.db.saveTurnTrace(t.c.id, {
+    turnId: 't1', contextVersion: 'v1', startedAt: new Date().toISOString(), ms: 4100, outcome: 'trimmed', isolated: true,
+    actions: ['Ana: abro a porta'], tools: [], reveals: [], steps: [step('direcao'), step('narracao'), step('avaliacao', ['Decidiu por Ana: "Ana resolve fugir."'])],
+  } as never);
+  await page.goto(`${base}/admin?mesa=${t.c.id}&aba=bastidores`);
+  await page.getByText('Cortada').click();
+  await page.getByText('Ana resolve fugir').waitFor();
+  const width = await page.evaluate('document.documentElement.scrollWidth');
+  if (process.env.FOTO) await page.getByText('Como cada cena').locator('..').screenshot({ path: process.env.FOTO });
+  expect(width).toBeLessThanOrEqual(390);
+});

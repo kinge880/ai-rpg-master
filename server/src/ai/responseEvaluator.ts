@@ -1,6 +1,8 @@
 import type { Character, GameEvent, NPCEntity } from '@rpg/shared';
 import { normalizeText } from '../engine/transactions.js';
 import type { LedgerReport } from './stateLedger.js';
+import { contentStems } from './lexicon.js';
+import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
 import type { ToolExecutionRecord } from './tools.js';
 
 export interface NarrativeStateConsistencyDimensions {
@@ -13,10 +15,35 @@ export interface NarrativeStateConsistencyDimensions {
   npcContinuity: boolean;
   privacy: boolean;
   rollQuality: boolean;
+  /** O jogador manda no próprio personagem. Separada de `intent`, que é responder ao que ele declarou. */
+  agency?: boolean;
 }
+
+/**
+ * O que acontece quando a dimensão continua reprovada depois da reescrita:
+ * - block: a narração inteira sai e entra o resultado oficial, porque o erro muda o jogo;
+ * - trim: saem só as frases erradas; se não sobrar cena, vale o mesmo que block;
+ * - carry: a cena sai, e a pendência é cobrada do Mestre na rodada seguinte.
+ */
+export const PUBLICATION_POLICY: Record<keyof NarrativeStateConsistencyDimensions, 'block' | 'trim' | 'carry'> = {
+  mechanics: 'block',
+  state: 'block',
+  continuity: 'block',
+  resourceIntegrity: 'block',
+  npcContinuity: 'block',
+  privacy: 'block',
+  rollQuality: 'block',
+  agency: 'trim',
+  intent: 'carry',
+  narrative: 'carry',
+};
 
 export interface EvaluationResult {
   passed: boolean;
+  /** Frases que podem sair sozinhas sem derrubar o resto da cena. */
+  badSentences?: string[];
+  /** Quem agiu e não recebeu resposta. */
+  ignored?: string[];
   criticalFailure: boolean;
   blockedAndReplaced?: boolean;
   /** Resultado da conferência entre narração e ficha neste turno. */
@@ -33,32 +60,90 @@ const LINK = '(?:\\s+(?!(?:e|que|quando|enquanto|ela|ele|mas|onde|ouve|vê|a|ao|
 /** Até o verbo sem passar por outra oração: em "Ana cai enquanto o goblin ataca", quem ataca é o goblin. */
 const SAME_SUBJECT = '(?:(?!\\b(?:e\\s+[oa]s?|enquanto|quando|que|mas|onde)\\b)[^.!?;]){0,45}';
 
-/** Personagens de jogadores que ganharam, na narração, uma fala ou decisão que ninguém declarou. */
-export function findPuppetedCharacters(text: string, characters: Character[], declared: string[]): string[] {
+const FEELING = '(?:sente|sentiu|sentindo)\\s+(?:um[a]?\\s+|o\\s+|a\\s+)?(?:[a-zà-ÿ]+\\s+)?(?:medo|raiva|[óo]dio|culpa|vergonha|compaix[ãa]o|pena|amor|al[íi]vio|orgulho|tristeza|alegria|saudade|remorso|inveja|coragem|d[úu]vida|arrependimento)';
+const THOUGHT = '(?:pensa\\s+(?:em|que|consigo)|acredita\\s+(?:em|que|n[oa])|conclui\\s+que|resolve\\s+[a-zà-ÿ]+r|escolhe|prefere|deseja|opta|se\\s+arrepende|confia\\s+(?:em|n[oa]))';
+/** Atos de vontade: ninguém saca uma arma ou abraça alguém sem querer. */
+const WILLED =
+  '(?:saca|empunha|ataca|golpeia|dispara|apunhala|abre|agarra|empurra|puxa|foge|beija|abra[çc]a|entrega|rouba|ajoelha(?:-se)?|se\\s+ajoelha|ergue\\s+(?:a|o|sua|seu)|avan[çc]a\\s+(?:contra|sobre)|corre\\s+(?:at[ée]|para|em)|salta\\s+(?:sobre|para)|interv[ée]m|assente|balan[çc]a\\s+a\\s+cabe[çc]a|cumprimenta|sorri|se\\s+aproxima|aproxima-se|se\\s+(?:agacha|inclina|senta|levanta)|aponta|pega(?!\\s+fogo)|caminha|d[áa]\\s+um\\s+passo|passa\\s+a\\s+m[ãa]o)';
+
+const FEAR_CONDITION = /^(?:Abalado|Amedrontado|P[âa]nico|Enfeiti[çc]ado)$/i;
+
+export interface Puppetry {
+  name: string;
+  sentence: string;
+  kind: 'fala' | 'decisão' | 'sentimento' | 'ato';
+}
+
+/** Falas, decisões, sentimentos e atos que a narração pôs em um personagem de jogador sem ninguém ter declarado. */
+export function findPuppetry(
+  text: string,
+  characters: Character[],
+  declared: string[],
+  opts: { silent?: string[]; solo?: string } = {}
+): Puppetry[] {
   const said = normalizeText(declared.join(' '));
   const words = new Set(said.split(' '));
+  const stems = contentStems(said);
   const wasSaid = (quote: string) => {
     const parts = normalizeText(quote).split(' ').filter((w) => w.length > 2);
     return parts.length === 0 || parts.filter((w) => words.has(w)).length / parts.length >= 0.6;
   };
-  return characters
-    .filter((c) => {
-      const name = c.name.split(' ')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const start = `(?<![\\p{L}])${name}(?![\\p{L}])`;
-      const speech = [
-        new RegExp(`${start}${LINK}\\s+${SPEECH}(?![\\p{L}])[^.!?"“”\\n]{0,40}["“]([^"”\\n]+)["”]`, 'gu'),
-        new RegExp(`["“]([^"”\\n]+)["”][\\s,—–-]*${SPEECH}\\s+(?:[oa]\\s+)?${start}`, 'gu'),
-      ];
-      if (speech.some((re) => [...text.matchAll(re)].some((m) => !wasSaid(m[1])))) return true;
-      const choices = text.matchAll(new RegExp(`${start}${LINK}\\s+(${CHOICE})(?![\\p{L}])`, 'gu'));
-      return [...choices].some((m) => !said.includes(normalizeText(m[1]).slice(0, 5)));
-    })
-    .map((c) => c.name);
+  const declaredIdea = (verb: string) => [...contentStems(verb)].some((w) => stems.has(w)) || said.includes(normalizeText(verb).slice(0, 5));
+  const sentenceAt = (index: number) => {
+    let at = 0;
+    for (const s of sentences(text)) {
+      at = text.indexOf(s, at);
+      if (index < at + s.length) return s;
+      at += s.length;
+    }
+    return text.slice(index);
+  };
+  return characters.flatMap((c): Puppetry[] => {
+    const name = c.name.split(' ')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const who = opts.solo === c.name ? `(?:${name}|[Vv]ocê)` : name;
+    // "diz a Kael", "ordena que Kael decida": quem age nessas frases é outro.
+    // O aposto não muda quem age: "Lyra, com seu olhar curioso, aponta".
+    const start = `(?<![\\p{L}])(?<!(?:\\ba|\\bpara|\\bcom|\\bde|\\bque|\\bse|\\bsobre|\\bem|\\bpor|\\bcontra)\\s)${who}(?![\\p{L}])(?:,\\s+(?:com|de|por|sem|ainda|já|sempre)\\s[^,.!?;\\n]{1,60},)?`;
+    const link = opts.solo === c.name ? `(?:${LINK})` : LINK;
+    /** O verbo logo depois do nome, ou ligado a ele por "e": em "Kael abre a porta e decide", quem decide é Kael. */
+    const does = (verbs: string) => [
+      ...text.matchAll(new RegExp(`${start}${link}\\s+(${verbs})(?![\\p{L}])`, 'gu')),
+      ...text.matchAll(new RegExp(`${start}(?:(?!\\b(?:enquanto|quando|que|mas|onde|para|porque)\\b)[^.!?;:"“\\n]){1,80}?\\se\\s+(?:ent[ãa]o\\s+)?(${verbs})(?![\\p{L}])`, 'gu')),
+    ];
+    const found: Puppetry[] = [];
+    const add = (m: RegExpMatchArray, kind: Puppetry['kind']) => found.push({ name: c.name, sentence: sentenceAt(m.index ?? 0), kind });
+    for (const re of [
+      new RegExp(`${start}${link}\\s+${SPEECH}(?![\\p{L}])[^.!?"“”\\n]{0,40}["“]([^"”\\n]+)["”]`, 'gu'),
+      new RegExp(`["“]([^"”\\n]+)["”][\\s,—–-]*${SPEECH}\\s+(?:[oa]\\s+)?${start}`, 'gu'),
+    ]) {
+      for (const m of text.matchAll(re)) if (!wasSaid(m[1])) add(m, 'fala');
+    }
+    for (const m of does(`${CHOICE}|${THOUGHT}`)) {
+      // "O que você decide?" devolve a palavra, não decide por ninguém.
+      if (!sentenceAt(m.index).trim().endsWith('?') && !declaredIdea(m[1])) add(m, 'decisão');
+    }
+    if (!(c.conditions ?? []).some((x) => FEAR_CONDITION.test(x))) {
+      for (const m of does(FEELING)) {
+        if (!declaredIdea(m[1].split(/\s+/).pop()!)) add(m, 'sentimento');
+      }
+    }
+    if (opts.silent?.includes(c.name)) {
+      for (const m of does(WILLED)) {
+        if (!sentenceAt(m.index).trim().endsWith('?')) add(m, 'ato');
+      }
+    }
+    return found;
+  });
 }
+
+/** Personagens de jogadores que ganharam, na narração, uma fala ou decisão que ninguém declarou. */
+export const findPuppetedCharacters = (text: string, characters: Character[], declared: string[]): string[] => [
+  ...new Set(findPuppetry(text, characters, declared).map((p) => p.name)),
+];
 
 /**
  * Avaliador determinístico independente (Narrative-State Consistency)
- * em 8 dimensões reais sem mascaramento por média.
+ * por dimensão, sem média que esconda uma falha grave. O que cada reprovação causa está em PUBLICATION_POLICY.
  */
 export function evaluateGMResponse(params: {
   narrationText: string;
@@ -89,6 +174,11 @@ export function evaluateGMResponse(params: {
   rolledAttacks?: string[];
   /** Aliados da IA e ausentes que autorizaram: por eles, o Mestre pode decidir. */
   freeCharacters?: string[];
+  /** Quem está na mesa e não declarou nada nesta rodada, fora de combate. */
+  silentCharacters?: string[];
+  /** Segredos do Mestre e o que já é público, para achar vazamento dito com outras palavras. */
+  secrets?: Secret[];
+  knownFacts?: string[];
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
@@ -115,6 +205,9 @@ export function evaluateGMResponse(params: {
   let npcContinuity = true;
   let privacy = true;
   let rollQuality = true;
+  let agency = true;
+  let ignored: string[] = [];
+  const badSentences: string[] = [];
 
   if (!text) {
     narrative = false;
@@ -179,19 +272,28 @@ export function evaluateGMResponse(params: {
   const roundActors = [...new Set(params.roundActors ?? [])];
   if (text && roundActors.length >= 2) {
     const plain = normalizeText(text);
-    const ignored = roundActors.filter((name) => !` ${plain} `.includes(` ${normalizeText(name).split(' ')[0]} `));
+    ignored = roundActors.filter((name) => !` ${plain} `.includes(` ${normalizeText(name).split(' ')[0]} `));
     if (ignored.length > 0) {
       intent = false;
       violations.push(`A narração não respondeu à ação de: ${ignored.join(', ')}. Cite cada um pelo nome e mostre o resultado do que fez.`);
     }
   }
 
-  // 2c. O personagem é do jogador: o Mestre não fala nem decide por ele
-  const puppeted = findPuppetedCharacters(text, params.characters.filter((c) => !params.freeCharacters?.includes(c.name)), params.declaredActions ?? []);
-  if (puppeted.length > 0) {
-    intent = false;
+  // 2c. O personagem é do jogador: o Mestre não fala, decide, sente nem age por ele
+  const puppetry = findPuppetry(
+    text,
+    params.characters.filter((c) => !params.freeCharacters?.includes(c.name)),
+    params.declaredActions ?? [],
+    { silent: params.silentCharacters, solo: roundActors.length === 1 && params.characters.length === 1 ? params.characters[0].name : undefined }
+  );
+  if (puppetry.length > 0) {
+    agency = false;
+    badSentences.push(...puppetry.map((p) => p.sentence));
     violations.push(
-      `A narração falou ou decidiu por ${puppeted.join(', ')}. Isso é escolha do jogador: retire a fala ou a decisão, mostre só o resultado do que foi declarado e devolva a palavra a ele.`
+      `A narração falou ou decidiu por ${[...new Set(puppetry.map((p) => p.name))].join(', ')}: ${puppetry
+        .slice(0, 3)
+        .map((p) => `"${p.sentence.slice(0, 160)}" (${p.kind})`)
+        .join('; ')}. Isso é escolha do jogador: retire a fala, a decisão, o sentimento ou o ato, mostre só o resultado do que foi declarado e devolva a palavra a ele.`
     );
   }
 
@@ -446,6 +548,17 @@ export function evaluateGMResponse(params: {
     }
   }
 
+  const leaks = findLeaks(text, params.secrets ?? [], params.knownFacts);
+  if (leaks.length > 0) {
+    npcContinuity = false;
+    continuity = false;
+    badSentences.push(...leaks.map((l) => l.sentence));
+    // O segredo em si não vai no aviso: quem reescreve a cena não pode aprendê-lo aqui.
+    violations.push(
+      `Contou algo que os personagens ainda não descobriram: ${[...new Set(leaks.map((l) => `"${l.sentence.slice(0, 160)}"`))].slice(0, 3).join('; ')}. Tire essa informação e deixe só o que os sentidos percebem.`
+    );
+  }
+
   // 6. Privacidade de ações furtivas/privadas (F-09)
   const hasPrivateDirective =
     params.hasPrivateAction || params.directives.some((d) => d.includes('AÇÃO PRIVADA / FURTIVA'));
@@ -473,24 +586,37 @@ export function evaluateGMResponse(params: {
     );
   }
 
-  const criticalFailure =
-    !mechanics || !state || !resourceIntegrity || !privacy || !continuity || !npcContinuity || !rollQuality;
+  // 7b. O modelo pensou em voz alta: plano de resposta publicado como se fosse cena
+  const thinksAloud =
+    /(?:^|\n)\s*(?:\*\*)?(?:an[áa]lise(?:\s+d[aeo]\s+\p{L}+)?|estrutura(?:\s+da\s+resposta)?|personagens\s+em\s+foco|plano(?:\s+d[aeo]\s+\p{L}+)?|objetivo|racioc[íi]nio|rascunho|roteiro(?:\s+da\s+cena)?|narra[çc][ãa]o|resposta(?:\s+final)?|a[çc][ãa]o\s+de\s+\p{L}+)\s*:?(?:\*\*)?\s*:?(?:\n|$)/iu.test(text) ||
+    /(?<![\p{L}])(?:o\s+usu[áa]rio\s+(?:quer|pede|pediu|est[áa])|vou\s+(?:seguir\s+o\s+formato|escrever\s+a\s+narra|narrar\s+agora)|conforme\s+(?:instru[íi]do|o\s+roteiro)|como\s+(?:uma?\s+)?(?:ia|modelo\s+de\s+linguagem)|CD\s*\d{1,2}(?!\d)|\d?d20)(?![\p{L}])/iu.test(text);
+  if (thinksAloud) {
+    narrative = false;
+    rollQuality = false;
+    violations.push('Publicou o plano da resposta ou termos de regra em vez da cena. Escreva só a narração, como quem conta a história à mesa.');
+  }
+
+  const dimensions: NarrativeStateConsistencyDimensions = {
+    mechanics, state, continuity, intent, narrative, resourceIntegrity, npcContinuity, privacy, rollQuality, agency,
+  };
+  const criticalFailure = (Object.keys(dimensions) as Array<keyof typeof dimensions>).some(
+    (d) => dimensions[d] === false && PUBLICATION_POLICY[d] !== 'carry'
+  );
 
   return {
     passed: violations.length === 0,
     criticalFailure,
-    dimensions: {
-      mechanics,
-      state,
-      continuity,
-      intent,
-      narrative,
-      resourceIntegrity,
-      npcContinuity,
-      privacy,
-      rollQuality,
-    },
+    dimensions,
     violations,
+    ...(badSentences.length ? { badSentences: [...new Set(badSentences)] } : {}),
+    ...(ignored.length ? { ignored } : {}),
     checkedAt: new Date().toISOString(),
   };
+}
+
+/** Tira só as frases condenadas. undefined quando não sobra uma cena que valha publicar. */
+export function trimNarration(text: string, bad: string[] = []): string | undefined {
+  if (bad.length === 0) return undefined;
+  const rest = dropSentences(text, bad);
+  return rest !== text.trim() && contentStems(rest).size >= 8 ? rest : undefined;
 }

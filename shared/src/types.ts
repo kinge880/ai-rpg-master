@@ -484,6 +484,8 @@ export interface CampaignPublicState {
 }
 
 export interface AdminXRayState {
+  /** Últimas cenas do Mestre, da mais nova para a mais antiga, com o caminho de cada uma. */
+  turns?: TurnTrace[];
   campaign: CampaignSummaryInfo;
   worldBible: string;
   narrativePlan: NarrativePlan;
@@ -552,4 +554,42 @@ export interface AIUsageLog {
   latencyMs: number;
   error?: string;
   createdAt: string;
+}
+
+/** Por que uma resposta do Mestre foi publicada, corrigida ou trocada. Só o anfitrião vê. */
+export type TurnOutcome = 'published' | 'rewritten' | 'trimmed' | 'replaced' | 'failed';
+
+export interface TurnTraceStep {
+  /** direcao: o Mestre decide com os segredos. narracao: o texto, sem eles. conferencia: a ficha. avaliacao: as regras de publicação. */
+  stage: 'direcao' | 'narracao' | 'reescrita' | 'conferencia' | 'avaliacao';
+  ms: number;
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  /** O que reprovou ou foi corrigido nesta etapa. */
+  notes?: string[];
+  text?: string;
+  error?: string;
+}
+
+export interface TurnTrace {
+  turnId: string;
+  campaignId: string;
+  startedAt: string;
+  ms: number;
+  audience: 'public' | 'private' | 'gm_only';
+  provider: string;
+  /** Muda quando o texto das instruções ou o formato do contexto muda. */
+  contextVersion: string;
+  /** O narrador recebeu um contexto sem segredos. */
+  isolated: boolean;
+  actions: string[];
+  intents: Array<{ actor?: string; action: string; target?: string; modality: string; certainty: number }>;
+  directives: string[];
+  tools: Array<{ name: string; args: Record<string, unknown>; committed: boolean; output: string }>;
+  steps: TurnTraceStep[];
+  reveals: string[];
+  outcome: TurnOutcome;
+  violations: string[];
+  eventId?: string;
 }

@@ -62,3 +62,6 @@ No painel, em **Mesas**, **Backup** baixa a mesa inteira e **Abrir backup** a tr
 npm.cmd test
 ```
 `npm.cmd run test:telas` abre as telas no Chrome, depois de `npm.cmd run build`. O GitHub roda tudo isso em cada pull request.
+
+### Qualidade do Mestre com IA de verdade
+O Evolution Loop joga situações completas com uma IA real, confere regras e segredos, dá notas com outra IA e compara duas versões. Veja [tests/evolution/README.md](tests/evolution/README.md). Na aba **Bastidores** do painel, **Como cada cena foi feita** mostra por que cada cena saiu, foi corrigida ou foi barrada.

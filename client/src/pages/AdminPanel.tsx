@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AdminXRayState, AIConfigPublic, CampaignPhase, CampaignStoryLink, CampaignSummaryInfo } from '@rpg/shared';
-import { Check, Copy, Download, EyeOff, Library, MonitorPlay, Pause, Play, Plus, Settings, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Copy, Download, EyeOff, Library, MonitorPlay, Pause, Play, Plus, Settings, Sparkles, Trash2, Upload } from 'lucide-react';
 import { useGameSocket } from '../hooks/useGameSocket';
 import { AudioControl, AudioInvite } from '../components/AudioControl';
 import { useSyncedScene } from '../hooks/useSyncedScene';
@@ -109,6 +109,17 @@ export const AdminPanel: React.FC = () => {
       say(errorText(err), 'err');
     }
   };
+  const openBackup = async (file: File) => {
+    let body: unknown;
+    try {
+      body = JSON.parse(await file.text());
+    } catch {
+      throw new Error('Este arquivo não é um backup de mesa.');
+    }
+    const restored = await api<CampaignSummaryInfo>('/api/admin/campaigns/restore', { method: 'POST', body });
+    say(`Mesa "${restored.title}" aberta na sala ${restored.roomCode}.`);
+    host.reload();
+  };
   const setPhase = (phase: CampaignPhase) =>
     attempt(async () => {
       await api(`/api/admin/campaigns/${selectedId}/phase`, { method: 'POST', body: { phase } });
@@ -168,7 +179,22 @@ export const AdminPanel: React.FC = () => {
           <>
             <div className="flex flex-wrap items-end justify-between gap-4">
               <h1 className="text-5xl">Suas mesas</h1>
-              <Link to="/explorar" className="btn btn-primary"><Plus className="size-4" /> Nova mesa</Link>
+              <div className="flex flex-wrap gap-2">
+                <label className="btn btn-quiet cursor-pointer focus-within:outline-2 focus-within:outline-lamp">
+                  <Upload className="size-4" /> Abrir backup
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void attempt(() => openBackup(file));
+                    }}
+                  />
+                </label>
+                <Link to="/explorar" className="btn btn-primary"><Plus className="size-4" /> Nova mesa</Link>
+              </div>
             </div>
             {aiConfig?.defaultProvider === 'mock' && (
               <div className="mt-5"><Notice>O Mestre está em modo de teste e repete respostas prontas. <button type="button" onClick={() => go('config')} className="-my-3 py-3 font-semibold text-lamp underline">Configurar uma IA</button></Notice></div>

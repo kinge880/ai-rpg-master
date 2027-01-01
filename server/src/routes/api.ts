@@ -317,15 +317,6 @@ export function registerApiRoutes(
     return authOptions.wiki.lintCampaign(db, id);
   });
 
-  fastify.get('/api/admin/campaigns/:id/backup', async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const campaign = db.getCampaignById(id);
-    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
-    const backup = db.exportCampaignBackup(id);
-    reply.header('Content-Disposition', `attachment; filename="rpg-backup-${campaign.roomCode}.json"`);
-    return backup;
-  });
-
   fastify.delete('/api/admin/campaigns/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
     if (!db.getCampaignById(id)) return reply.code(404).send({ error: 'Campanha não encontrada' });

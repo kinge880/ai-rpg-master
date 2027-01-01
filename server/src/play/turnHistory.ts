@@ -1,7 +1,7 @@
 import type { GameEvent } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 
-type Row = Record<string, string | number | null>;
+export type Row = Record<string, string | number | null>;
 
 interface Snapshot {
   tables: Record<Table, Row[]>;
@@ -13,7 +13,7 @@ interface Snapshot {
  * Tudo que uma rodada pode mudar. Jogadores e consumo de IA ficam de fora de propósito.
  * Cada SQL é fixo e preso à campanha. Uma coluna nova no banco faz a escrita falhar em vez de sumir calada.
  */
-const statements = (sql: GameDatabase['db']) => ({
+export const statements = (sql: GameDatabase['db']) => ({
   campaign_secrets: {
     read: sql.prepare('SELECT * FROM campaign_secrets WHERE campaign_id = ?'),
     clear: sql.prepare('DELETE FROM campaign_secrets WHERE campaign_id = ?'),
@@ -65,7 +65,7 @@ const statements = (sql: GameDatabase['db']) => ({
     write: sql.prepare('INSERT INTO campaign_settings (campaign_id, data_json) VALUES (:campaign_id, :data_json)'),
   },
 });
-type Table = keyof ReturnType<typeof statements>;
+export type Table = keyof ReturnType<typeof statements>;
 
 /**
  * Guarda como a mesa estava antes da última rodada, para desfazer ou pedir outra resposta sem deixar

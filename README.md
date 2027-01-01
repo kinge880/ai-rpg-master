@@ -54,8 +54,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\open-firewall.ps1
 8. Em **Criar**, dá para importar uma aventura em PDF ou texto, ou uma história baixada de outro computador. O PDF é lido no seu PC; o texto vai para a IA configurada.
 9. Ao encerrar a história, o Mestre escreve o epílogo. O livro da campanha em PDF fica em **Ajustes**, no celular, e no painel.
 
+## Guardar e recuperar uma mesa
+No painel, em **Mesas**, **Backup** baixa a mesa inteira e **Abrir backup** a traz de volta, mesmo depois de excluída. Abrir um backup nunca escreve por cima de uma mesa. O arquivo leva os segredos da história e o acesso dos celulares, então guarde só com você. As imagens ficam na pasta `data/media` deste computador e não vão no arquivo.
+
 ## Testes Automatizados
 ```powershell
 npm.cmd test
 ```
-O GitHub roda os mesmos testes em cada pull request.
+`npm.cmd run test:telas` abre as telas no Chrome, depois de `npm.cmd run build`. O GitHub roda tudo isso em cada pull request.

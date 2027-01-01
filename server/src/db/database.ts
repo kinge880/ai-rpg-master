@@ -445,7 +445,7 @@ export class GameDatabase {
     return this.getCampaignById(id)!;
   }
 
-  private generateRoomCode(): string {
+  public generateRoomCode(): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let code = '';
     for (let i = 0; i < 4; i++) {
@@ -1582,23 +1582,5 @@ export class GameDatabase {
         createdAt: r.created_at,
       };
     });
-  }
-
-  // --- Backup ---
-  public exportCampaignBackup(campaignId: string): Record<string, unknown> {
-    const cid = assertCampaignId(campaignId);
-    return {
-      exportedAt: new Date().toISOString(),
-      campaign: this.getCampaignById(cid),
-      secrets: this.getCampaignSecrets(cid),
-      players: this.listPlayers(cid),
-      characters: this.listCharacters(cid),
-      npcs: this.listNPCs(cid),
-      worldMap: this.getWorldMap(cid),
-      tacticalMap: this.getTacticalMap(cid),
-      combat: this.getCombat(cid),
-      events: this.listEvents(cid, 2000),
-      summaries: this.listMemorySummaries(cid, 50),
-    };
   }
 }

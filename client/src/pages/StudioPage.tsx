@@ -23,7 +23,7 @@ const EMPTY: Draft = {
 
 const SCENE_LABEL: Record<CoverScene, string> = {
   farol: 'Farol', castelo: 'Castelo', estacao: 'Estação espacial', sertao: 'Sertão', cidade: 'Cidade à noite', baile: 'Baile', mata: 'Mata', trem: 'Trem',
-  masmorra: 'Masmorra', mar: 'Mar e navio', neve: 'Neve', deserto: 'Deserto',
+  masmorra: 'Masmorra', escola: 'Escola de magia', loja: 'Loja na madrugada', mar: 'Mar e navio', neve: 'Neve', deserto: 'Deserto',
 };
 
 const Field: React.FC<{ id: string; label: string; hint?: string; children: React.ReactNode }> = ({ id, label, hint, children }) => (
@@ -255,7 +255,7 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
         <Field id="questions" label="Perguntas aos jogadores" hint="Até 4, uma por linha. As respostas entram na história de cada um."><textarea id="questions" rows={3} value={draft.questions.map((q) => q.prompt).join('\n')} onChange={(e) => set('questions', lines(e.target.value).map((prompt, i) => ({ id: `p${i + 1}`, prompt })))} className="field" /></Field>
       </Group>
 
-      <div className="fixed inset-x-0 bottom-16 z-20 border-t border-line bg-night pb-[env(safe-area-inset-bottom)] md:bottom-0">
+      <div className="fixed inset-x-0 bottom-[var(--bottom-nav)] z-20 border-t border-line bg-night md:bottom-0 md:pb-[env(safe-area-inset-bottom)]">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-end gap-3 px-4 py-3 sm:px-6">
           {error && <p role="alert" className="mr-auto text-sm text-ember">{error}</p>}
           <button type="button" onClick={onDiscard} className="btn btn-ghost">{storyId ? 'Cancelar' : 'Recomeçar'}</button>
@@ -300,6 +300,7 @@ export const StudioPage: React.FC<{ storyId?: string }> = ({ storyId }) => {
   if (!draft) return <IdeaStep initialIdea={query.get('ideia') ?? ''} onReady={(value, note) => {
     storage.write(DRAFT_KEY, JSON.stringify(value));
     setDraft({ value, note });
+    window.scrollTo(0, 0);
   }} />;
   return (
     <Editor
@@ -309,6 +310,7 @@ export const StudioPage: React.FC<{ storyId?: string }> = ({ storyId }) => {
         if (!window.confirm('Apagar este rascunho e começar outra história?')) return;
         localStorage.removeItem(DRAFT_KEY);
         setDraft(undefined);
+        window.scrollTo(0, 0);
       }}
     />
   );

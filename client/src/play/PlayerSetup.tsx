@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ARCHETYPES, type CampaignSummaryInfo, type RoomStoryInfo, type StoryHero } from '@rpg/shared';
 import { ArrowLeft, UserPlus } from 'lucide-react';
 import { CharacterCreator } from '../components/CharacterCreator';
@@ -24,6 +24,16 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
   const [custom, setCustom] = useState(false);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [sent, setSent] = useState(false);
+
+  // Ao trocar de etapa, a tela volta ao começo dela em vez de cair no meio do formulário.
+  const top = useRef<HTMLElement>(null);
+  const step = custom ? 'criar' : hero?.name;
+  const lastStep = useRef(step);
+  useEffect(() => {
+    if (lastStep.current === step) return;
+    lastStep.current = step;
+    top.current?.scrollIntoView();
+  }, [step]);
 
   // As respostas entram no passado do personagem, que o Mestre recebe.
   const withAnswers = (backstory = '') =>
@@ -54,14 +64,14 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
       <header className="relative isolate overflow-hidden">
         <CoverArt scene={room?.story?.coverScene ?? sceneForTheme(campaign.theme)} imageUrl={room?.story?.coverImageUrl} className="absolute inset-0 -z-10 size-full" />
         <div className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/75 to-night/30" />
-        <div className="mx-auto max-w-3xl px-5 pt-4 pb-8">
+        <div className="mx-auto max-w-3xl px-5 pt-[calc(1rem+var(--safe-top))] pb-8">
           <button type="button" onClick={onLeave} className="btn btn-ghost -ml-4"><ArrowLeft className="size-4" /> Sair</button>
-          <h1 className="mt-16 text-4xl leading-none sm:text-5xl">{campaign.title}</h1>
+          <h1 className="mt-8 text-4xl sm:mt-16 leading-none sm:text-5xl">{campaign.title}</h1>
           {campaign.publicBriefing && <p className="mt-3 max-w-[60ch] font-story text-slate-200">{campaign.publicBriefing}</p>}
         </div>
       </header>
 
-      <main className="mx-auto max-w-3xl space-y-8 px-5">
+      <main ref={top} className="mx-auto max-w-3xl scroll-mt-6 space-y-8 px-5">
         {choosing && (
           <>
             <h2 className="text-3xl">Quem é você?</h2>
@@ -133,8 +143,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, onCrea
               <h2 className="text-3xl">Seu personagem</h2>
               {(ready.length > 0 || mine.length > 0) && <button type="button" onClick={() => setCustom(false)} className="btn btn-ghost -ml-4">Escolher da lista</button>}
             </div>
-            {questionFields}
-            <CharacterCreator campaignSummary={campaign} onCreate={create} />
+            <CharacterCreator campaignSummary={campaign} onCreate={create}>{questionFields}</CharacterCreator>
           </>
         )}
       </main>

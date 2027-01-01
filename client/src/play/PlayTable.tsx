@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
-import { ArrowLeft, BookOpen, Flag, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Flag, Heart, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X, Zap } from 'lucide-react';
 import { CharacterSheet } from '../components/CharacterSheet';
 import { TacticalMap } from '../components/TacticalMap';
 import { WorldMap } from '../components/WorldMap';
@@ -35,6 +35,7 @@ export interface PlayActions {
   raiseAttribute: (attribute: AttributeKey) => void;
   undoTurn: () => void;
   retryTurn: () => void;
+  trySceneAgain: () => void;
   askMaster: (text: string) => Promise<{ answer?: string; error?: string }>;
 }
 
@@ -80,9 +81,10 @@ function useNews(roomCode: string, open: Panel | null, signs: Partial<Record<Pan
   return (panel: Panel) => signs[panel] !== undefined && signs[panel] !== seen[panel];
 }
 
-const Vital: React.FC<{ label: string; value: number; max: number; tone: string }> = ({ label, value, max, tone }) => (
+const Vital: React.FC<{ label: string; value: number; max: number; tone: string; icon?: React.ReactNode }> = ({ label, value, max, tone, icon }) => (
   <span className="flex items-center gap-1.5 text-sm tabular-nums">
-    <span className="h-1.5 w-7 overflow-hidden rounded-full bg-line sm:w-20"><span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100))}%` }} /></span>
+    {icon}
+    <span className="h-1.5 w-5 overflow-hidden rounded-full bg-line sm:w-20"><span className={`block h-full rounded-full ${tone}`} style={{ width: `${Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100))}%` }} /></span>
     <span><span className="sr-only">{label} </span>{value}/{max}</span>
   </span>
 );
@@ -102,6 +104,20 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
   const [panel, setPanel] = useState<Panel | null>(() => (isWide() ? 'ficha' : null));
   const [draft, setDraft] = useState('');
   const [shownRoll, setShownRoll] = useState<DiceRollResult | null>(null);
+  // Enquanto o dado gira, a história não pode entregar o resultado: guarda o último evento de antes da rolagem.
+  const [beforeRoll, setBeforeRoll] = useState<string>();
+  const roll: PlayActions['rollDice'] = (payload) => {
+    setShownRoll(null);
+    setBeforeRoll(state.events[state.events.length - 1]?.id);
+    actions.rollDice(payload);
+  };
+  useEffect(() => {
+    if (!beforeRoll) return;
+    const giveUp = setTimeout(() => setBeforeRoll(undefined), 6000);
+    return () => clearTimeout(giveUp);
+  }, [beforeRoll]);
+  const rollStart = beforeRoll ? state.events.findIndex((e) => e.id === beforeRoll) : -1;
+  const events = rollStart < 0 ? state.events : state.events.filter((e, i) => i <= rollStart || (e.type !== 'roll_result' && e.type !== 'system'));
   const reading = useReading();
   const voice = useVoiceNarrator();
 
@@ -136,10 +152,28 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
     return () => window.removeEventListener('keydown', close);
   }, []);
 
+  // No celular o painel cobre a história, então o botão voltar do aparelho fecha o painel em vez de sair da mesa.
+  const covering = Boolean(panel) && !isWide();
+  useEffect(() => {
+    if (!covering) return;
+    window.history.pushState({ panel: true }, '');
+    const back = () => setPanel(null);
+    window.addEventListener('popstate', back);
+    return () => {
+      window.removeEventListener('popstate', back);
+      if (window.history.state?.panel) window.history.back();
+    };
+  }, [covering]);
+
   const compose = (text: string) => {
     setDraft(text);
     if (!isWide()) setPanel(null);
   };
+
+  // Habilidade de dano já sai com o alvo, quando só há um de pé.
+  const foes = inCombat ? (state.tacticalMap?.tokens ?? []).filter((t) => t.kind === 'enemy' && t.status !== 'down') : [];
+  const aim = (name: string) =>
+    foes.length > 0 && me?.abilities.some((a) => a.name === name && a.damageDice) ? ` contra ${foes.length === 1 ? foes[0].name : ''}` : '';
 
   const quests = state.quests ?? [];
   const hasNews = useNews(state.campaign.roomCode, panel, {
@@ -166,16 +200,16 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
   const waitingStart = state.campaign.phase !== 'active';
 
   return (
-    <div className={`group/mesa grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] lg:grid-rows-[auto_minmax(0,1fr)] ${panel ? 'lg:grid-cols-[minmax(0,1fr)_25rem]' : ''}`}>
-      <header className="col-span-full flex h-16 items-center gap-2 border-b border-line bg-night px-2 sm:px-4">
+    <div className={`group/mesa grid h-dvh [--tabs:3.5rem] [--top-bar:calc(4rem+var(--safe-top))] short:[--tabs:2.5rem] short:[--top-bar:calc(3rem+var(--safe-top))] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] lg:grid-rows-[auto_minmax(0,1fr)] ${panel ? 'lg:grid-cols-[minmax(0,1fr)_25rem]' : ''}`}>
+      <header className="col-span-full flex h-(--top-bar) items-center gap-1 border-b border-line bg-night px-1 pt-(--safe-top) sm:gap-2 sm:px-4">
         <button type="button" onClick={onLeave} aria-label="Sair da mesa" className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-400 hover:text-white"><ArrowLeft className="size-5" /></button>
         <div className="min-w-0 flex-1">
           <p className="truncate font-display text-lg leading-tight font-semibold sm:text-xl">{state.campaign.title}</p>
           {me && (
-            <button type="button" onClick={() => setPanel('ficha')} className="flex items-center gap-3 text-slate-300 sm:gap-4">
+            <button type="button" onClick={() => setPanel('ficha')} className="-mb-2.5 flex items-center gap-3 pb-2.5 text-slate-300 sm:gap-4">
               <span className="hidden text-sm sm:inline">{me.name}</span>
-              <Vital label="Vida" value={me.hpCurrent} max={me.hpMax} tone="bg-ember" />
-              <Vital label="Energia" value={me.peCurrent} max={me.peMax} tone="bg-sky-400" />
+              <Vital label="Vida" value={me.hpCurrent} max={me.hpMax} tone="bg-ember" icon={<Heart className="size-3.5 fill-current text-ember" aria-hidden="true" />} />
+              <Vital label="Energia" value={me.peCurrent} max={me.peMax} tone="bg-sky-400" icon={<Zap className="size-3.5 fill-current text-sky-400" aria-hidden="true" />} />
             </button>
           )}
         </div>
@@ -208,7 +242,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
         style={{ '--story-size': reading.fontSize } as React.CSSProperties}
       >
         <Chronicle
-          events={state.events}
+          events={events}
           sceneTitle={state.campaign.currentScene}
           sceneImageUrl={state.campaign.sceneImageUrl}
           cover={cover}
@@ -218,6 +252,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
           onUndo={canRevert ? undo : undefined}
           onRetry={canRevert ? actions.retryTurn : undefined}
           levelAction={levelAction}
+          failed={state.gmFailed}
           onListen={(ev) => {
             if (voice.speakingId !== ev.id) voice.speak(ev, { campaignId: state.campaign.id });
             else if (voice.status === 'paused') voice.resume();
@@ -225,6 +260,13 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
             else voice.stop();
           }}
         >
+          {state.gmFailed && !gmTyping && (
+            <div role="alert" className="rounded-xl border border-ember/60 bg-night p-4 text-slate-100">
+              <p className="font-semibold">O Mestre não conseguiu responder</p>
+              <p className="mt-1 text-sm text-slate-300">Nada se perdeu: o que vocês fizeram continua valendo. Se acontecer de novo, o anfitrião pode testar a conexão da IA no painel.</p>
+              <button type="button" disabled={!connected} onClick={actions.trySceneAgain} className="btn btn-primary mt-3">Tentar de novo</button>
+            </div>
+          )}
           {choices.length > 0 && (
             <div role="group" aria-label="Ações sugeridas" className="space-y-2">
               {choices.map((c) => (
@@ -237,7 +279,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
           <div className="mx-auto max-w-[46rem]">
             {errorMsg && <p role="alert" className="mx-4 mt-3 rounded-lg bg-ember/15 px-3 py-2 text-sm">{errorMsg}</p>}
             <AudioInvite narration={latestNarration} campaignId={state.campaign.id} />
-            {state.activeAIProvider === 'mock' && <p className="px-4 pt-3 text-sm text-slate-400">Modo de teste: sem IA configurada, o Mestre repete respostas prontas.</p>}
+            {state.activeAIProvider === 'mock' && <p className="px-4 pt-2 text-sm text-slate-400 short:hidden">Modo de teste: respostas prontas, sem IA.</p>}
             <ThemeVote state={state} onVote={actions.voteTheme} onSubmit={actions.submitNewTheme} />
             {shownRoll || (withDice && pending) ? (
               <RollStage
@@ -246,10 +288,8 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 result={shownRoll}
                 character={me}
                 connected={connected}
-                onRoll={(requestId) => {
-                  setShownRoll(null);
-                  actions.rollDice({ requestId });
-                }}
+                onRoll={(requestId) => roll({ requestId })}
+                onReveal={() => setBeforeRoll(undefined)}
                 onDone={() => setShownRoll(null)}
               />
             ) : (
@@ -257,7 +297,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 draft={draft}
                 onDraft={setDraft}
                 onSend={actions.sendAction}
-                onFreeRoll={withDice ? actions.rollDice : undefined}
+                onFreeRoll={withDice ? roll : undefined}
                 onAsk={actions.askMaster}
                 onTalk={state.players.length > 1 ? actions.tableTalk : undefined}
                 awaitedDice={awaitedDice}
@@ -287,7 +327,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
       {panel && (
         <aside
           aria-label={PANELS.find((p) => p.id === panel)?.label}
-          className="flex min-h-0 flex-col border-line bg-night max-lg:fixed max-lg:inset-x-0 max-lg:top-16 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] max-lg:z-40 lg:border-l"
+          className="flex min-h-0 flex-col border-line bg-night max-lg:fixed max-lg:inset-x-0 max-lg:top-(--top-bar) max-lg:bottom-[calc(var(--tabs)+env(safe-area-inset-bottom))] max-lg:z-40 lg:border-l"
         >
           <div className="flex items-center justify-between px-5 pt-4 pb-2">
             <h2 className="text-2xl">{PANELS.find((p) => p.id === panel)?.label}</h2>
@@ -299,7 +339,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 <CharacterSheet
                   character={me}
                   onChangeStance={withDice && inCombat ? actions.setStance : undefined}
-                  onUse={(name) => compose(`Uso ${name}`)}
+                  onUse={(name) => compose(`Uso ${name}${aim(name)}`)}
                   onEquip={actions.equipItem}
                   onDrop={actions.dropItem}
                   onRaise={actions.raiseAttribute}
@@ -358,7 +398,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                     Ler cada cena em voz alta
                     <span className="text-lamp">{voice.enabled ? 'Ligado' : 'Desligado'}</span>
                   </button>
-                  <p className="mt-1.5 text-sm text-slate-400">O mesmo botão de som do topo. Vale para todas as suas mesas neste aparelho.</p>
+                  <p className="mt-1.5 text-sm text-slate-400">É o mesmo botão de som do topo. Vale para todas as suas mesas neste aparelho.</p>
                   <label className="mt-4 flex items-center justify-between gap-4">Volume
                     <input type="range" min={0} max={1} step={0.05} value={voice.volume} onChange={(e) => voice.setVolume(Number(e.target.value))} className="w-40 accent-lamp" />
                   </label>
@@ -366,7 +406,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 <section>
                   <h3 className="text-xl">Mesa</h3>
                   <p className="mt-2 text-sm text-slate-300">Sala {state.campaign.roomCode}, {withDice ? 'modo RPG' : 'modo história'}.</p>
-                  {!state.themeVote && <button type="button" onClick={actions.startThemeVote} className="btn btn-quiet mt-3 w-full">Propor outra história ao grupo</button>}
+                  {!state.themeVote && <button type="button" onClick={actions.startThemeVote} className="btn btn-quiet mt-3 w-full">{state.players.length > 1 ? 'Propor outra história ao grupo' : 'Trocar de história'}</button>}
                 </section>
               </div>
             )}
@@ -374,12 +414,12 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
         </aside>
       )}
 
-      {/* No celular, tudo fica ao alcance do polegar e some enquanto se digita. */}
-      <nav aria-label="Painéis" className="grid grid-cols-5 border-t border-line bg-night pb-[env(safe-area-inset-bottom)] group-has-[textarea:focus]/mesa:hidden lg:hidden">
-        <button type="button" aria-pressed={!panel} onClick={() => setPanel(null)} className="tab-item"><ScrollText className="size-5" /> História</button>
+      {/* No celular, tudo fica ao alcance do polegar e some com o teclado aberto: no Android a tela encolhe; no iPhone, só o foco avisa. */}
+      <nav aria-label="Painéis" className="grid grid-cols-5 border-t border-line bg-night pb-[env(safe-area-inset-bottom)] [@media(max-height:600px)]:group-has-[textarea:focus]/mesa:hidden supports-[-webkit-touch-callout:none]:group-has-[textarea:focus]/mesa:hidden lg:hidden">
+        <button type="button" aria-pressed={!panel} onClick={() => setPanel(null)} className="tab-item"><ScrollText className="size-5" /> <span className="short:sr-only">História</span></button>
         {PANELS.filter((p) => p.id !== 'ajustes').map(({ id, label, icon: Icon }) => (
           <button key={id} type="button" aria-pressed={panel === id} onClick={() => setPanel(id)} className="tab-item relative">
-            <Icon className="size-5" /> {label}
+            <Icon className="size-5" /> <span className="short:sr-only">{label}</span>
             {marked(id) && <span className="absolute top-1.5 left-1/2 ml-2.5 size-2 rounded-full bg-ember"><span className="sr-only">Novidade</span></span>}
           </button>
         ))}

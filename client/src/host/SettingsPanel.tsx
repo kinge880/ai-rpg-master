@@ -44,11 +44,11 @@ const LOCAL_VOICE_HELP: Record<LocalVoiceStatus['state'], string> = {
 };
 
 const PROVIDER_META: Array<{ id: AIProviderName; label: string; subtitle: string }> = [
-  { id: 'nvidia', label: 'NVIDIA NIM', subtitle: 'Pool + Proxy CF' },
-  { id: 'anthropic', label: 'Claude', subtitle: 'Anthropic Pro' },
-  { id: 'gemini', label: 'Gemini', subtitle: 'Google AI' },
-  { id: 'openai', label: 'OpenAI', subtitle: 'GPT / Local' },
-  { id: 'mock', label: 'Mock', subtitle: 'Offline' },
+  { id: 'nvidia', label: 'NVIDIA NIM', subtitle: 'Grátis, várias chaves' },
+  { id: 'anthropic', label: 'Claude', subtitle: 'Da Anthropic' },
+  { id: 'gemini', label: 'Gemini', subtitle: 'Do Google' },
+  { id: 'openai', label: 'OpenAI', subtitle: 'GPT ou IA local' },
+  { id: 'mock', label: 'Modo de teste', subtitle: 'Sem IA' },
 ];
 
 interface SettingsPanelProps {
@@ -176,13 +176,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
         fastModel: chosen.fast,
       }),
     });
+    if (!res.ok) {
+      const failure = (await res.json().catch(() => ({}))) as { error?: string };
+      showBanner(failure.error || 'Não foi possível salvar. Tente de novo.', 'err');
+      return;
+    }
     const updated = (await res.json()) as AIConfigPublic;
     setAiConfig(updated);
     onSaved(updated);
     setMasterModel(updated.masterModel);
     setFastModel(updated.fastModel);
     setAiTestResult(null);
-    showBanner(`Provedor alterado para ${provider.toUpperCase()} (${updated.masterModel}). Memória preservada!`);
+    showBanner(provider === 'mock' ? 'Modo de teste ligado.' : `${PROVIDER_META.find((p) => p.id === provider)?.label} agora é o Mestre. Confira a chave e teste a conexão.`);
   };
 
   const handleSaveConfig = async (e?: React.FormEvent) => {
@@ -207,13 +212,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
         anthropicKey: anthropicKey || undefined,
       }),
     });
+    if (!res.ok) {
+      const failure = (await res.json().catch(() => ({}))) as { error?: string };
+      showBanner(failure.error || 'Não foi possível salvar. Tente de novo.', 'err');
+      return;
+    }
     const updated = (await res.json()) as AIConfigPublic;
     setAiConfig(updated);
     onSaved(updated);
     setOpenaiKey('');
     setGeminiKey('');
     setAnthropicKey('');
-    showBanner('Configurações salvas com segurança no servidor.');
+    showBanner('Configurações salvas.');
   };
 
   const activeProvider: AIProviderName = aiConfig?.defaultProvider || 'nvidia';
@@ -230,12 +240,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
   return (
             <div className="space-y-5">
               {/* Sub-tabs */}
-              <div className="inline-flex flex-wrap bg-panel border border-slate-800 rounded-xl p-1 gap-1">
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-panel p-1 sm:inline-flex">
                 {[
-                  { id: 'ia' as SettingsSubTab, label: 'Inteligência Artificial', icon: Cpu },
-                  { id: 'images' as SettingsSubTab, label: 'Imagens & Retratos', icon: ImageIcon },
-                  { id: 'voice' as SettingsSubTab, label: 'Voz (Narração)', icon: Volume2 },
-                  { id: 'logs' as SettingsSubTab, label: 'Consumo & Logs', icon: Activity },
+                  { id: 'ia' as SettingsSubTab, label: 'Mestre', icon: Cpu },
+                  { id: 'images' as SettingsSubTab, label: 'Imagens', icon: ImageIcon },
+                  { id: 'voice' as SettingsSubTab, label: 'Voz', icon: Volume2 },
+                  { id: 'logs' as SettingsSubTab, label: 'Consumo', icon: Activity },
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = settingsTab === tab.id;
@@ -243,8 +253,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     <button
                       key={tab.id}
                       onClick={() => setSettingsTab(tab.id)}
-                      className={`px-3.5 py-2 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition ${
-                        active ? 'bg-lamp text-night' : 'text-slate-400 hover:text-white'
+                      type="button"
+                      aria-pressed={active}
+                      className={`min-h-11 px-3.5 rounded-lg text-sm font-semibold flex items-center justify-center gap-1.5 transition ${
+                        active ? 'bg-lamp text-night' : 'text-slate-300 hover:text-white'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -269,7 +281,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           className={`rounded-xl p-3 border text-left transition ${
                             active
                               ? 'bg-lamp/15 border-lamp text-white'
-                              : 'bg-panel border-slate-800 text-slate-400 hover:border-slate-700 hover:text-white'
+                              : 'bg-panel border-line text-slate-200 hover:border-slate-500 hover:text-white'
                           }`}
                         >
                           <div className="flex items-center justify-between">
@@ -285,16 +297,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                   {/* Contextual Form for ONLY the Selected Provider */}
                   <form
                     onSubmit={handleSaveConfig}
-                    className="rounded-2xl bg-panel border border-slate-800 p-5 space-y-4"
+                    className="rounded-2xl bg-panel border border-line p-5 space-y-4"
                   >
                     {/* Header + Status Badges */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-line">
                       <div>
-                        <h3 className="text-sm font-bold text-lamp-soft">
-                          Configuração — {PROVIDER_META.find((p) => p.id === activeProvider)?.label}
+                        <h3 className="text-xl">
+                          {PROVIDER_META.find((p) => p.id === activeProvider)?.label}
                         </h3>
                         <p className="text-sm text-slate-400">
-                          A memória estruturada da campanha é preservada ao trocar de provedor.
+                          Trocar de IA não apaga nada das suas mesas.
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -304,10 +316,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               className={`px-2.5 py-1 rounded-full text-sm font-semibold border ${
                                 isCloudflareProxy
                                   ? 'bg-sky-950/50 border-sky-500/40 text-sky-300'
-                                  : 'bg-slate-900 border-slate-700 text-slate-300'
+                                  : 'bg-slate-900 border-line text-slate-300'
                               }`}
                             >
-                              {isCloudflareProxy ? 'Proxy Cloudflare Ativo' : 'Endpoint Direto NVIDIA'}
+                              {isCloudflareProxy ? 'Por um proxy' : 'Direto na NVIDIA'}
                             </span>
                             <button
                               type="button"
@@ -327,10 +339,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                   setLoadingModels(false);
                                 }
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-night border border-emerald-500/40 text-sm text-emerald-300 hover:text-white flex items-center gap-1"
+                              className="btn btn-quiet px-3"
                             >
                               <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
-                              Atualizar Modelos NIM
+                              Buscar mais modelos
                             </button>
                           </>
                         )}
@@ -353,18 +365,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                 setLoadingModels(false);
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-night border border-slate-700 text-sm text-slate-300 hover:text-white flex items-center gap-1"
+                            className="btn btn-quiet px-3"
                           >
                             <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
-                            Listar Modelos Gemini
+                            Buscar mais modelos
                           </button>
                         )}
                       </div>
                     </div>
 
                     {activeProvider === 'mock' ? (
-                      <div className="rounded-xl bg-night border border-slate-800 p-4 text-sm text-slate-300">
-                        Modo <strong>Mock Offline</strong> ativo. Ideal para testar a interface sem gastar API, mas as respostas são simuladas. Selecione NVIDIA NIM, Claude ou Gemini acima para jogar com IA real.
+                      <div className="rounded-xl bg-night border border-line p-4 text-sm text-slate-300">
+                        O Mestre repete respostas prontas. Serve para conhecer as telas sem gastar nada. Para jogar de verdade, escolha uma das IAs acima e informe a sua chave.
                       </div>
                     ) : (
                       <>
@@ -372,12 +384,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           <div>
                             <label className="text-sm text-slate-400 block mb-1">
-                              Modelo Mestre (Narrativa)
+                              Modelo que narra
                             </label>
                             <select
+                              aria-label="Modelo que narra"
                               value={masterModel}
                               onChange={(e) => setMasterModel(e.target.value)}
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white mb-1.5"
+                              className="field mb-1.5"
                             >
                               {activeProvider === 'nvidia' && (
                                 <>
@@ -430,21 +443,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             </select>
                             <input
                               type="text"
+                              aria-label="Modelo que narra"
                               value={masterModel}
                               onChange={(e) => setMasterModel(e.target.value)}
                               placeholder="Ou digite um ID de modelo customizado"
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-300"
+                              className="field"
                             />
                           </div>
 
                           <div>
                             <label className="text-sm text-slate-400 block mb-1">
-                              Modelo Rápido (Resumos & Sugestões)
+                              Modelo rápido, para resumos e sugestões
                             </label>
                             <select
+                              aria-label="Modelo rápido"
                               value={fastModel}
                               onChange={(e) => setFastModel(e.target.value)}
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white mb-1.5"
+                              className="field mb-1.5"
                             >
                               {activeProvider === 'nvidia' && (
                                 <>
@@ -478,10 +493,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             </select>
                             <input
                               type="text"
+                              aria-label="Modelo rápido"
                               value={fastModel}
                               onChange={(e) => setFastModel(e.target.value)}
                               placeholder="Ou digite um ID de modelo customizado"
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-slate-300"
+                              className="field"
                             />
                           </div>
                         </div>
@@ -490,13 +506,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         {activeProvider === 'nvidia' && (
                           <div>
                             <label className="text-sm text-slate-400 block mb-1">
-                              Base URL / Proxy Cloudflare (aplicada a todas as chaves do pool)
+                              Endereço da API (ou do seu proxy), para todas as chaves
                             </label>
                             <input
                               type="text"
+                              aria-label="Endereço da API da NVIDIA"
                               value={nvidiaBaseUrl}
                               onChange={(e) => setNvidiaBaseUrl(e.target.value)}
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono"
+                              className="field font-mono"
                             />
                           </div>
                         )}
@@ -504,7 +521,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         {activeProvider === 'anthropic' && (
                           <div>
                             <label className="text-sm text-slate-400 flex items-center justify-between mb-1">
-                              <span>Anthropic (Claude) API Key</span>
+                              <span>Chave da Anthropic</span>
                               {aiConfig?.hasAnthropicKey && (
                                 <span className="text-sm font-semibold text-emerald-400">
                                   ✓ Salva ({aiConfig.anthropicKeyMask})
@@ -513,12 +530,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             </label>
                             <input
                               type="password"
+                              aria-label="Chave da Anthropic"
                               value={anthropicKey}
                               onChange={(e) => setAnthropicKey(e.target.value)}
                               placeholder={
                                 aiConfig?.hasAnthropicKey ? 'Chave salva — digite apenas para trocar' : 'sk-ant-...'
                               }
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                              className="field"
                             />
                           </div>
                         )}
@@ -526,7 +544,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         {activeProvider === 'gemini' && (
                           <div>
                             <label className="text-sm text-slate-400 flex items-center justify-between mb-1">
-                              <span>Google Gemini API Key</span>
+                              <span>Chave do Gemini</span>
                               {aiConfig?.hasGeminiKey && (
                                 <span className="text-sm font-semibold text-emerald-400">
                                   ✓ Salva ({aiConfig.geminiKeyMask})
@@ -535,12 +553,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             </label>
                             <input
                               type="password"
+                              aria-label="Chave do Gemini"
                               value={geminiKey}
                               onChange={(e) => setGeminiKey(e.target.value)}
                               placeholder={
                                 aiConfig?.hasGeminiKey ? 'Chave salva — digite apenas para trocar' : 'AIza...'
                               }
-                              className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                              className="field"
                             />
                           </div>
                         )}
@@ -549,7 +568,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
                               <label className="text-sm text-slate-400 flex items-center justify-between mb-1">
-                                <span>OpenAI API Key</span>
+                                <span>Chave da OpenAI</span>
                                 {aiConfig?.hasOpenAIKey && (
                                   <span className="text-sm font-semibold text-emerald-400">
                                     ✓ Salva ({aiConfig.openAIKeyMask})
@@ -558,23 +577,25 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               </label>
                               <input
                                 type="password"
-                                value={openaiKey}
+                                aria-label="Chave da OpenAI"
+                              value={openaiKey}
                                 onChange={(e) => setOpenaiKey(e.target.value)}
                                 placeholder={
                                   aiConfig?.hasOpenAIKey ? 'Chave salva — digite apenas para trocar' : 'sk-...'
                                 }
-                                className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                className="field"
                               />
                             </div>
                             <div>
                               <label className="text-sm text-slate-400 block mb-1">
-                                Base URL (OpenAI ou Ollama local)
+                                Endereço da API (OpenAI ou Ollama local)
                               </label>
                               <input
                                 type="text"
-                                value={openaiBaseUrl}
+                                aria-label="Endereço da API"
+                              value={openaiBaseUrl}
                                 onChange={(e) => setOpenaiBaseUrl(e.target.value)}
-                                className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white font-mono"
+                                className="field font-mono"
                               />
                             </div>
                           </div>
@@ -586,9 +607,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     <div className="flex flex-wrap items-center gap-3 pt-2">
                       <button
                         type="submit"
-                        className="px-4 py-2 rounded-xl bg-lamp hover:bg-lamp-soft text-night font-bold text-sm"
+                        className="btn btn-primary"
                       >
-                        Salvar Configurações
+                        Salvar
                       </button>
                       <button
                         type="button"
@@ -607,9 +628,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             setTestingAI(false);
                           }
                         }}
-                        className="px-4 py-2 rounded-xl bg-raised hover:bg-line border border-lamp/40 text-lamp-soft font-bold text-sm"
+                        className="btn btn-quiet"
                       >
-                        {testingAI ? 'Testando...' : 'Testar Conexão'}
+                        {testingAI ? 'Testando…' : 'Testar conexão'}
                       </button>
                     </div>
 
@@ -637,33 +658,33 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
 
                   {/* NVIDIA NIM Rotation Pool (only shown when NVIDIA is selected) */}
                   {activeProvider === 'nvidia' && (
-                    <div className="rounded-2xl bg-panel border border-emerald-500/30 p-5 space-y-4">
+                    <div className="rounded-2xl bg-panel border border-line p-5 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <h3 className="text-sm font-bold text-emerald-300">
-                            Pool de Rotação NVIDIA NIM ({activePoolKeys} ativas / {keyPool.length} total)
+                          <h3 className="text-xl">
+                            Chaves da NVIDIA ({activePoolKeys} de {keyPool.length} em uso)
                           </h3>
                           <p className="text-sm text-slate-400">
-                            Round-robin automático com cooldown em 429 e failover imediato entre chaves.
+                            O jogo alterna entre elas e pula a que atingir o limite.
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => setShowAddKeys((v) => !v)}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-sm font-semibold flex items-center gap-1"
+                          className="btn btn-quiet"
                         >
-                          <Plus className="w-3.5 h-3.5" /> {showAddKeys ? 'Fechar' : 'Adicionar Chaves'}
+                          <Plus className="w-3.5 h-3.5" /> {showAddKeys ? 'Fechar' : 'Adicionar chaves'}
                         </button>
                       </div>
 
                       {showAddKeys && (
-                        <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-start bg-night p-3 rounded-xl border border-slate-800">
+                        <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-start bg-night p-3 rounded-xl border border-line">
                           <textarea
                             rows={2}
                             value={newPoolKeys}
                             onChange={(e) => setNewPoolKeys(e.target.value)}
-                            placeholder="Cole chaves NVIDIA NIM (nvapi-...) separadas por linha ou vírgula..."
-                            className="flex-1 bg-panel border border-slate-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-emerald-400"
+                            placeholder="Cole as chaves (nvapi-...), uma por linha"
+                            className="field"
                           />
                           <button
                             type="button"
@@ -682,9 +703,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                 showBanner(`${d.addedCount} chave(s) NVIDIA NIM adicionada(s) ao pool!`);
                               }
                             }}
-                            className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shrink-0"
+                            className="btn btn-primary shrink-0"
                           >
-                            Salvar no Pool
+                            Salvar chaves
                           </button>
                         </div>
                       )}
@@ -696,7 +717,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           return (
                             <div
                               key={item.id}
-                              className="rounded-xl bg-night border border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm"
+                              className="rounded-xl bg-night border border-line px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <span
@@ -711,7 +732,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                 <div className="min-w-0">
                                   <div className="font-semibold text-white truncate">{item.label}</div>
                                   <div className="text-sm text-slate-400 font-mono">
-                                    {item.keyMask} · Req: {item.totalRequests} · Err: {item.totalErrors}
+                                    {item.keyMask} {item.totalRequests} pedidos, {item.totalErrors} erros
                                   </div>
                                 </div>
                               </div>
@@ -726,7 +747,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                     });
                                     if (r.ok) setKeyPool((await r.json()).pool || []);
                                   }}
-                                  className="px-2 py-1 rounded bg-raised hover:bg-line text-sm text-slate-300"
+                                  className="btn btn-ghost px-3"
                                 >
                                   {item.active ? 'Pausar' : 'Ativar'}
                                 </button>
@@ -738,7 +759,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                                     });
                                     if (r.ok) setKeyPool((await r.json()).pool || []);
                                   }}
-                                  className="px-2 py-1 rounded bg-rose-950/60 hover:bg-rose-900/60 text-sm text-rose-300"
+                                  className="btn btn-danger px-3"
                                 >
                                   Remover
                                 </button>
@@ -754,9 +775,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
 
               {/* SUB-TAB 4.2: IMAGENS */}
               {settingsTab === 'images' && (
-                <div className="rounded-2xl bg-panel border border-slate-800 p-5 space-y-5">
+                <div className="rounded-2xl bg-panel border border-line p-5 space-y-5">
                   <div>
-                    <h3 className="text-sm font-bold text-lamp-soft">Gerador de Cenas & Retratos</h3>
+                    <h3 className="text-xl">Cenas e retratos</h3>
                     <p className="text-sm text-slate-400">
                       Escolha como as ilustrações de personagens e cenas são geradas durante a campanha.
                     </p>
@@ -768,17 +789,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         {
                           id: 'pollinations',
                           title: 'Pollinations.ai',
-                          desc: 'Nuvem grátis, zero configuração',
+                          desc: 'Na nuvem, grátis, sem configurar nada',
                         },
                         {
                           id: 'comfyui',
-                          title: 'ComfyUI Local',
-                          desc: 'Sua GPU RTX 3060 (porta 8188)',
+                          title: 'ComfyUI',
+                          desc: 'Na sua placa de vídeo (porta 8188)',
                         },
                         {
                           id: 'off',
                           title: 'Desligado',
-                          desc: 'Sem geração automática de imagens',
+                          desc: 'Só os desenhos das capas',
                         },
                       ] as const
                     ).map((opt) => (
@@ -789,7 +810,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         className={`rounded-xl p-3.5 border text-left transition ${
                           imageProvider === opt.id
                             ? 'bg-lamp/15 border-lamp text-white'
-                            : 'bg-night border-slate-800 text-slate-400 hover:border-slate-700'
+                            : 'bg-night border-line text-slate-200 hover:border-slate-500'
                         }`}
                       >
                         <div className="text-sm font-bold">{opt.title}</div>
@@ -799,7 +820,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                   </div>
 
                   {imageProvider === 'comfyui' && (
-                    <div className="rounded-xl bg-night border border-slate-800 p-4 space-y-3">
+                    <div className="rounded-xl bg-night border border-line p-4 space-y-3">
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-semibold text-slate-300">Conexão ComfyUI Local</span>
                         <button
@@ -808,7 +829,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                             const r = await hostFetch('/api/admin/comfyui/status');
                             setComfyStatus(await r.json());
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-raised border border-slate-700 text-sm text-slate-200"
+                          className="btn btn-quiet px-3"
                         >
                           Testar ComfyUI
                         </button>
@@ -828,19 +849,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           <label className="text-sm text-slate-400 block mb-1">URL do ComfyUI</label>
                           <input
                             type="text"
-                            value={comfyuiUrl}
+                            aria-label="Endereço do ComfyUI"
+                              value={comfyuiUrl}
                             onChange={(e) => setComfyuiUrl(e.target.value)}
-                            className="w-full bg-panel border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                            className="field"
                           />
                         </div>
                         <div>
                           <label className="text-sm text-slate-400 block mb-1">Checkpoint</label>
                           <input
                             type="text"
-                            value={comfyuiCheckpoint}
+                            aria-label="Modelo do ComfyUI"
+                              value={comfyuiCheckpoint}
                             onChange={(e) => setComfyuiCheckpoint(e.target.value)}
                             placeholder="Opcional (ex: dreamshaper_8.safetensors)"
-                            className="w-full bg-panel border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                            className="field"
                           />
                         </div>
                       </div>
@@ -851,9 +874,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     <button
                       type="button"
                       onClick={() => handleSaveConfig()}
-                      className="px-4 py-2 rounded-xl bg-lamp hover:bg-lamp-soft text-night font-bold text-sm"
+                      className="btn btn-primary"
                     >
-                      Salvar Config. de Imagem
+                      Salvar
                     </button>
                     <button
                       type="button"
@@ -872,9 +895,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                           setTestingImg(false);
                         }
                       }}
-                      className="px-4 py-2 rounded-xl bg-raised border border-lamp/40 text-sm font-semibold text-lamp-soft"
+                      className="btn btn-quiet"
                     >
-                      {testingImg ? 'Gerando imagem...' : 'Gerar Imagem de Teste'}
+                      {testingImg ? 'Gerando imagem…' : 'Gerar imagem de teste'}
                     </button>
                   </div>
 
@@ -890,9 +913,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
 
               {/* SUB-TAB 4.3: VOZ (NARRAÇÃO) */}
               {settingsTab === 'voice' && (
-                <div className="rounded-2xl bg-panel border border-slate-800 p-5 space-y-5">
+                <div className="rounded-2xl bg-panel border border-line p-5 space-y-5">
                   <div>
-                    <h3 className="text-sm font-bold text-lamp-soft">Narração por Voz do Mestre</h3>
+                    <h3 className="text-xl">Voz do Mestre</h3>
                     <p className="text-sm text-slate-400">
                       Quem narra as suas histórias. Uma voz só, a do mestre, conta a cena inteira.
                     </p>
@@ -913,18 +936,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         },
                         {
                           id: 'edge',
-                          title: 'Edge TTS Neural',
+                          title: 'Voz da Microsoft',
                           desc: 'Grátis e mais simples. Entra sozinho se as outras falharem',
                         },
                         {
                           id: 'browser',
-                          title: 'Navegador (Offline)',
-                          desc: 'Usa a voz local do dispositivo',
+                          title: 'Voz do navegador',
+                          desc: 'A voz que cada aparelho já tem',
                         },
                         {
                           id: 'off',
                           title: 'Desligado',
-                          desc: 'Apenas texto sem narração em áudio',
+                          desc: 'Só texto',
                         },
                       ] as const
                     ).map((opt) => (
@@ -938,7 +961,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         className={`rounded-xl p-3.5 border text-left transition ${
                           voiceProvider === opt.id
                             ? 'bg-lamp/15 border-lamp text-white'
-                            : 'bg-night border-slate-800 text-slate-400 hover:border-slate-700'
+                            : 'bg-night border-line text-slate-200 hover:border-slate-500'
                         }`}
                       >
                         <div className="text-sm font-bold">{opt.title}</div>
@@ -1005,9 +1028,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     <button
                       type="button"
                       onClick={() => handleSaveConfig()}
-                      className="px-4 py-2 rounded-xl bg-lamp hover:bg-lamp-soft text-night font-bold text-sm"
+                      className="btn btn-primary"
                     >
-                      Salvar Config. de Voz
+                      Salvar
                     </button>
                     <button
                       type="button"
@@ -1023,7 +1046,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               { voiceProvider, voiceName, voiceStyle, rate: voiceRate }
                             )
                       }
-                      className="px-4 py-2 rounded-xl bg-raised border border-lamp/40 text-sm font-semibold text-lamp-soft flex items-center gap-1.5"
+                      className="btn btn-quiet"
                     >
                       {testing ? <><Square className="w-3 h-3 fill-current" /> {voice.status === 'loading' ? 'Preparando a voz' : 'Parar'}</> : <><Volume2 className="w-3.5 h-3.5" /> Ouvir este narrador</>}
                     </button>
@@ -1034,33 +1057,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
               {/* SUB-TAB 4.4: LOGS & CONSUMO */}
               {settingsTab === 'logs' && (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="rounded-xl bg-panel border border-slate-800 p-4">
-                      <div className="text-sm text-slate-400">Chamadas Recentes</div>
+                  <div className="grid grid-cols-3 gap-2 sm:gap-3 max-sm:[&>div]:p-3">
+                    <div className="rounded-xl bg-panel border border-line p-4">
+                      <div className="text-sm text-slate-400">Pedidos recentes</div>
                       <div className="text-xl font-bold text-white mt-1">{usageLogs.length}</div>
                     </div>
-                    <div className="rounded-xl bg-panel border border-slate-800 p-4">
-                      <div className="text-sm text-slate-400">Tokens Totais</div>
+                    <div className="rounded-xl bg-panel border border-line p-4">
+                      <div className="text-sm text-slate-400">Tokens</div>
                       <div className="text-xl font-bold text-lamp-soft mt-1">
-                        {totalTokens.toLocaleString()}
+                        {totalTokens.toLocaleString('pt-BR')}
                       </div>
                     </div>
-                    <div className="rounded-xl bg-panel border border-slate-800 p-4">
-                      <div className="text-sm text-slate-400">Latência Média</div>
+                    <div className="rounded-xl bg-panel border border-line p-4">
+                      <div className="text-sm text-slate-400">Tempo médio</div>
                       <div className="text-xl font-bold text-emerald-400 mt-1">{avgLatency}ms</div>
                     </div>
                   </div>
 
-                  <div className="rounded-2xl bg-panel border border-slate-800 p-5">
+                  {usageLogs.length === 0 ? (
+                    <p className="text-sm text-slate-400">Nenhum pedido à IA ainda. Eles aparecem aqui assim que alguém jogar.</p>
+                  ) : (
+                  <div className="rounded-2xl bg-panel border border-line p-5">
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead className="text-slate-400 border-b border-slate-800">
+                      <table className="w-full text-left text-sm whitespace-nowrap [&_td]:pr-5 [&_th]:pr-5">
+                        <thead className="text-slate-400 border-b border-line">
                           <tr>
-                            <th className="py-2">Provedor</th>
+                            <th className="py-2">IA</th>
                             <th>Modelo</th>
-                            <th>Tokens (In / Out)</th>
-                            <th>Latência</th>
-                            <th>Status</th>
+                            <th>Tokens</th>
+                            <th>Tempo</th>
+                            <th>Resultado</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/60">
@@ -1081,6 +1107,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                       </table>
                     </div>
                   </div>
+                  )}
                 </div>
               )}
             </div>

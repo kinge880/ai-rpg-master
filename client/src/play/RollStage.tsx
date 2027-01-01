@@ -50,10 +50,12 @@ interface RollStageProps {
   connected: boolean;
   onRoll: (requestId: string) => void;
   onDone: () => void;
+  /** O dado parou: o resultado já pode aparecer na história. */
+  onReveal: () => void;
 }
 
 /** Enquanto existe um teste pendente, este painel ocupa o lugar da caixa de texto: é a única ação possível. */
-export const RollStage: React.FC<RollStageProps> = ({ request, result, character, connected, onRoll, onDone }) => {
+export const RollStage: React.FC<RollStageProps> = ({ request, result, character, connected, onRoll, onDone, onReveal }) => {
   const [phase, setPhase] = useState<'waiting' | 'rolling'>(result ? 'rolling' : 'waiting');
   const [face, setFace] = useState<number>();
   const button = useRef<HTMLButtonElement>(null);
@@ -72,6 +74,7 @@ export const RollStage: React.FC<RollStageProps> = ({ request, result, character
     const stop = setTimeout(() => {
       clearInterval(shuffle);
       setPhase('waiting');
+      onReveal();
       if (result.natural === faces) navigator.vibrate?.([30, 40, 30]);
     }, 650);
     return () => {
@@ -118,8 +121,8 @@ export const RollStage: React.FC<RollStageProps> = ({ request, result, character
   const bonus = rollBonus(request, character);
   const skill = SKILLS.find((s) => s.id === request.skill)?.name;
   return (
-    <div className="p-4 sm:p-5">
-      <div className="flex items-start gap-4">
+    <div className="p-4 sm:p-5 flat:flex flat:items-center flat:gap-4 flat:py-2">
+      <div className="flex items-start gap-4 flat:flex-1">
         <Die die={die} value={die.slice(1)} className="size-16 sm:size-20" />
         <div className="min-w-0 flex-1">
           <p className="text-sm text-slate-400">{request.attack ? 'Seu ataque' : request.isPrivate ? 'Teste secreto, só você vê' : 'O Mestre pede um teste'}</p>
@@ -139,7 +142,7 @@ export const RollStage: React.FC<RollStageProps> = ({ request, result, character
           setPhase('rolling');
           onRoll(request.id);
         }}
-        className="btn btn-primary mt-4 min-h-14 w-full text-lg"
+        className="btn btn-primary mt-4 min-h-14 w-full text-lg flat:mt-0 flat:w-auto flat:px-8"
       >
         {connected ? 'Rolar o dado' : 'Reconectando…'}
       </button>

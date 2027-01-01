@@ -278,7 +278,7 @@ export const NEW_ENTRIES: CatalogEntry[] = [
     tone: 'Divertido, com um segredo sério',
     tags: ['escola', 'magia', 'amizade'],
     length: 'media',
-    coverScene: 'castelo',
+    coverScene: 'escola',
     premise:
       'Reprovar na Academia Alta-Lua não significa ir embora. Significa ir para a Sala Zero, no subsolo, com os alunos cujos feitiços dão certo do jeito errado. Quando a magia dos melhores começa a sumir na semana das provas, só os reprovados ainda conseguem lançar alguma coisa.',
     openingScene: 'Capítulo I · Sala Zero',
@@ -345,7 +345,7 @@ export const NEW_ENTRIES: CatalogEntry[] = [
     tone: 'Terror urbano com humor seco',
     tags: ['cidade', 'regras', 'uma noite'],
     length: 'curta',
-    coverScene: 'cidade',
+    coverScene: 'loja',
     premise:
       'O emprego na loja de conveniência paga o triplo e só tem nove regras, escritas à mão atrás do caixa. A última pessoa no cargo ficou três noites. Hoje é a sua primeira, a chuva não para, e a regra número nove foi arrancada.',
     openingScene: 'Capítulo I · 23h58',

@@ -20,7 +20,7 @@ const SECTIONS: Array<{ id: Section; label: string; icon: typeof Play }> = [
   { id: 'mesas', label: 'Mesas', icon: Library },
   { id: 'mesa', label: 'Ao vivo', icon: MonitorPlay },
   { id: 'bastidores', label: 'Bastidores', icon: EyeOff },
-  { id: 'config', label: 'Configurações', icon: Settings },
+  { id: 'config', label: 'Configurar', icon: Settings },
 ];
 const PHASE: Record<CampaignPhase, string> = {
   session_zero: 'Sessão zero', char_creation: 'Criando personagens', active: 'Em jogo', paused: 'Pausada',
@@ -123,17 +123,17 @@ export const AdminPanel: React.FC = () => {
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[15rem_1fr]">
       <aside className="border-b border-line bg-panel lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:border-r lg:border-b-0">
-        <div className="p-4 lg:p-5"><Wordmark /></div>
-        <nav aria-label="Painel do anfitrião" className="rail !gap-1 px-3 pb-3 lg:flex-col">
+        <div className="px-4 pt-[calc(0.5rem+var(--safe-top))] pb-1 lg:p-5"><Wordmark /></div>
+        <nav aria-label="Painel do anfitrião" className="grid grid-cols-4 gap-1 px-2 pb-2 lg:flex lg:flex-col lg:px-3 lg:pb-3">
           {SECTIONS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               aria-current={section === id ? 'page' : undefined}
               onClick={() => go(id)}
-              className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-300 hover:bg-raised hover:text-white aria-[current=page]:bg-raised aria-[current=page]:text-lamp"
+              className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-300 max-lg:min-h-14 max-lg:flex-col max-lg:justify-center max-lg:gap-1 max-lg:px-1 max-lg:text-xs hover:bg-raised hover:text-white aria-[current=page]:bg-raised aria-[current=page]:text-lamp"
             >
-              <Icon className="size-4" /> {label}
+              <Icon className="size-4 max-lg:size-5" /> {label}
             </button>
           ))}
         </nav>
@@ -163,7 +163,7 @@ export const AdminPanel: React.FC = () => {
               <Link to="/explorar" className="btn btn-primary"><Plus className="size-4" /> Nova mesa</Link>
             </div>
             {aiConfig?.defaultProvider === 'mock' && (
-              <div className="mt-5"><Notice>O Mestre está em modo de teste e repete respostas prontas. <button type="button" onClick={() => go('config')} className="font-semibold text-lamp underline">Configurar uma IA</button></Notice></div>
+              <div className="mt-5"><Notice>O Mestre está em modo de teste e repete respostas prontas. <button type="button" onClick={() => go('config')} className="-my-3 py-3 font-semibold text-lamp underline">Configurar uma IA</button></Notice></div>
             )}
             <ul className="mt-8 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
               {campaigns.map((c) => (
@@ -211,7 +211,7 @@ export const AdminPanel: React.FC = () => {
         )}
 
         {section === 'mesa' && selected && (
-          <div className="grid gap-8 xl:grid-cols-[1fr_20rem]">
+          <div className="grid grid-cols-1 gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
@@ -257,7 +257,7 @@ export const AdminPanel: React.FC = () => {
                   setManual('');
                 }}
               >
-                <input aria-label="Narrar você mesmo" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Narre você mesmo, no lugar da IA" className="field" />
+                <input aria-label="Narrar você mesmo" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Narre você mesmo" className="field" />
                 <button type="submit" disabled={!manual.trim()} className="btn btn-quiet">Narrar</button>
               </form>
               <div className="mt-4 flex flex-wrap gap-2">

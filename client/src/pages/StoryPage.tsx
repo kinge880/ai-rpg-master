@@ -4,7 +4,7 @@ import { ARCHETYPES, STORY_LENGTHS, type PlayMode, type PublicStory, type StoryT
 import { api, asHost, errorText } from '../lib/api';
 import { getPlayerName, joinRoom, startStory } from '../lib/rooms';
 import { Link, useRouter } from '../lib/router';
-import { Choice, Dialog, Notice } from '../lib/ui';
+import { Choice, Dialog, NotFound, Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
 import { CoverArt } from '../story/CoverArt';
 import { FavoriteButton } from '../story/FavoriteButton';
@@ -54,9 +54,11 @@ const StartDialog: React.FC<{ story: PublicStory; onClose: () => void }> = ({ st
           </div>
         )}
         {error && <Notice tone="error">{error}</Notice>}
-        <button type="submit" disabled={busy} className="btn btn-primary w-full text-base">
-          {busy ? 'Preparando a mesa…' : solo ? 'Escolher meu personagem' : 'Abrir a mesa'}
-        </button>
+        <div className="sticky bottom-0 -mx-6 -mb-6 border-t border-line bg-panel px-6 py-4">
+          <button type="submit" disabled={busy} className="btn btn-primary min-h-12 w-full text-base">
+            {busy ? 'Preparando a mesa…' : solo ? 'Escolher meu personagem' : 'Abrir a mesa'}
+          </button>
+        </div>
       </form>
     </Dialog>
   );
@@ -82,12 +84,7 @@ export const StoryPage: React.FC<{ id: string }> = ({ id }) => {
 
   if (loading) return <div className="h-[30rem] bg-panel" aria-busy="true" />;
   if (!story) {
-    return (
-      <div className="mx-auto max-w-xl px-4 py-20">
-        <Notice tone="error">{error}</Notice>
-        <Link to="/explorar" className="btn btn-quiet mt-4">Ver outras histórias</Link>
-      </div>
-    );
+    return <NotFound title="Não achamos esta história" text={error ?? 'Ela pode ter sido excluída.'} />;
   }
 
   return (

@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { Feather, HelpCircle, KeyRound, Play, Zap } from 'lucide-react';
 import { STORY_GENRES, type PublicStory, type RoomStoryInfo } from '@rpg/shared';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { joinedRoomCodes } from '../lib/rooms';
 import { useProfile } from '../lib/profile';
 import { Link } from '../lib/router';
-import { Notice } from '../lib/ui';
+import { Notice, Rail } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 import { JoinDialog } from '../story/JoinDialog';
@@ -17,7 +17,11 @@ const featuredOfTheDay = (stories: PublicStory[]): PublicStory => stories[Math.f
 
 export const loadJoinedRooms = async (): Promise<RoomStoryInfo[]> => {
   const rooms = await Promise.all(
-    joinedRoomCodes().map((code) => api<RoomStoryInfo>(`/api/rooms/${code}/story`).catch(() => undefined))
+    joinedRoomCodes().map((code) => api<RoomStoryInfo>(`/api/rooms/${code}/story`).catch((err) => {
+      // Mesa apagada some da lista; servidor fora do ar é erro, não lista vazia.
+      if (err instanceof ApiError && err.status === 404) return undefined;
+      throw err;
+    }))
   );
   return rooms.filter((r) => r !== undefined);
 };
@@ -43,7 +47,7 @@ const Section: React.FC<{ title: string; to?: string; children: React.ReactNode 
   <section className="mt-10 sm:mt-14">
     <div className="mb-5 flex items-baseline justify-between gap-4">
       <h2 className="text-3xl">{title}</h2>
-      {to && <Link to={to} className="shrink-0 text-sm font-semibold text-lamp hover:text-lamp-soft">Ver todas</Link>}
+      {to && <Link to={to} className="-my-3 shrink-0 py-3 text-sm font-semibold text-lamp hover:text-lamp-soft">Ver todas</Link>}
     </div>
     {children}
   </section>
@@ -118,41 +122,40 @@ export const HomePage: React.FC = () => {
 
         {loved.length > 0 && (
           <Section title="Suas favoritas" to="/explorar?favoritas=1">
-            <div className="rail">{loved.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</div>
+            <Rail label="Suas favoritas">{loved.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</Rail>
           </Section>
         )}
 
         {mine.length > 0 && (
           <Section title="Escritas por você">
-            <div className="rail">{mine.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</div>
+            <Rail label="Escritas por você">{mine.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</Rail>
           </Section>
         )}
 
         {short.length > 0 && (
           <Section title="Para terminar hoje à noite" to="/explorar?duracao=curta">
-            <div className="rail">{short.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</div>
+            <Rail label="Para terminar hoje à noite">{short.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</Rail>
           </Section>
         )}
 
         {voices.length > 0 && (
           <Section title="Gente que você vai conhecer">
-            <div className="rail">
+            <Rail label="Gente que você vai conhecer">
               {voices.map(({ story, character }) => (
                 <Link key={story.id} to={`/historia/${story.id}`} className="group relative isolate flex h-72 w-64 shrink-0 flex-col justify-end overflow-hidden rounded-xl p-5 sm:w-72">
-                  <CoverArt scene={story.coverScene} imageUrl={story.coverImageUrl} className="absolute inset-0 -z-20 size-full transition-transform duration-500 group-hover:scale-105" />
-                  <span className="absolute inset-0 -z-10 bg-gradient-to-t from-night via-night/85 to-night/20" />
+                  <CoverArt scene={story.coverScene} imageUrl={story.coverImageUrl} className="cover-fade absolute inset-0 -z-10 size-full opacity-60 transition-transform duration-500 group-hover:scale-105" />
                   <span className="font-story text-lg leading-snug text-white italic">“{character.line}”</span>
                   <span className="mt-3 font-display text-xl leading-tight font-semibold text-lamp-soft">{character.name}</span>
                   <span className="text-sm text-slate-300">{character.role}, em {story.title}</span>
                 </Link>
               ))}
-            </div>
+            </Rail>
           </Section>
         )}
 
         {long.length > 0 && (
           <Section title="Para muitas noites">
-            <div className="rail">{long.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</div>
+            <Rail label="Para muitas noites">{long.map((s) => <StoryCard key={s.id} story={s} className="w-40 sm:w-52" />)}</Rail>
           </Section>
         )}
 

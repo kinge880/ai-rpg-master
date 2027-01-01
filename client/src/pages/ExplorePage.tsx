@@ -52,13 +52,13 @@ export const ExplorePage: React.FC = () => {
         />
       </div>
 
-      <div role="group" aria-label="Gênero" className="rail mt-5 !gap-2">
+      <div role="group" aria-label="Gênero" className="rail rail-bleed mt-5 !gap-2">
         <button type="button" aria-pressed={!genre} onClick={() => setFilter('genero', null)} className="chip">Todos</button>
         {STORY_GENRES.map((g) => (
           <button key={g.id} type="button" aria-pressed={genre === g.id} onClick={() => setFilter('genero', genre === g.id ? null : g.id)} className="chip">{g.label}</button>
         ))}
       </div>
-      <div role="group" aria-label="Duração" className="rail mt-2 !gap-2">
+      <div role="group" aria-label="Duração" className="rail rail-bleed mt-2 !gap-2">
         <button type="button" aria-pressed={onlyFavorites} onClick={() => setFilter('favoritas', onlyFavorites ? null : '1')} className="chip"><Heart className="size-4" /> Favoritas</button>
         {STORY_LENGTHS.map((l) => (
           <button key={l.id} type="button" aria-pressed={length === l.id} onClick={() => setFilter('duracao', length === l.id ? null : l.id)} className="chip">{l.label}</button>
@@ -74,7 +74,7 @@ export const ExplorePage: React.FC = () => {
       <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-9 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
         {results.map((s) => <StoryCard key={s.id} story={s} />)}
       </div>
-      {library.data && results.length === 0 && onlyFavorites && <p className="text-slate-300">Toque no coração de uma história para guardá-la aqui.</p>}
+      {library.data && results.length === 0 && onlyFavorites && <p className="text-slate-300">{favorites.length > 0 ? 'Nenhuma favorita combina com estes filtros.' : 'Toque no coração de uma história para guardá-la aqui.'}</p>}
       {library.data && results.length === 0 && !onlyFavorites && (
         <div className="rounded-2xl border border-line bg-panel p-8">
           <h2 className="text-2xl">Essa história ainda não foi escrita</h2>

@@ -162,6 +162,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   const dropItem = (itemId: string) => void socketRef.current?.emit('player:drop_item', { itemId });
   const raiseAttribute = (attribute: AttributeKey) => void socketRef.current?.emit('player:raise_attribute', { attribute });
   const undoTurn = () => void socketRef.current?.emit('table:undo_turn');
+  const trySceneAgain = () => void socketRef.current?.emit('table:try_scene_again');
   const retryTurn = () => void socketRef.current?.emit('table:retry_turn');
 
   /** Dúvida fora da história: a resposta volta só para quem perguntou. */
@@ -203,6 +204,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     raiseAttribute,
     undoTurn,
     retryTurn,
+    trySceneAgain,
     askMaster,
   };
 }

@@ -19,7 +19,7 @@ const Relationship: React.FC<{ value: number; attitude?: NPCAttitude }> = ({ val
           style={clamped < 0 ? { right: '50%', width: `${-clamped * 10}%` } : { left: '50%', width: `${clamped * 10}%` }}
         />
       </div>
-      <span className="text-sm text-slate-300">{attitude ? ATTITUDE[attitude] : 'Neutro'}</span>
+      <span className="w-24 text-right text-sm text-slate-300">{attitude ? ATTITUDE[attitude] : 'Neutro'}</span>
     </div>
   );
 };

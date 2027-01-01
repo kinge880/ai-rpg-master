@@ -18,6 +18,8 @@ const PALETTE: Record<CoverScene, [sky: string, glow: string, far: string, mid: 
   mar: ['#124a63', '#ffb36b', '#1c6a7d', '#0f4558', '#06212d', '#ffe9b8'],
   neve: ['#22304f', '#9db8d2', '#5f7c9e', '#c9d8e6', '#101a30', '#ffd37a'],
   deserto: ['#2f6a78', '#ffe2b0', '#c99a6b', '#f0dcc0', '#3b2a2a', '#fff4dc'],
+  escola: ['#1b2350', '#8d7bd6', '#3a3f86', '#272c63', '#10132f', '#ffe08a'],
+  loja: ['#0b1420', '#1f5a5e', '#16303c', '#0f2230', '#060c14', '#9dffe0'],
 };
 
 const STARS = Array.from({ length: 46 }, (_, i) => ({
@@ -230,6 +232,44 @@ function Scene({ scene }: { scene: CoverScene }) {
           <path d="M0 470 Q100 456 220 480 T480 492 T800 470 V520 H0 Z" fill={near} opacity=".85" />
         </>
       );
+    case 'escola':
+      return (
+        <>
+          <circle cx="400" cy="150" r="96" fill={light} opacity=".92" />
+          <circle cx="372" cy="128" r="14" fill="#e5bd63" opacity=".5" /><circle cx="430" cy="176" r="20" fill="#e5bd63" opacity=".4" />
+          <path d={ridge('0 380 120 340 240 372 400 330 560 370 690 336 800 376')} fill={far} />
+          <path d="M296 430 V300 H286 L322 214 L358 300 H348 V430 Z M452 430 V276 H442 L478 180 L514 276 H504 V430 Z" fill={mid} />
+          <path d="M340 430 V322 L400 262 L460 322 V430 Z" fill={near} />
+          <path d="M322 214 V190 L344 198 L322 206 Z M478 180 V156 L500 164 L478 172 Z" fill={light} />
+          <path d="M314 320 h16 v26 h-16 Z M470 300 h16 v28 h-16 Z M470 350 h16 v28 h-16 Z" fill={light} />
+          <circle cx="400" cy="324" r="16" fill={light} /><path d="M400 313 V324 L408 329" stroke={near} strokeWidth="3" fill="none" />
+          <path d="M384 430 V382 a16 16 0 0 1 32 0 V430 Z" fill={light} opacity=".85" />
+          {[[306, 120], [512, 96], [352, 56]].map(([x, y]) => (
+            <path key={x} d={`M${x} ${y} q12 -10 24 0 q12 -10 24 0 v16 q-12 -10 -24 0 q-12 -10 -24 0 Z`} fill="#fff" opacity=".85" />
+          ))}
+          <path d="M0 436 Q200 410 400 428 T800 432 V520 H0 Z" fill={near} />
+          <path d="M384 430 H416 L452 520 H348 Z" fill={light} opacity=".22" />
+        </>
+      );
+    case 'loja':
+      return (
+        <>
+          <path d="M0 520 V210 H90 V160 H180 V230 H250 V130 H330 V200 H470 V150 H560 V220 H640 V120 H730 V200 H800 V520 Z" fill={far} />
+          <ellipse cx="400" cy="330" rx="260" ry="130" fill={light} opacity=".16" />
+          <path d="M252 420 V240 H548 V420 Z" fill={near} />
+          <path d="M244 232 H556 V264 H244 Z" fill="#ff5f7a" />
+          <path d="M244 264 H556 V272 H244 Z" fill={light} />
+          <path d="M268 284 H368 V404 H268 Z M432 284 H532 V404 H432 Z M376 284 H424 V420 H376 Z" fill={light} opacity=".82" />
+          <path d="M268 322 H368 M268 360 H368 M432 322 H532 M432 360 H532" stroke={mid} strokeWidth="5" />
+          {[276, 292, 308, 324, 340, 440, 456, 472, 488, 504].flatMap((x, i) => [306, 344, 384].map((y, j) => (
+            <rect key={`${x}${y}`} x={x} y={y} width="10" height="14" fill={['#ff5f7a', '#ffcf6e', '#2f6f8f'][(i + j) % 3]} />
+          )))}
+          <path d="M386 420 C384 380 384 352 392 342 a12 12 0 1 1 16 0 C416 352 416 380 414 420 Z" fill={near} />
+          <path d="M0 420 H800 V520 H0 Z" fill={near} />
+          <path d="M268 424 H532 L590 520 H210 Z" fill={light} opacity=".2" />
+          <path d="M130 60 l-14 44 M240 130 l-14 44 M350 30 l-14 44 M460 110 l-14 44 M560 50 l-14 44 M660 120 l-14 44 M300 170 l-14 44 M520 180 l-14 44 M720 40 l-14 44 M80 180 l-14 44" stroke="#dbe6e2" strokeWidth="2" opacity=".35" />
+        </>
+      );
   }
 }
 
@@ -261,7 +301,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({ scene, imageUrl, className =
         </radialGradient>
       </defs>
       <rect width="800" height="520" fill={`url(#${id}s)`} />
-      {['farol', 'estacao', 'trem', 'castelo'].includes(scene) &&
+      {['farol', 'estacao', 'trem', 'castelo', 'escola'].includes(scene) &&
         STARS.map((s) => <circle key={`${s.x}-${s.y}`} cx={s.x} cy={s.y} r={s.r} fill="#fff" opacity=".6" />)}
       <circle cx="400" cy="210" r="270" fill={`url(#${id}g)`} className={alive ? 'lamp-glow' : undefined} />
       <Scene scene={scene} />
@@ -271,6 +311,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({ scene, imageUrl, className =
 
 const SCENE_HINTS: Array<[RegExp, CoverScene]> = [
   [/espa|sci|cient|cyber|futur|orbital|androide/i, 'estacao'],
+  [/escola|academia|aprendiz/i, 'escola'],
   [/masmorra|calabou|dungeon|caverna/i, 'masmorra'],
   [/pirata|navio|corsári|oceano/i, 'mar'],
   [/neve|inverno|gelo|ártic/i, 'neve'],

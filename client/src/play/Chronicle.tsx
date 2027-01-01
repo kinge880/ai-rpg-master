@@ -22,7 +22,8 @@ const changeIcon = (content: string) => {
 
 /** Falas em destaque, para achar de relance quem disse o quê no meio da narração. */
 const withSpeech = (text: string): React.ReactNode[] =>
-  text.split(/("[^"\n]+"|“[^”\n]+”)/).map((part, i) => (i % 2 ? <span key={i} style={{ color: 'var(--story-speech)' }}>{part}</span> : part));
+  // A IA às vezes devolve marcas de Markdown, que aqui apareceriam como asteriscos soltos.
+  text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,4} /gm, '').split(/("[^"\n]+"|“[^”\n]+”)/).map((part, i) => (i % 2 ? <span key={i} style={{ color: 'var(--story-speech)' }}>{part}</span> : part));
 
 const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
   recap: { label: 'Anteriormente', icon: BookOpen },
@@ -65,7 +66,7 @@ const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ 
 const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene }> = ({ title, imageUrl, cover }) => {
   const [ready, setReady] = useState(() => (isImageLoaded(imageUrl) ? imageUrl : undefined));
   return (
-    <figure className="mb-6">
+    <figure className="mb-5">
       <div className="relative aspect-[16/10] overflow-hidden rounded-xl bg-raised sm:aspect-[2/1]">
         <CoverArt scene={cover} className="absolute inset-0 size-full" />
         {ready && ready !== imageUrl && <img src={ready} alt="" className="absolute inset-0 size-full object-cover" />}
@@ -98,11 +99,13 @@ interface ChronicleProps {
   onRetry?: () => void;
   /** Aparece no cartão de nível do próprio personagem. */
   levelAction?: (event: GameEvent) => React.ReactNode;
+  /** A última cena não veio: o aviso fica no fim e precisa aparecer. */
+  failed?: boolean;
   /** Escolhas da cena, logo depois do texto. */
   children?: React.ReactNode;
 }
 
-export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen, onUndo, onRetry, levelAction, children }) => {
+export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen, onUndo, onRetry, levelAction, failed, children }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
   const firstPaint = useRef(true);
@@ -119,18 +122,21 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
     if (last?.type === 'table_talk' && !firstPaint.current && box.scrollHeight - box.scrollTop - box.clientHeight > 240) return;
     const behavior = firstPaint.current ? 'instant' : 'smooth';
     firstPaint.current = false;
+    // Avisos da mesa e mudanças na ficha depois da narração não tiram o leitor do começo dela.
+    const since = visible.slice(visible.findIndex((e) => e.id === lastNarration?.id) + 1);
+    const moved = since.some((e) => ['player_action', 'roll_result', 'table_talk', 'whisper'].includes(e.type));
     if (latestRef.current && last?.type !== 'player_action' && !gmTyping) {
       const top = latestRef.current.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
       const end = box.scrollHeight - box.clientHeight;
-      box.scrollTo({ top: last?.id === lastNarration?.id ? top : end, behavior });
+      box.scrollTo({ top: moved ? end : Math.min(top, end), behavior });
     } else {
       box.scrollTo({ top: box.scrollHeight, behavior });
     }
-  }, [last?.id, gmTyping]);
+  }, [last?.id, gmTyping, failed]);
 
   return (
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" role="log" aria-label="História">
-      <div className="mx-auto w-full max-w-[44rem] space-y-6 px-5 py-6 sm:px-8">
+      <div className="mx-auto w-full max-w-[44rem] space-y-6 px-5 py-6 sm:px-8 short:py-3">
         {visible.length === 0 && (
           <>
             <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />

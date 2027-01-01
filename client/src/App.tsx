@@ -1,6 +1,6 @@
 import React from 'react';
 import { RouterProvider, useRouter } from './lib/router';
-import { HostPinPrompt } from './lib/ui';
+import { HostPinPrompt, NotFound } from './lib/ui';
 import { AdminPanel } from './pages/AdminPanel';
 import { ExplorePage } from './pages/ExplorePage';
 import { GuidePage } from './pages/GuidePage';
@@ -20,7 +20,7 @@ const Routes: React.FC = () => {
   if (section === 'play' && param) return <PlayerApp key={param} roomCode={param} />;
   if (section === 'admin') return <AdminPanel />;
 
-  let page = <HomePage />;
+  let page = section ? <NotFound title="Esta página não existe" text="O endereço pode ter mudado. As histórias continuam no mesmo lugar." /> : <HomePage />;
   if (section === 'explorar') page = <ExplorePage />;
   else if (section === 'historia' && param) page = <StoryPage key={param} id={param} />;
   else if (section === 'criar') page = <StudioPage key={param ?? 'nova'} storyId={param} />;

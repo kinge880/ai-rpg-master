@@ -1,8 +1,10 @@
-import type { Character } from '@rpg/shared';
+import type { Character, NPCEntity, WorldFact, WorldFactKind } from '@rpg/shared';
+import { WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { WorldManager } from '../world/worldManager.js';
 import { rollDiceExpression } from '../engine/dice.js';
 import { findByName, normalizeText } from '../engine/transactions.js';
+import type { WorldNews } from '../world/worldFacts.js';
 import { executeGMTool, type ToolExecutionRecord } from './tools.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 
@@ -43,6 +45,31 @@ export const LEDGER_TOOL: AIToolDefinition = {
           required: ['kind', 'character', 'evidence'],
         },
       },
+      facts: {
+        type: 'array',
+        description: 'Até 2 fatos que ainda vão importar daqui a várias cenas. Quase sempre vazio.',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
+            text: { type: 'string', description: 'Uma frase completa, com os nomes.' },
+            people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
+            witnesses: { type: 'array', items: { type: 'string' }, description: 'NPCs que viram ou ouviram na cena.' },
+            evidence: { type: 'string', description: 'Trecho copiado literalmente da narração ou da ação.' },
+          },
+          required: ['kind', 'text', 'evidence'],
+        },
+      },
+      settled: { type: 'array', items: { type: 'number' }, description: 'Números dos FATOS CONHECIDOS que a cena cumpriu ou encerrou.' },
+      leaks: {
+        type: 'array',
+        description: 'NPC que demonstra saber um FATO CONHECIDO sem estar entre quem sabe. Quase sempre vazio.',
+        items: {
+          type: 'object',
+          properties: { npc: { type: 'string' }, fact: { type: 'number' }, evidence: { type: 'string' } },
+          required: ['npc', 'fact', 'evidence'],
+        },
+      },
     },
     required: ['changes'],
   },
@@ -54,6 +81,7 @@ const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a fich
 - NÃO repita o que já está em MUDANÇAS JÁ REGISTRADAS.
 - Uma compra é um único "purchase" com item e amount (preço total). Use o preço dito pelo jogador ou pelo vendedor. Não liste também gold_spend e item_gain.
 - evidence deve ser copiado literalmente da narração.
+Em facts, anote só promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret) e boato contado (rumor). Não anote intenção, pergunta, nem o que já está em FATOS CONHECIDOS.
 Responda apenas chamando ${LEDGER_TOOL.name}.`;
 
 export interface NarratedChange {
@@ -81,6 +109,7 @@ export function buildLedgerMessages(params: {
   playerActions: string[];
   characters: Character[];
   executions: ToolExecutionRecord[];
+  facts?: WorldFact[];
 }): AIMessage[] {
   const registered = params.executions.filter((t) => t.committed).map((t) => `- ${t.output}`);
   return [
@@ -93,14 +122,16 @@ export function buildLedgerMessages(params: {
           .join('\n')}`,
         `AÇÕES DOS JOGADORES:\n${params.playerActions.map((a) => `- ${a}`).join('\n') || '- nenhuma'}`,
         `MUDANÇAS JÁ REGISTRADAS:\n${registered.join('\n') || '- nenhuma'}`,
+        ...(params.facts?.length
+          ? [`FATOS CONHECIDOS:\n${params.facts.map((f, i) => `${i + 1}. ${f.text}${f.knownBy ? ` (sabem: ${f.knownBy.join(', ') || 'nenhum NPC'})` : ''}`).join('\n')}`]
+          : []),
         `NARRAÇÃO:\n${params.narration}`,
       ].join('\n\n'),
     },
   ];
 }
 
-/** Lê a resposta da conferência; undefined quando a IA não devolveu a estrutura pedida. */
-export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | undefined {
+function readPayload(res: AIGenerateResult): Record<string, unknown> | undefined {
   let payload: unknown = res.toolCalls.find((t) => t.name === LEDGER_TOOL.name)?.arguments;
   if (!payload) {
     const json = res.text.match(/\{[\s\S]*\}/)?.[0];
@@ -111,7 +142,43 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
       return undefined;
     }
   }
-  let changes = (payload as { changes?: unknown } | undefined)?.changes;
+  return payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : undefined;
+}
+
+/** Fatos novos, fatos encerrados e quem falou do que não sabia. Tudo precisa estar escrito na cena. */
+export function parseLedgerNews(
+  res: AIGenerateResult,
+  scene: { narration: string; playerActions: string[]; facts: WorldFact[]; npcs: NPCEntity[] }
+): { news: WorldNews; leaks: string[] } {
+  const payload = readPayload(res) ?? {};
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object') : []);
+  const names = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []);
+  const told = [scene.narration, ...scene.playerActions].join(' ');
+  const facts = list(payload.facts)
+    .map((f) => ({
+      kind: String(f.kind) as WorldFactKind,
+      text: String(f.text ?? '').trim(),
+      people: names(f.people),
+      witnesses: names(f.witnesses),
+      evidence: String(f.evidence ?? ''),
+    }))
+    .filter((f) => f.kind in WORLD_FACT_LABELS && f.text && isGrounded(f.evidence, told))
+    .slice(0, 2);
+  const settled = (Array.isArray(payload.settled) ? payload.settled : []).map((n) => scene.facts[Number(n) - 1]?.id).filter(Boolean);
+  const leaks = list(payload.leaks).flatMap((l) => {
+    const fact = scene.facts[Number(l.fact) - 1];
+    const npc = scene.npcs.find((n) => normalizeText(n.name) === normalizeText(String(l.npc ?? '')));
+    if (!fact?.knownBy || !npc || !isGrounded(String(l.evidence ?? ''), scene.narration)) return [];
+    if ([...fact.knownBy, ...fact.people].some((n) => normalizeText(n) === normalizeText(npc.name))) return [];
+    return [`${npc.name} não presenciou e não sabe disto: "${fact.text}". Tire essa parte da boca e da reação de ${npc.name}.`];
+  });
+  return { news: { facts, settled }, leaks };
+}
+
+/** Lê a resposta da conferência; undefined quando a IA não devolveu a estrutura pedida. */
+export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | undefined {
+  const payload = readPayload(res);
+  let changes = payload?.changes;
   if (typeof changes === 'string') {
     try {
       changes = JSON.parse(changes);

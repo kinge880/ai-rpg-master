@@ -284,6 +284,7 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
   let peMax = character.peMax;
   let peCurrent = character.peCurrent;
   let attributePoints = character.attributePoints ?? 0;
+  let abilityPicks = character.abilityPicks ?? 0;
   let leveledUp = false;
 
   while (xp >= level * 100) {
@@ -294,6 +295,7 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
     peMax += 2;
     peCurrent += 2;
     attributePoints += ATTRIBUTE_POINTS_PER_LEVEL;
+    abilityPicks += 1;
     leveledUp = true;
   }
 
@@ -308,6 +310,7 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
       peMax,
       peCurrent,
       ...(attributePoints ? { attributePoints } : {}),
+      ...(abilityPicks ? { abilityPicks } : {}),
     },
   };
 }

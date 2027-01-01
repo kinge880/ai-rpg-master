@@ -295,6 +295,11 @@ export const GM_TOOLS: AIToolDefinition[] = [
             preventionClues: { type: 'array', items: { type: 'string' } },
           },
         },
+        resolvedThreats: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Títulos dos perigos que o grupo resolveu de vez. Um perigo trocado sem ser resolvido segue avançando longe do grupo.',
+        },
         pendingConsequences: { type: 'array', items: { type: 'string' } },
         openMysteries: { type: 'array', items: { type: 'string' } },
         discoveredClues: { type: 'array', items: { type: 'string' } },
@@ -717,7 +722,10 @@ export async function executeGMTool(
     }
 
     case 'update_narrative_plan': {
-      const plan = world.updateNarrativePlan(campaignId, args as Partial<NarrativePlan> & { worldBible?: string });
+      const plan = world.updateNarrativePlan(campaignId, {
+        ...(args as Partial<NarrativePlan> & { worldBible?: string }),
+        resolvedThreats: Array.isArray(args.resolvedThreats) ? args.resolvedThreats.map(String) : undefined,
+      });
       return {
         output: `Plano secreto atualizado (local: ${plan.sceneLocation}, ameaças: ${plan.hiddenThreats.length}).`,
         stateChanged: true,

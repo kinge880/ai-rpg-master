@@ -11,6 +11,7 @@ import { api } from '../lib/api';
 import { useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
+import { ComfortPause } from '../play/ComfortPause';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 
 /** Entrada da TV: só o código, digitado com o controle remoto. */
@@ -87,7 +88,7 @@ const TvTable: React.FC<{ room: RoomStoryInfo; code: string }> = ({ room, code }
   const voice = useVoiceNarrator();
   const [chosen, setChosen] = useState(false);
   const qr = useRequest(`qr:${code}`, () => api<{ joinUrl: string; qrDataUrl: string }>(`/api/rooms/${encodeURIComponent(code)}/qrcode`));
-  useTableSound(chosen ? scene.state : null, true);
+  useTableSound(chosen ? scene.state : null, true, game.state?.comfortPause);
 
   // Mantém a TV acesa durante a partida, quando o navegador permite.
   useEffect(() => {
@@ -122,6 +123,8 @@ const TvTable: React.FC<{ room: RoomStoryInfo; code: string }> = ({ room, code }
       </div>
     );
   }
+
+  if (game.state?.comfortPause) return <ComfortPause />;
 
   const narration = [...state.events].reverse().find((e) => e.type === 'narration');
   const fight = state.combat?.active ? state.combat : undefined;

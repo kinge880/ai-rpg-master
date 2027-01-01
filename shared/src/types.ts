@@ -78,6 +78,8 @@ export interface Character {
   portraitUrl?: string;
   /** Pontos ganhos ao subir de nível e ainda não gastos em atributos. */
   attributePoints?: number;
+  /** Habilidades novas a escolher, uma por nível ganho. */
+  abilityPicks?: number;
 }
 
 export interface Player {
@@ -111,6 +113,29 @@ export interface NPCEntity {
   attitude?: NPCAttitude;
   location?: string;
   status: 'alive' | 'dead' | 'missing' | 'unknown';
+  portraitUrl?: string;
+}
+
+export type WorldFactKind = 'promise' | 'debt' | 'death' | 'alliance' | 'enemy' | 'secret' | 'rumor';
+export const WORLD_FACT_LABELS: Record<WorldFactKind, string> = {
+  promise: 'Promessa', debt: 'Dívida', death: 'Morte', alliance: 'Aliança', enemy: 'Inimizade', secret: 'Segredo', rumor: 'Boato',
+};
+
+/** Algo que aconteceu e que o mundo leva adiante. O grupo pode corrigir, fixar ou apagar. */
+export interface WorldFact {
+  id: string;
+  kind: WorldFactKind;
+  text: string;
+  people: string[];
+  /** NPCs que presenciaram ou souberam. Ausente quando é notícia pública. */
+  knownBy?: string[];
+  status: 'open' | 'closed';
+  pinned?: boolean;
+  /** O grupo corrigiu o texto. */
+  edited?: boolean;
+  /** Só este jogador sabe. */
+  playerId?: string;
+  createdAt: string;
 }
 
 export interface PublicNPC {
@@ -122,6 +147,7 @@ export interface PublicNPC {
   attitude?: NPCAttitude;
   location?: string;
   status: 'alive' | 'dead' | 'missing' | 'unknown';
+  portraitUrl?: string;
 }
 
 export interface NarrativeDanger {
@@ -134,6 +160,8 @@ export interface NarrativeDanger {
   roundsSinceAdvance?: number;
   /** O perigo já se concretizou na história. */
   triggered?: boolean;
+  /** Avançou longe do grupo e a notícia ainda não chegou. */
+  rumor?: boolean;
 }
 
 export interface NarrativePlan {
@@ -141,6 +169,8 @@ export interface NarrativePlan {
   hiddenThreats: string[];
   npcLies: string[];
   approachingDanger?: NarrativeDanger;
+  /** Ameaças que o grupo deixou para trás sem resolver. Seguem avançando, mais devagar. */
+  distantThreats?: NarrativeDanger[];
   pendingConsequences: string[];
   openMysteries: string[];
   discoveredClues: string[];
@@ -418,6 +448,9 @@ export interface CampaignPublicState {
   showSuggestedActions?: boolean;
   quests?: Quest[];
   gmNotes?: GmNote[];
+  worldFacts?: WorldFact[];
+  /** Alguém pediu para parar. Quem foi, ninguém sabe. */
+  comfortPause?: boolean;
   /** A última rodada ainda pode ser desfeita ou respondida de novo. */
   canRevert?: boolean;
   /** A última cena falhou (IA fora do ar, por exemplo) e pode ser pedida de novo. */

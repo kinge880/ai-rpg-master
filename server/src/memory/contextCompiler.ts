@@ -8,6 +8,7 @@ import { GM_TOOLS } from '../ai/tools.js';
 import type { GameDatabase } from '../db/database.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
+import { factsFor, worldFactLines } from '../world/worldFacts.js';
 import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from './telemetry.js';
 
 export interface ContextCompilerOptions {
@@ -231,6 +232,7 @@ export function compileGMContext(
       ? [`Missões abertas: ${quests.map((q) => `"${q.title}"${q.description ? ` (${q.description})` : ''}`).join(' | ')}`]
       : [`Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`]),
     ...(notes.length ? [`NOTAS FIXADAS PELOS JOGADORES: ${notes.map((n) => `${n.author}: ${n.text}`).join(' | ')}`] : []),
+    ...worldFactLines(factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId)),
     `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
     '',
     `=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===`,
@@ -239,6 +241,7 @@ export function compileGMContext(
     `Mentiras de NPCs: ${plan.npcLies.join(' | ') || 'Nenhuma'} | Mistérios: ${plan.openMysteries.join(' | ') || 'Nenhum'}`,
     `Pistas Descobertas: ${plan.discoveredClues.join(' | ') || 'Nenhuma'}`,
     dangerLine,
+    ...(plan.distantThreats?.length ? [`Ameaças longe do grupo: ${plan.distantThreats.map((t) => `${t.title} (${t.progress}/${t.maxProgress})`).join(' | ')}`] : []),
     `Consequências pendentes: ${plan.pendingConsequences.join(' | ') || 'Nenhuma'}`,
     '',
     `=== NPCS RELEVANTES À CENA/CONSULTA (${relevantNpcs.length}/${allNpcs.length}) ===`,

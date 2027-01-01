@@ -164,6 +164,18 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   const equipItem = (itemId: string) => void socketRef.current?.emit('player:equip_item', { itemId });
   const dropItem = (itemId: string) => void socketRef.current?.emit('player:drop_item', { itemId });
   const raiseAttribute = (attribute: AttributeKey) => void socketRef.current?.emit('player:raise_attribute', { attribute });
+  const learnAbility = (abilityId: string) => void socketRef.current?.emit('player:learn_ability', { abilityId });
+  const editFact = (id: string, change: { text?: string; pinned?: boolean; status?: 'open' | 'closed' }) => void socketRef.current?.emit('table:edit_fact', { id, ...change });
+  const deleteFact = (id: string) => void socketRef.current?.emit('table:delete_fact', { id });
+  const comfortPause = () => void socketRef.current?.emit('table:comfort_pause');
+  const comfortResume = (choice: { change: boolean; avoid?: string }) => void socketRef.current?.emit('table:comfort_resume', choice);
+  const drawNpc = async (id: string): Promise<{ error?: string }> => {
+    try {
+      return (await socketRef.current?.timeout(120_000).emitWithAck('table:npc_portrait', { id })) ?? { error: 'Sem conexão.' };
+    } catch {
+      return { error: 'O retrato demorou demais. Tente de novo.' };
+    }
+  };
   const undoTurn = () => void socketRef.current?.emit('table:undo_turn');
   const trySceneAgain = () => void socketRef.current?.emit('table:try_scene_again');
   const retryTurn = () => void socketRef.current?.emit('table:retry_turn');
@@ -205,6 +217,12 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     equipItem,
     dropItem,
     raiseAttribute,
+    learnAbility,
+    editFact,
+    deleteFact,
+    comfortPause,
+    comfortResume,
+    drawNpc,
     undoTurn,
     retryTurn,
     trySceneAgain,

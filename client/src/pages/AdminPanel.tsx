@@ -68,7 +68,7 @@ export const AdminPanel: React.FC = () => {
 
   const game = useGameSocket({ campaignId: selected?.id, admin: true });
   const { state, preparing } = useSyncedScene(game.state);
-  useTableSound(state);
+  useTableSound(state, false, game.state?.comfortPause);
   const latest = [...(state?.events ?? [])].reverse().find((e) => e.type === 'narration' || e.type === 'npc_dialogue');
 
   const qr = useRequest(`qr:${selected?.id ?? ''}`, async () =>
@@ -248,6 +248,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
               )}
               <div className="-mx-4"><AudioInvite narration={latest} campaignId={selected.id} /></div>
+              {game.state?.comfortPause && <div className="mt-3"><Notice>A mesa está em pausa a pedido de alguém. <button type="button" onClick={() => game.comfortResume({ change: true })} className="-my-3 py-3 font-semibold text-lamp underline">Mudar de assunto</button></Notice></div>}
               {game.errorMsg && <div className="mt-3"><Notice tone="error">{game.errorMsg}</Notice></div>}
 
               <form

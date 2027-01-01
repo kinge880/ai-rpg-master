@@ -21,8 +21,8 @@ import {
 } from './stateLedger.js';
 import type { AIMessage, AIProvider } from './types.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
-import { buildScenePrompt, illustrateScene } from '../media/sceneIllustrator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
+import { SceneDelivery } from './sceneDelivery.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 
 export function stripInternalMetaTags(text: string): string {
@@ -52,6 +52,15 @@ export function extractSuggestedActionsFromText(text: string): string[] {
 
 const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'update_quest', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
 
+/** Só organizam os bastidores: a narração que vem junto com elas não depende da resposta. */
+const BACKSTAGE_TOOLS = new Set([
+  'update_scene',
+  'update_narrative_plan',
+  'update_world_map',
+  'upsert_npc',
+  'log_journal',
+]);
+
 /** Não existem no modo história. */
 const DICE_TOOLS = new Set([
   'request_roll',
@@ -70,7 +79,9 @@ export interface GMTurnResult {
 export class AIOrchestrator {
   private customProviders = new Map<string, AIProvider>();
   private nvidiaProvider: RotatingNvidiaProvider;
-  private voiceGen: VoiceGenerator;
+  public readonly voiceGen: VoiceGenerator;
+  /** Há alguém na mesa com o som ligado? Sem ouvintes, a cena não espera nem gasta voz. */
+  private hasListeners: (campaignId: string) => boolean = () => false;
   private lastConsistencyReports = new Map<string, EvaluationResult>();
 
   constructor(
@@ -78,10 +89,15 @@ export class AIOrchestrator {
     private world: WorldManager,
     private imageGen?: ImageGenerator,
     private onMediaReady?: (campaignId: string) => void,
-    private wiki?: WikiEngine
+    private wiki?: WikiEngine,
+    voiceGen?: VoiceGenerator
   ) {
     this.nvidiaProvider = new RotatingNvidiaProvider(db);
-    this.voiceGen = new VoiceGenerator(imageGen?.getMediaDir());
+    this.voiceGen = voiceGen ?? new VoiceGenerator(imageGen?.getMediaDir());
+  }
+
+  public setAudioListeners(hasListeners: (campaignId: string) => boolean): void {
+    this.hasListeners = hasListeners;
   }
 
   public getLastConsistencyReport(campaignId: string): EvaluationResult | undefined {
@@ -264,6 +280,7 @@ export class AIOrchestrator {
     roundActions: GameEvent[],
     promptHint?: string
   ): Promise<GMTurnResult> {
+    const turnStarted = Date.now();
     const cfg = this.db.getInternalAIConfig();
     let provider: AIProvider;
     let providerName: string;
@@ -368,6 +385,7 @@ export class AIOrchestrator {
           });
 
           if (res.text.trim()) draftNarration = res.text;
+          const failedBefore = failedTools.length;
           for (const tc of res.toolCalls) {
             // Pagamento recusado neste turno: o item não pode entrar "de graça" em uma chamada separada.
             const unpaid =
@@ -421,7 +439,12 @@ export class AIOrchestrator {
             });
           }
 
-          continue;
+          // A cena já veio completa com ferramentas de bastidor: outra ida ao modelo só atrasaria o jogador.
+          const complete =
+            stripInternalMetaTags(res.text).length >= 200 &&
+            failedTools.length === failedBefore &&
+            res.toolCalls.every((t) => BACKSTAGE_TOOLS.has(t.name));
+          if (!complete) continue;
         }
 
         finalNarration = res.text;
@@ -643,6 +666,19 @@ export class AIOrchestrator {
       }
       return neutralNarration();
     };
+    const isPrivateDelivery = audience.mode === 'private' && Boolean(audience.targetPlayerId);
+
+    // Voz e imagem começam enquanto a ficha e a coerência são conferidas. Segredos nunca geram voz nem imagem.
+    const delivery = new SceneDelivery(
+      this.db,
+      this.voiceGen,
+      isPrivateDelivery ? undefined : this.imageGen,
+      campaignId,
+      turnStarted,
+      !isPrivateDelivery && this.hasListeners(campaignId),
+      providerName === 'mock' ? undefined : { provider, model: cfg.fastModel || model }
+    );
+    delivery.stage(finalNarration);
     finalNarration = await reconcile(finalNarration);
 
     // Avaliador determinístico independente (Narrative-State Consistency) antes de publicar
@@ -722,12 +758,9 @@ export class AIOrchestrator {
     }
 
     const cleanNarration = stripInternalMetaTags(finalNarration);
-    let preloadedAudioUrl: string | undefined;
-
-    const isPrivateDelivery = audience.mode === 'private' && Boolean(audience.targetPlayerId);
 
     if (cleanNarration) {
-      const parallelTasks: Array<Promise<unknown>> = [];
+      delivery.stage(cleanNarration);
 
       // 1. Sugestões (não sobrescreve sugestões públicas em turno privado)
       const hasPendingRolls = this.db.listPendingDiceRequests(campaignId).some((r) => !r.resolved);
@@ -739,8 +772,8 @@ export class AIOrchestrator {
         if (extracted.length >= 2) {
           this.db.updateCampaignMeta(campaignId, { suggestedActions: extracted });
         } else if (providerName !== 'mock') {
-          parallelTasks.push(
-            (async () => {
+          // Não segura a cena: se demorar mais que voz e imagem, as opções aparecem em seguida.
+          void (async () => {
               try {
                 const fastModel = cfg.fastModel || model;
                 const sugRes = await provider.generate({
@@ -759,61 +792,23 @@ export class AIOrchestrator {
                 if (match) {
                   const parsed = JSON.parse(match[0]);
                   if (Array.isArray(parsed) && parsed.length > 0) {
+                    if (!delivery.isCurrent()) return;
                     this.db.updateCampaignMeta(campaignId, {
                       suggestedActions: parsed.map(String).slice(0, 3),
                     });
+                    if (delivery.published) this.onMediaReady?.(campaignId);
                   }
                 }
               } catch {
                 // Non-fatal
               }
-            })()
-          );
+            })();
         }
       }
       }
-
-      // 2. Pré-síntese de voz em paralelo (chega pronta no metadata.audioUrl!)
-      if (
-        providerName !== 'mock' &&
-        !this.customProviders.has(providerName) &&
-        (cfg.voiceProvider === 'gemini' || cfg.voiceProvider === 'edge')
-      ) {
-        parallelTasks.push(
-          (async () => {
-            try {
-              if (cfg.voiceProvider === 'gemini' && cfg.geminiKey) {
-                const r = await this.voiceGen.synthesizeGemini({
-                  text: cleanNarration,
-                  apiKey: cfg.geminiKey,
-                  voiceName: cfg.voiceName,
-                  style: cfg.voiceStyle,
-                });
-                preloadedAudioUrl = r.audioUrl;
-              } else {
-                const r = await this.voiceGen.synthesize({
-                  text: cleanNarration,
-                  voiceName: cfg.voiceName,
-                  rate: cfg.voiceRate,
-                  style: cfg.voiceStyle,
-                });
-                preloadedAudioUrl = r.audioUrl;
-              }
-            } catch {
-              // Non-fatal: client falls back to /api/tts/speak
-            }
-          })()
-        );
-      }
-
-      if (parallelTasks.length > 0) {
-        await Promise.race([
-          Promise.allSettled(parallelTasks),
-          new Promise<void>((resolve) => setTimeout(resolve, 7500)),
-        ]);
-      }
     }
 
+    const ready = cleanNarration ? await delivery.wait() : undefined;
     let narrationEvent: GameEvent | undefined;
     if (cleanNarration) {
       narrationEvent = this.db.addEvent({
@@ -824,23 +819,15 @@ export class AIOrchestrator {
         actorName: 'Mestre',
         content: cleanNarration,
         metadata: {
-          ...(preloadedAudioUrl ? { audioUrl: preloadedAudioUrl } : {}),
+          ...(ready?.audioUrl ? { audioUrl: ready.audioUrl } : {}),
           deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
         },
       });
     }
 
-    // Parte da narração publicada e não segura a entrega do texto
-    if (narrationEvent && !isPrivateDelivery && this.imageGen) {
-      const llm = providerName === 'mock' ? undefined : { provider, model: cfg.fastModel || model };
-      illustrateScene(
-        this.db,
-        this.imageGen,
-        campaignId,
-        () => buildScenePrompt(this.db, campaignId, cleanNarration, llm),
-        () => this.onMediaReady?.(campaignId)
-      ).catch((err) => console.warn('[Imagem] Falha ao ilustrar a cena:', err));
-    }
+    // No mesmo passo do texto, para a mesma sincronização levar tudo. O que não ficou pronto entra depois.
+    if (narrationEvent) delivery.publish(narrationEvent.id, () => this.onMediaReady?.(campaignId));
+    else delivery.cancel();
 
     if (this.wiki) {
       try {

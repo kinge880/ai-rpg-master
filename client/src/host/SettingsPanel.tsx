@@ -8,8 +8,29 @@ import type {
   VoiceProviderName,
 } from '@rpg/shared';
 import { Activity, Cpu, Image as ImageIcon, Plus, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react';
+import { AUTO_NARRATOR, AUTO_VOICE, NARRATORS } from '@rpg/shared';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 import { hostFetch } from '../lib/api';
+
+const VOICES: Record<'gemini' | 'edge', ReadonlyArray<readonly [string, string]>> = {
+  gemini: [
+    ['Charon', 'Charon, informativa'],
+    ['Orus', 'Orus, firme'],
+    ['Fenrir', 'Fenrir, empolgada'],
+    ['Enceladus', 'Enceladus, sussurrada'],
+    ['Algenib', 'Algenib, rouca'],
+    ['Gacrux', 'Gacrux, madura'],
+    ['Sulafat', 'Sulafat, calorosa'],
+    ['Sadachbia', 'Sadachbia, animada'],
+    ['Aoede', 'Aoede, leve'],
+  ],
+  edge: [
+    ['pt-BR-AntonioNeural', 'Antônio, brasileiro'],
+    ['pt-BR-FranciscaNeural', 'Francisca, brasileira'],
+    ['pt-BR-ThalitaMultilingualNeural', 'Thalita, brasileira'],
+    ['en-US-AndrewMultilingualNeural', 'Andrew, multilíngue (instável)'],
+  ],
+};
 
 type SettingsSubTab = 'ia' | 'images' | 'voice' | 'logs';
 
@@ -61,12 +82,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
   const [testImgUrl, setTestImgUrl] = useState<string | null>(null);
   const [testingImg, setTestingImg] = useState(false);
   const [voiceProvider, setVoiceProvider] = useState<VoiceProviderName>('gemini');
-  const [voiceName, setVoiceName] = useState('Charon');
+  const [voiceName, setVoiceName] = useState(AUTO_VOICE);
   const [voiceRate, setVoiceRate] = useState('+0%');
-  const [voiceStyle, setVoiceStyle] = useState('mystery');
+  const [voiceStyle, setVoiceStyle] = useState(AUTO_NARRATOR);
 
 
-  const voice = useVoiceNarrator({ storageKey: 'rpg_admin_voice_enabled', defaultEnabled: true });
+  const voice = useVoiceNarrator();
+  const testing = voice.speakingId === 'test-voice';
 
   const loadAll = async () => {
     const [cfgRes, logsRes, poolRes] = await Promise.all([
@@ -84,9 +106,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
     setComfyuiUrl(cfg.comfyuiUrl || 'http://127.0.0.1:8188');
     setComfyuiCheckpoint(cfg.comfyuiCheckpoint || '');
     setVoiceProvider(cfg.voiceProvider || 'gemini');
-    setVoiceName(cfg.voiceName || 'Charon');
+    setVoiceName(cfg.voiceName || AUTO_VOICE);
     setVoiceRate(cfg.voiceRate || '+0%');
-    setVoiceStyle(cfg.voiceStyle || 'mystery');
+    setVoiceStyle(cfg.voiceStyle || AUTO_NARRATOR);
 
     setUsageLogs(await logsRes.json());
     setKeyPool(await poolRes.json());
@@ -847,7 +869,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                   <div>
                     <h3 className="text-sm font-bold text-lamp-soft">Narração por Voz do Mestre</h3>
                     <p className="text-sm text-slate-400">
-                      Escolha uma voz expressiva de narrador de audiolivros/mistério para conduzir a mesa.
+                      Quem narra as suas histórias. Cada personagem ganha uma voz própria durante a cena.
                     </p>
                   </div>
 
@@ -857,12 +879,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         {
                           id: 'gemini',
                           title: 'Gemini Narrador',
-                          desc: 'Atuação teatral · Mistério & Livros (Recomendado)',
+                          desc: 'A atuação mais expressiva. Usa sua chave do Gemini',
                         },
                         {
                           id: 'edge',
                           title: 'Edge TTS Neural',
-                          desc: 'Vozes grátis · Fallback automático',
+                          desc: 'Grátis, sem chave. Entra sozinho se o Gemini falhar',
                         },
                         {
                           id: 'browser',
@@ -881,11 +903,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         key={opt.id}
                         onClick={() => {
                           setVoiceProvider(opt.id);
-                          if (opt.id === 'gemini' && !['Charon', 'Orus', 'Fenrir', 'Enceladus', 'Aoede'].includes(voiceName)) {
-                            setVoiceName('Charon');
-                          } else if (opt.id === 'edge' && ['Charon', 'Orus', 'Fenrir', 'Enceladus', 'Aoede'].includes(voiceName)) {
-                            setVoiceName('en-US-AndrewMultilingualNeural');
-                          }
+                          setVoiceName(AUTO_VOICE);
                         }}
                         className={`rounded-xl p-3.5 border text-left transition ${
                           voiceProvider === opt.id
@@ -899,68 +917,49 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     ))}
                   </div>
 
-                  {voiceProvider === 'gemini' && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-sm text-slate-400 block mb-1">
-                          Voz do Narrador (Gemini Native TTS)
+                  {(voiceProvider === 'gemini' || voiceProvider === 'edge') && (
+                    <>
+                      <fieldset>
+                        <legend className="mb-2 text-sm text-slate-400">Narrador</legend>
+                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                          {[{ id: AUTO_NARRATOR, label: 'Automático', description: 'Escolhe o narrador que combina com o tema de cada história' }, ...NARRATORS].map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              aria-pressed={voiceStyle === n.id}
+                              onClick={() => {
+                                setVoiceStyle(n.id);
+                                setVoiceName(AUTO_VOICE);
+                              }}
+                              className="rounded-xl border border-line bg-night p-3.5 text-left text-slate-300 hover:border-slate-500 aria-pressed:border-lamp aria-pressed:bg-lamp/15 aria-pressed:text-white"
+                            >
+                              <span className="block text-sm font-bold">{n.label}</span>
+                              <span className="mt-0.5 block text-sm opacity-80">{n.description}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </fieldset>
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                        <label className="text-sm text-slate-400">
+                          Voz
+                          <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="field mt-1">
+                            <option value={AUTO_VOICE}>A voz do narrador escolhido</option>
+                            {VOICES[voiceProvider].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                          </select>
                         </label>
-                        <select
-                          value={voiceName}
-                          onChange={(e) => setVoiceName(e.target.value)}
-                          className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                        >
-                          <option value="Charon">Charon (Grave · Mistério & Fantasia Sombria)</option>
-                          <option value="Orus">Orus (Madura · Contador de Livros & Crônicas)</option>
-                          <option value="Fenrir">Fenrir (Dramática · Aventura Épica)</option>
-                          <option value="Enceladus">Enceladus (Sussurrada · Suspense & Terror)</option>
-                          <option value="Aoede">Aoede (Feminina · Contadora Expressiva)</option>
-                        </select>
+                        {voiceProvider === 'edge' && (
+                          <label className="text-sm text-slate-400">
+                            Velocidade
+                            <select value={voiceRate} onChange={(e) => setVoiceRate(e.target.value)} className="field mt-1">
+                              <option value="-10%">Mais lenta</option>
+                              <option value="+0%">Normal</option>
+                              <option value="+10%">Ágil</option>
+                              <option value="+20%">Rápida</option>
+                            </select>
+                          </label>
+                        )}
                       </div>
-                      <div>
-                        <label className="text-sm text-slate-400 block mb-1">Estilo de Atuação do Mestre</label>
-                        <select
-                          value={voiceStyle}
-                          onChange={(e) => setVoiceStyle(e.target.value)}
-                          className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                        >
-                          <option value="mystery">Mistério & Suspense (Grave, pausas dramáticas)</option>
-                          <option value="audiobook">Audiolivro Clássico (Caloroso, cadenciado)</option>
-                          <option value="epic">Aventura Épica (Intenso e cinematográfico)</option>
-                          <option value="dark_whisper">Sussurro Sombrio (À luz de velas)</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
-
-                  {voiceProvider === 'edge' && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-sm text-slate-400 block mb-1">Voz Neural (Edge TTS)</label>
-                        <select
-                          value={voiceName}
-                          onChange={(e) => setVoiceName(e.target.value)}
-                          className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                        >
-                          <option value="en-US-AndrewMultilingualNeural">Andrew Multilíngue (Mais Humana · Narrador)</option>
-                          <option value="pt-BR-AntonioNeural">Antônio (Masculina · PT-BR Padrão)</option>
-                          <option value="pt-BR-FranciscaNeural">Francisca (Feminina · PT-BR Expressiva)</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-sm text-slate-400 block mb-1">Velocidade da Fala</label>
-                        <select
-                          value={voiceRate}
-                          onChange={(e) => setVoiceRate(e.target.value)}
-                          className="w-full bg-night border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                        >
-                          <option value="-10%">Mais Lenta (-10% · Dramática)</option>
-                          <option value="+0%">Normal (+0%)</option>
-                          <option value="+10%">Ágil (+10%)</option>
-                          <option value="+20%">Rápida (+20%)</option>
-                        </select>
-                      </div>
-                    </div>
+                    </>
                   )}
 
                   <div className="flex flex-wrap items-center gap-3">
@@ -973,28 +972,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                     </button>
                     <button
                       type="button"
-                      disabled={voice.loadingAudio}
                       onClick={() =>
-                        voice.isSpeaking
+                        testing
                           ? voice.stop()
                           : voice.speak(
-                              'A névoa rasteja sob a porta de carvalho. Do outro lado, alguém respira devagar... E então, uma voz sussurra o nome de vocês no escuro. O que vocês fazem?',
-                              'test-voice',
+                              {
+                                id: 'test-voice',
+                                content:
+                                  'A névoa rasteja sob a porta de carvalho. Do outro lado, alguém respira devagar...\n“Não abram!”, grita o velho Aldric. “Ela ainda está aí fora.”\nO trinco gira sozinho. O que vocês fazem?',
+                              },
                               { voiceProvider, voiceName, voiceStyle, rate: voiceRate }
                             )
                       }
                       className="px-4 py-2 rounded-xl bg-raised border border-lamp/40 text-sm font-semibold text-lamp-soft flex items-center gap-1.5"
                     >
-                      {voice.isSpeaking ? (
-                        <>
-                          <Square className="w-3 h-3 fill-current" /> Parar Teste
-                        </>
-                      ) : (
-                        <>
-                          <Volume2 className="w-3.5 h-3.5" />
-                          {voice.loadingAudio ? 'Gerando atuação...' : 'Testar Voz do Mestre'}
-                        </>
-                      )}
+                      {testing ? <><Square className="w-3 h-3 fill-current" /> {voice.status === 'loading' ? 'Preparando a voz' : 'Parar'}</> : <><Volume2 className="w-3.5 h-3.5" /> Ouvir este narrador</>}
                     </button>
                   </div>
                 </div>

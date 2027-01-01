@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
-import { Coins, Dices, EyeOff, Flag, Heart, Package, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
+import { Coins, Dices, EyeOff, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
+import { isImageLoaded } from '../lib/images';
 import { CoverArt } from '../story/CoverArt';
 
 export const DEGREE: Record<RollDegree, { label: string; className: string }> = {
@@ -51,13 +52,14 @@ const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ 
   );
 };
 
-/** Ilustração da cena. O desenho da história aparece até a imagem gerada terminar de carregar. */
+/** Ilustração da cena. A imagem anterior (ou o desenho da história) fica embaixo até a nova carregar. */
 const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene }> = ({ title, imageUrl, cover }) => {
-  const [ready, setReady] = useState<string>();
+  const [ready, setReady] = useState(() => (isImageLoaded(imageUrl) ? imageUrl : undefined));
   return (
     <figure className="mb-6">
       <div className="relative aspect-[16/10] overflow-hidden rounded-xl bg-raised sm:aspect-[2/1]">
         <CoverArt scene={cover} className="absolute inset-0 size-full" />
+        {ready && ready !== imageUrl && <img src={ready} alt="" className="absolute inset-0 size-full object-cover" />}
         {imageUrl && (
           <img
             key={imageUrl}
@@ -80,6 +82,7 @@ interface ChronicleProps {
   cover: CoverScene;
   gmTyping?: boolean;
   speakingId?: string | null;
+  paused?: boolean;
   onListen?: (event: GameEvent) => void;
   /** Só quando a última rodada ainda pode voltar atrás. */
   onUndo?: () => void;
@@ -90,7 +93,7 @@ interface ChronicleProps {
   children?: React.ReactNode;
 }
 
-export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, onListen, onUndo, onRetry, levelAction, children }) => {
+export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen, onUndo, onRetry, levelAction, children }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
   const firstPaint = useRef(true);
@@ -132,7 +135,9 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
                 <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
                 <div className="mt-2 -ml-2 flex flex-wrap" style={{ color: 'var(--story-muted)' }}>
                   {onListen && (
-                    <button type="button" onClick={() => onListen(ev)} className="story-tool"><Volume2 className="size-4" /> {speakingId === ev.id ? 'Parar' : 'Ouvir'}</button>
+                    <button type="button" onClick={() => onListen(ev)} className="story-tool">
+                        {speakingId !== ev.id ? <><Volume2 className="size-4" /> Ouvir</> : paused ? <><Play className="size-4" /> Continuar</> : <><Pause className="size-4" /> Pausar</>}
+                      </button>
                   )}
                   {isLatest && onUndo && <button type="button" onClick={onUndo} className="story-tool"><Undo2 className="size-4" /> Desfazer</button>}
                   {isLatest && onRetry && <button type="button" onClick={onRetry} className="story-tool"><RefreshCw className="size-4" /> Outra versão</button>}

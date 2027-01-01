@@ -371,6 +371,7 @@ describe('Autoridade do servidor — mesa em tempo real', () => {
         return { text: toolCalls.length ? '' : 'A cena avança.', toolCalls, inputTokens: 1, outputTokens: 1 };
       },
     };
+    app.db.updateAIConfig({ imageProvider: 'off' }); // sem serviço externo: o teste mede a mesa, não a rede
     app.ai.registerCustomProvider('mock', provider);
     const address = await app.fastify.listen({ host: '127.0.0.1', port: 0 });
     const { camp, players } = seedParty(app.db, size);

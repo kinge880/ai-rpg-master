@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { AdminXRayState, AIConfigPublic, CampaignPhase, CampaignStoryLink, CampaignSummaryInfo } from '@rpg/shared';
-import { Check, Copy, Download, EyeOff, Library, MonitorPlay, Pause, Play, Plus, Settings, Sparkles, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { Check, Copy, Download, EyeOff, Library, MonitorPlay, Pause, Play, Plus, Settings, Sparkles, Trash2 } from 'lucide-react';
 import { useGameSocket } from '../hooks/useGameSocket';
-import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
+import { AudioControl, AudioInvite } from '../components/AudioControl';
+import { useSyncedScene } from '../hooks/useSyncedScene';
 import { Backstage } from '../host/Backstage';
 import { PartyPanel } from '../host/PartyPanel';
 import { SettingsPanel } from '../host/SettingsPanel';
@@ -65,10 +66,8 @@ export const AdminPanel: React.FC = () => {
   const aiConfig = config ?? host.data?.config;
 
   const game = useGameSocket({ campaignId: selected?.id, admin: true });
-  const { state } = game;
-  const voice = useVoiceNarrator({ storageKey: 'rpg_admin_voice_enabled', defaultEnabled: true });
+  const { state, preparing } = useSyncedScene(game.state);
   const latest = [...(state?.events ?? [])].reverse().find((e) => e.type === 'narration' || e.type === 'npc_dialogue');
-  useEffect(() => voice.autoNarrate(latest), [latest?.id, voice.autoNarrate]);
 
   const qr = useRequest(`qr:${selected?.id ?? ''}`, async () =>
     selected ? api<{ joinUrl: string; roomCode: string; qrDataUrl: string }>(`/api/admin/campaigns/${selected.id}/qrcode`) : undefined
@@ -234,7 +233,7 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               <div className="reading mt-5 flex h-[min(42rem,70dvh)] flex-col overflow-hidden rounded-xl bg-panel">
-                <Chronicle key={selected.id} events={state?.events ?? []} sceneTitle={state?.campaign.currentScene ?? ''} sceneImageUrl={state?.campaign.sceneImageUrl} cover={coverOf(selected).scene} gmTyping={game.gmTyping} onUndo={state?.canRevert ? game.undoTurn : undefined} onRetry={state?.canRevert ? game.retryTurn : undefined} />
+                <Chronicle key={selected.id} events={state?.events ?? []} sceneTitle={state?.campaign.currentScene ?? ''} sceneImageUrl={state?.campaign.sceneImageUrl} cover={coverOf(selected).scene} gmTyping={game.gmTyping || preparing} onUndo={state?.canRevert ? game.undoTurn : undefined} onRetry={state?.canRevert ? game.retryTurn : undefined} />
               </div>
 
               {(turn || (state?.explorationRound && state.explorationRound.totalOnlinePlayers > 1)) && (
@@ -246,6 +245,7 @@ export const AdminPanel: React.FC = () => {
                   )}
                 </div>
               )}
+              <div className="-mx-4"><AudioInvite narration={latest} campaignId={selected.id} /></div>
               {game.errorMsg && <div className="mt-3"><Notice tone="error">{game.errorMsg}</Notice></div>}
 
               <form
@@ -261,9 +261,7 @@ export const AdminPanel: React.FC = () => {
                 <button type="submit" disabled={!manual.trim()} className="btn btn-quiet">Narrar</button>
               </form>
               <div className="mt-4 flex flex-wrap gap-2">
-                <button type="button" aria-pressed={voice.enabled} onClick={() => { if (voice.enabled) voice.stop(); voice.setEnabled(!voice.enabled); }} className="btn btn-quiet">
-                  {voice.enabled ? <Volume2 className="size-4 text-lamp" /> : <VolumeX className="size-4" />} Voz neste computador: {voice.enabled ? 'ligada' : 'desligada'}
-                </button>
+                <AudioControl className="btn btn-quiet" />
                 <button type="button" aria-pressed={aiConfig?.showSuggestedActions !== false} onClick={toggleSuggestions} className="btn btn-quiet">Ações sugeridas: {aiConfig?.showSuggestedActions === false ? 'desligadas' : 'ligadas'}</button>
               </div>
             </div>

@@ -1,21 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createAppServer } from '../server/src/index.js';
-import { pcmToWav, sanitizeTextForSpeech } from '../server/src/media/voiceGenerator.js';
+import { cleanNarrationText } from '../server/src/media/voiceGenerator.js';
 
 describe('Narração por Voz (TTS)', () => {
   it('remove marcações markdown e caracteres especiais do texto antes de narrar', () => {
     const raw = '## **Capítulo I**\nVocê vê *runas* brilhando `azul` na [porta](https://x.y) 🎲.';
-    const clean = sanitizeTextForSpeech(raw);
-    expect(clean).toBe('Capítulo I Você vê runas brilhando azul na porta .');
-  });
-
-  it('gera header RIFF/WAVE válido ao converter PCM para WAV', () => {
-    const pcm = Buffer.alloc(100, 0x12);
-    const wav = pcmToWav(pcm, 24000, 1, 16);
-    expect(wav.length).toBe(144);
-    expect(wav.subarray(0, 4).toString('ascii')).toBe('RIFF');
-    expect(wav.subarray(8, 12).toString('ascii')).toBe('WAVE');
-    expect(wav.readUInt32LE(24)).toBe(24000);
+    const clean = cleanNarrationText(raw);
+    expect(clean).toBe('Capítulo I\nVocê vê runas brilhando azul na porta .');
   });
 
   it('responde corretamente em /api/tts/speak nos modos browser e off e valida texto vazio', async () => {

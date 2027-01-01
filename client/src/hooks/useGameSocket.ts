@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type { AttributeKey, CampaignPublicState, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
 import { getHostPin } from '../lib/api';
+import { audioManager } from '../audio/audioManager';
 
 interface UseGameSocketOptions {
   campaignId?: string;
@@ -26,18 +27,29 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     if (!opts.admin && !opts.playerToken) return;
 
     const socket = io({
-      auth: {
+      // Função, para a reconexão levar a escolha de som atual.
+      auth: (send) => send({
         campaignId: opts.campaignId,
         playerToken: opts.playerToken,
         admin: opts.admin,
         adminToken: opts.admin ? getHostPin() || undefined : undefined,
-      },
+        audioOn: audioManager.getState().preference === true,
+      }),
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
     });
 
     socketRef.current = socket;
+
+    // O servidor só gera voz, e só espera por ela, se alguém na mesa estiver com o som ligado.
+    let audioOn = audioManager.getState().preference === true;
+    const stopWatchingAudio = audioManager.subscribe(() => {
+      const next = audioManager.getState().preference === true;
+      if (next === audioOn) return;
+      audioOn = next;
+      if (socket.connected) socket.emit('client:audio', { enabled: next });
+    });
 
     socket.on('connect', () => setConnected(true));
     socket.on('disconnect', () => setConnected(false));
@@ -59,6 +71,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     });
 
     return () => {
+      stopWatchingAudio();
       socket.disconnect();
       socketRef.current = null;
     };

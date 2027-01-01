@@ -102,11 +102,42 @@ export class ImageGenerator {
             seedFrom(opts.seedKey)
           );
         } catch {
-          return this.buildPollinationsUrl(prompt, 768, 512, 'scene', opts);
+          return this.fetchPollinationsScene(prompt, opts);
         }
       }
-      return this.buildPollinationsUrl(prompt, 768, 512, 'scene', opts);
+      return this.fetchPollinationsScene(prompt, opts);
     });
+  }
+
+  /**
+   * O Pollinations só desenha quando a URL é aberta. Baixar aqui faz a imagem chegar pronta ao jogador,
+   * em vez de começar a ser gerada depois que o texto já apareceu. Sem imagem, a cena anterior permanece.
+   */
+  private async fetchPollinationsScene(prompt: string, opts: SceneImageOptions): Promise<string | undefined> {
+    const key = process.env.POLLINATIONS_API_KEY;
+    const publicUrl = this.buildPollinationsUrl(prompt, 768, 512, 'scene', opts);
+    const url = key ? publicUrl.replace('https://image.pollinations.ai/prompt/', 'https://gen.pollinations.ai/image/') : publicUrl;
+    try {
+      const request = () =>
+        fetch(url, { headers: key ? { Authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(25_000) });
+      let res = await request();
+      // Sem chave, o serviço libera uma imagem por vez e informa quando aceita a próxima.
+      const wait = Number(res.headers.get('retry-after'));
+      if ((res.status === 402 || res.status === 429) && wait > 0 && wait <= 45) {
+        await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
+        if (opts.isCurrent?.() === false) return undefined;
+        res = await request();
+      }
+      const type = res.headers.get('content-type') ?? '';
+      if (!res.ok || !type.startsWith('image/')) throw new Error(`resposta ${res.status} ${type}`);
+      const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg';
+      const name = `${crypto.randomUUID()}.${ext}`;
+      fs.writeFileSync(path.join(this.mediaDir, name), Buffer.from(await res.arrayBuffer()));
+      return `/media/${name}`;
+    } catch (err) {
+      console.warn('[Imagem] Pollinations não entregou a cena:', err instanceof Error ? err.message : err);
+      return undefined;
+    }
   }
 
   public async generateCharacterPortrait(
@@ -206,14 +237,14 @@ export class ImageGenerator {
     }
     const { prompt_id } = (await queueRes.json()) as { prompt_id: string };
 
-    // Poll /history/{prompt_id} up to 60s (first load into VRAM takes ~15-25s)
+    // Até 60s: a primeira carga na VRAM leva de 15 a 25s. Consulta curta para não somar atraso à cena.
     const deadline = Date.now() + 60_000;
     let filename = '';
     let subfolder = '';
     let type = 'output';
 
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 200));
       const histRes = await fetch(`${base}/history/${encodeURIComponent(prompt_id)}`);
       if (!histRes.ok) continue;
       const histData = (await histRes.json()) as Record<

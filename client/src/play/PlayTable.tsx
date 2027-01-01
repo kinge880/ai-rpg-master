@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
-import { ArrowLeft, BookOpen, Flag, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, Volume2, VolumeX, WifiOff, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Flag, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X } from 'lucide-react';
 import { CharacterSheet } from '../components/CharacterSheet';
 import { TacticalMap } from '../components/TacticalMap';
 import { WorldMap } from '../components/WorldMap';
+import { AudioControl, AudioInvite } from '../components/AudioControl';
+import { useSyncedScene } from '../hooks/useSyncedScene';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 import { storage } from '../lib/api';
 import { Chronicle } from './Chronicle';
@@ -88,7 +90,11 @@ const Vital: React.FC<{ label: string; value: number; max: number; tone: string 
  * A mesa inteira em uma tela: a história fica sempre à vista. Ficha, mapa e códice abrem por cima
  * no celular e ao lado no computador; escolher algo neles devolve o jogador à história com o texto pronto.
  */
-export const PlayTable: React.FC<PlayTableProps> = ({ state, cover, connected, gmTyping, lastRoll, errorMsg, actions, onLeave }) => {
+export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, lastRoll, errorMsg, actions, onLeave }) => {
+  const scene = useSyncedScene(live);
+  const state = scene.state ?? live;
+  // Enquanto a cena termina de carregar, o Mestre continua "escrevendo".
+  const gmTyping = writing || scene.preparing;
   const me = state.myCharacter;
   const inCombat = Boolean(state.combat?.active);
   const withDice = state.campaign.playMode !== 'story';
@@ -96,13 +102,11 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state, cover, connected, g
   const [draft, setDraft] = useState('');
   const [shownRoll, setShownRoll] = useState<DiceRollResult | null>(null);
   const reading = useReading();
-  const voice = useVoiceNarrator({ storageKey: 'rpg_player_voice_enabled', defaultEnabled: false });
+  const voice = useVoiceNarrator();
 
   const pending = state.pendingRolls.find((r) => !r.resolved && r.targetPlayerId === state.myPlayerId);
   const latestNarration = [...state.events].reverse().find((e) => e.type === 'narration');
   const weapon = me?.inventory.find((i) => i.type === 'weapon' && i.equipped)?.name;
-
-  useEffect(() => voice.autoNarrate(latestNarration), [latestNarration?.id, voice.autoNarrate]);
 
   useEffect(() => {
     if (lastRoll?.playerId === state.myPlayerId) setShownRoll(lastRoll);
@@ -171,6 +175,10 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state, cover, connected, g
           )}
         </div>
         {!connected && <span role="status" className="flex items-center gap-2 text-sm text-ember"><WifiOff className="size-4" /><span className="hidden sm:inline">Reconectando</span></span>}
+        <AudioControl
+          className="flex min-h-12 min-w-11 shrink-0 flex-col items-center justify-center rounded-lg px-1.5 text-xs text-slate-400 hover:text-white aria-pressed:text-lamp lg:px-3"
+          labelClassName="mt-0.5 max-lg:sr-only"
+        />
         <button type="button" aria-label="Ajustes" aria-pressed={panel === 'ajustes'} onClick={() => setPanel((p) => (p === 'ajustes' ? null : 'ajustes'))} className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-400 hover:text-white aria-pressed:text-lamp lg:hidden"><Settings2 className="size-5" /></button>
         <nav aria-label="Painéis" className="hidden lg:flex">
           {PANELS.map(({ id, label, icon: Icon }) => (
@@ -200,13 +208,16 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state, cover, connected, g
           sceneImageUrl={state.campaign.sceneImageUrl}
           cover={cover}
           gmTyping={gmTyping}
-          speakingId={voice.isSpeaking || voice.loadingAudio ? voice.speakingId : null}
+          speakingId={voice.speakingId}
+          paused={voice.status === 'paused'}
           onUndo={canRevert ? undo : undefined}
           onRetry={canRevert ? actions.retryTurn : undefined}
           levelAction={levelAction}
           onListen={(ev) => {
-            if (voice.speakingId === ev.id && (voice.isSpeaking || voice.loadingAudio)) voice.stop();
-            else void voice.speak(ev.content, ev.id, { preloadedAudioUrl: typeof ev.metadata?.audioUrl === 'string' ? ev.metadata.audioUrl : undefined });
+            if (voice.speakingId !== ev.id) voice.speak(ev, { campaignId: state.campaign.id });
+            else if (voice.status === 'paused') voice.resume();
+            else if (voice.status === 'playing') voice.pause();
+            else voice.stop();
           }}
         >
           {choices.length > 0 && (
@@ -220,7 +231,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state, cover, connected, g
         <div className="border-t border-line bg-panel text-slate-100">
           <div className="mx-auto max-w-[46rem]">
             {errorMsg && <p role="alert" className="mx-4 mt-3 rounded-lg bg-ember/15 px-3 py-2 text-sm">{errorMsg}</p>}
-            {voice.lastError && <p className="mx-4 mt-3 text-sm text-slate-400">{voice.lastError}</p>}
+            <AudioInvite narration={latestNarration} campaignId={state.campaign.id} />
             {state.activeAIProvider === 'mock' && <p className="px-4 pt-3 text-sm text-slate-400">Modo de teste: sem IA configurada, o Mestre repete respostas prontas.</p>}
             <ThemeVote state={state} onVote={actions.voteTheme} onSubmit={actions.submitNewTheme} />
             {shownRoll || (withDice && pending) ? (
@@ -334,15 +345,13 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state, cover, connected, g
                     type="button"
                     role="switch"
                     aria-checked={voice.enabled}
-                    onClick={() => {
-                      if (voice.enabled) voice.stop();
-                      voice.setEnabled(!voice.enabled);
-                    }}
+                    onClick={() => voice.setEnabled(!voice.enabled)}
                     className="btn btn-quiet mt-3 w-full justify-between"
                   >
                     Ler cada cena em voz alta
-                    <span className="flex items-center gap-2 text-lamp">{voice.enabled ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}{voice.enabled ? 'Ligado' : 'Desligado'}</span>
+                    <span className="text-lamp">{voice.enabled ? 'Ligado' : 'Desligado'}</span>
                   </button>
+                  <p className="mt-1.5 text-sm text-slate-400">O mesmo botão de som do topo. Vale para todas as suas mesas neste aparelho.</p>
                   <label className="mt-4 flex items-center justify-between gap-4">Volume
                     <input type="range" min={0} max={1} step={0.05} value={voice.volume} onChange={(e) => voice.setVolume(Number(e.target.value))} className="w-40 accent-lamp" />
                   </label>

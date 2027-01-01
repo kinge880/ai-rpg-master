@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { io as ioClient } from 'socket.io-client';
 import { createAppServer } from '../server/src/index.js';
 import { GameDatabase } from '../server/src/db/database.js';
@@ -10,7 +10,7 @@ import { analyzeIntent, analyzeTurnDirectives } from '../server/src/ai/intentAna
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
 import type { AIProvider } from '../server/src/ai/types.js';
-import { AudioPlaybackManager } from '../client/src/audio/audioManager.js';
+import { AudioManager } from '../client/src/audio/audioManager.js';
 
 function setupFourParty() {
   const db = new GameDatabase(':memory:');
@@ -357,22 +357,48 @@ describe('Matriz Obrigatória de Regressão F-01 a F-11 e Bugs 9.1 a 9.5', () =>
     ).toThrow(/já foi resolvida/i);
   });
 
-  it('UX 7.3: AudioPlaybackManager garante fluxo único, cancelamento de token obsoleto, pausa e volume', () => {
-    const mgr = new AudioPlaybackManager();
-    const t1 = mgr.beginLoading('ev-1', 'Primeira narração');
-    expect(mgr.getState().loadingAudio).toBe(true);
+  it('UX 7.3: o som toca um fluxo por vez, cancela o anterior e desligar vale até ser religado', async () => {
+    const started: string[] = [];
+    vi.stubGlobal('AudioContext', class {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      createGain = () => ({ gain: { value: 1 }, connect() {} });
+      createBuffer = (_c: number, n: number, rate: number) => ({ duration: n / rate, getChannelData: () => new Float32Array(n) });
+      createBufferSource = () => ({ connect() {}, start: () => started.push('tocou'), stop: () => started.push('parou') });
+      resume = async () => {};
+      suspend = async () => {};
+    });
+    vi.stubGlobal('navigator', {});
+    // Um bloco PCM de 4 bytes, entregue partido ao meio pela rede, e a conexão segue aberta.
+    vi.stubGlobal('fetch', async () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array([0, 4, 0]));
+        c.enqueue(new Uint8Array([0, 0, 1, 2, 3, 4]));
+      },
+    })));
+    try {
+      const mgr = new AudioManager();
+      const voice = (id: string) => ({ id, content: 'Cena', metadata: { audioUrl: `/api/tts/stream/${id}` } });
+      expect(mgr.getState().preference).toBeNull();
+      mgr.setEnabled(true);
+      const first = mgr.prepare(voice('ev-1'));
+      expect(await first.ready).toBe(true);
+      expect(started).toEqual([]);
+      first.play();
+      await vi.waitFor(() => expect(mgr.getState()).toMatchObject({ status: 'playing', speakingId: 'ev-1' }));
 
-    const t2 = mgr.beginLoading('ev-2', 'Segunda narração');
-    expect(t2).toBeGreaterThan(t1);
-    expect(mgr.getState().speakingId).toBe('ev-2');
+      mgr.speak(voice('ev-2'));
+      expect(mgr.getState().speakingId).toBe('ev-2');
+      await vi.waitFor(() => expect(started).toEqual(['tocou', 'parou', 'tocou']));
 
-    mgr.setVolume(0.45);
-    expect(mgr.getState().volume).toBe(0.45);
-
-    mgr.stop();
-    expect(mgr.getState().isPlaying).toBe(false);
-    expect(mgr.getState().loadingAudio).toBe(false);
-    expect(mgr.getState().speakingId).toBeNull();
+      mgr.setVolume(0.45);
+      mgr.setEnabled(false);
+      expect(mgr.getState()).toMatchObject({ preference: false, status: 'idle', speakingId: null, volume: 0.45 });
+      expect(started.at(-1)).toBe('parou');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('Etapa 11: mede latência p50/p95/p99 de operações determinísticas e persistência SQLite', async () => {

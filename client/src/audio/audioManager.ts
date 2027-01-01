@@ -1,274 +1,254 @@
-export interface AudioPlaybackState {
-  isPlaying: boolean;
-  isPaused: boolean;
-  loadingAudio: boolean;
+import { NarrationStream } from './narrationStream';
+
+export interface AudioState {
+  /** Escolha do jogador, válida em todas as mesas deste aparelho. null: ainda não escolheu. */
+  preference: boolean | null;
+  status: 'idle' | 'loading' | 'playing' | 'paused';
   speakingId: string | null;
-  currentExcerpt: string | null;
   volume: number;
+  /** O navegador só libera o som depois de um toque na página. */
+  blocked: boolean;
   lastError: string | null;
 }
 
-type AudioListener = (state: AudioPlaybackState) => void;
-
-const VOLUME_STORAGE_KEY = 'rpg_master_audio_volume';
-
-function parseRateToNumber(rate?: string): number {
-  if (!rate) return 1;
-  const m = rate.match(/^([+-]?\d+)%$/);
-  if (!m) return 1;
-  const pct = Number(m[1]);
-  return Math.max(0.6, Math.min(1.6, 1 + pct / 100));
+export interface Narratable {
+  id: string;
+  content: string;
+  metadata?: Record<string, unknown>;
 }
 
-function readInitialVolume(): number {
+export interface SpeakOptions {
+  campaignId?: string;
+  voiceProvider?: string;
+  voiceName?: string;
+  voiceStyle?: string;
+  rate?: string;
+}
+
+const PREFERENCE_KEY = 'rpg_audio';
+const LEGACY_PREFERENCE_KEY = 'rpg_player_voice_enabled';
+const VOLUME_KEY = 'rpg_master_audio_volume';
+/** Voz que chega muito depois do texto quebra a cena mais do que o silêncio. */
+const LATE_VOICE_MS = 4000;
+
+function read(key: string): string | null {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(VOLUME_STORAGE_KEY) : null;
-    if (raw !== null) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed)) return Math.max(0, Math.min(1, parsed));
-    }
+    return localStorage.getItem(key);
   } catch {
-    // ignore
+    return null;
   }
-  return 0.9;
+}
+
+function write(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Navegação privada: a escolha vale só nesta visita.
+  }
+}
+
+function savedPreference(): boolean | null {
+  const saved = read(PREFERENCE_KEY);
+  if (saved) return saved === 'on';
+  const legacy = read(LEGACY_PREFERENCE_KEY);
+  return legacy === null ? null : legacy === 'true';
+}
+
+function savedVolume(): number {
+  const saved = Number(read(VOLUME_KEY) ?? 0.9);
+  return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 0.9;
+}
+
+/** Uma narração carregada mas ainda muda. `ready` avisa quando o primeiro som pode tocar. */
+export interface PreparedVoice {
+  ready: Promise<boolean>;
+  play: (options?: { dropIfLate?: boolean }) => void;
+  discard: () => void;
 }
 
 /**
- * Singleton central de reprodução de áudio (Etapa 7.3).
- * Garante no máximo um fluxo de narração ativo por vez, cancela reproduções obsoletas
- * e sincroniza pausa, retomada, parada e volume em toda a interface.
+ * Som da mesa inteira: uma narração por vez, uma única escolha de ligado ou desligado.
+ * Usa Web Audio para tocar enquanto a voz ainda está sendo gerada e começar no instante em que a cena aparece.
  */
-export class AudioPlaybackManager {
-  private audio: HTMLAudioElement | null = null;
-  private generation = 0;
-  private listeners = new Set<AudioListener>();
-  private state: AudioPlaybackState = {
-    isPlaying: false,
-    isPaused: false,
-    loadingAudio: false,
+export class AudioManager {
+  private ctx?: AudioContext;
+  private gain?: GainNode;
+  private current?: { stop: () => void };
+  private listeners = new Set<() => void>();
+  private state: AudioState = {
+    preference: savedPreference(),
+    status: 'idle',
     speakingId: null,
-    currentExcerpt: null,
-    volume: readInitialVolume(),
+    volume: savedVolume(),
+    blocked: false,
     lastError: null,
   };
 
-  public getState(): AudioPlaybackState {
-    return { ...this.state };
+  constructor() {
+    if (typeof window === 'undefined') return;
+    const unlock = () => {
+      if (this.state.preference) void this.unlock();
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    window.addEventListener('storage', (e) => {
+      if (e.key !== PREFERENCE_KEY) return;
+      this.emit({ preference: savedPreference() });
+      if (!this.state.preference) this.stop();
+    });
   }
 
-  public subscribe(listener: AudioListener): () => void {
+  getState = (): AudioState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    listener(this.getState());
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
+    return () => this.listeners.delete(listener);
+  };
 
-  private emit(patch: Partial<AudioPlaybackState>): void {
+  private emit(patch: Partial<AudioState>): void {
     this.state = { ...this.state, ...patch };
-    const snap = this.getState();
-    for (const l of this.listeners) {
-      l(snap);
-    }
+    for (const l of this.listeners) l();
   }
 
-  public getGeneration(): number {
-    return this.generation;
+  private output(): { ctx: AudioContext; gain: GainNode } {
+    if (!this.ctx || !this.gain) {
+      // No iPhone, toca mesmo com a chave lateral no silencioso, como um vídeo.
+      const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+      if (session) session.type = 'playback';
+      this.ctx = new AudioContext();
+      this.gain = this.ctx.createGain();
+      this.gain.gain.value = this.state.volume;
+      this.gain.connect(this.ctx.destination);
+    }
+    return { ctx: this.ctx, gain: this.gain };
   }
 
-  public setVolume(next: number): void {
-    const clamped = Math.max(0, Math.min(1, next));
-    if (this.audio) {
-      this.audio.volume = clamped;
-    }
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(VOLUME_STORAGE_KEY, String(clamped));
-      }
-    } catch {
-      // ignore
-    }
-    this.emit({ volume: clamped });
+  private async unlock(): Promise<void> {
+    const { ctx } = this.output();
+    if (ctx.state !== 'running' && this.state.status !== 'paused') await ctx.resume().catch(() => {});
+    if (this.state.blocked && ctx.state === 'running') this.emit({ blocked: false });
   }
 
-  public stop(): void {
-    this.generation += 1;
-    if (this.audio) {
-      this.audio.onended = null;
-      this.audio.onerror = null;
-      this.audio.pause();
-      this.audio.currentTime = 0;
-      this.audio = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    this.emit({
-      isPlaying: false,
-      isPaused: false,
-      loadingAudio: false,
-      speakingId: null,
-      currentExcerpt: null,
-    });
-  }
+  /** Chame a partir de um toque: é ele que libera o som no navegador. */
+  setEnabled = (enabled: boolean): void => {
+    write(PREFERENCE_KEY, enabled ? 'on' : 'off');
+    this.emit({ preference: enabled, lastError: null });
+    if (enabled) void this.unlock();
+    else this.stop();
+  };
 
-  public pause(): void {
-    if (this.audio && !this.audio.paused) {
-      this.audio.pause();
-      this.emit({ isPlaying: false, isPaused: true });
-      return;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
-      window.speechSynthesis.pause();
-      this.emit({ isPlaying: false, isPaused: true });
-    }
-  }
+  setVolume = (volume: number): void => {
+    write(VOLUME_KEY, String(volume));
+    if (this.gain) this.gain.gain.value = volume;
+    this.emit({ volume });
+  };
 
-  public resume(): void {
-    if (this.audio && this.audio.paused) {
-      void this.audio.play();
-      this.emit({ isPlaying: true, isPaused: false });
-      return;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-      this.emit({ isPlaying: true, isPaused: false });
-    }
-  }
+  stop = (): void => {
+    this.current?.stop();
+    this.current = undefined;
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
+    this.emit({ status: 'idle', speakingId: null, blocked: false });
+  };
 
-  public beginLoading(id: string | null, excerpt: string): number {
-    this.stop();
-    const token = this.generation;
-    this.emit({
-      loadingAudio: true,
-      speakingId: id,
-      currentExcerpt: excerpt.slice(0, 72),
-      lastError: null,
-    });
-    return token;
-  }
+  pause = (): void => {
+    if (this.state.status !== 'playing') return;
+    void this.ctx?.suspend();
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.pause();
+    this.emit({ status: 'paused' });
+  };
 
-  public setError(msg: string): void {
-    this.emit({ loadingAudio: false, isPlaying: false, isPaused: false, lastError: msg });
-  }
+  resume = (): void => {
+    if (this.state.status !== 'paused') return;
+    void this.ctx?.resume();
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.resume();
+    this.emit({ status: 'playing' });
+  };
 
-  public async playUrl(
-    audioUrl: string,
-    cleanText: string,
-    id?: string,
-    rate?: string,
-    expectedToken?: number
-  ): Promise<void> {
-    if (expectedToken !== undefined && expectedToken !== this.generation) {
-      return;
-    }
-    if (this.audio) {
-      this.audio.onended = null;
-      this.audio.onerror = null;
-      this.audio.pause();
-      this.audio = null;
-    }
+  /** Pedido explícito de ouvir um trecho, mesmo com a narração automática desligada. */
+  speak = (item: Narratable, options: SpeakOptions = {}): void => {
+    this.prepare(item, options).play();
+    void this.unlock();
+  };
 
-    const audio = new Audio(audioUrl);
-    audio.volume = this.state.volume;
-    this.audio = audio;
+  prepare = (item: Narratable, options: SpeakOptions = {}): PreparedVoice => {
+    const { ctx, gain } = this.output();
+    const abort = new AbortController();
+    let stream: NarrationStream | undefined;
+    let useBrowserVoice = false;
 
-    audio.onended = () => {
-      if (this.audio !== audio) return;
-      this.audio = null;
-      this.emit({
-        isPlaying: false,
-        isPaused: false,
-        loadingAudio: false,
-        speakingId: null,
-        currentExcerpt: null,
+    const open = async (url: string): Promise<boolean> => {
+      stream = new NarrationStream(ctx, gain);
+      return stream.load(url, abort.signal);
+    };
+
+    const ready = (async () => {
+      const known = item.metadata?.audioUrl;
+      if (typeof known === 'string' && (await open(known))) return true;
+      const res = await fetch('/api/tts/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: abort.signal,
+        body: JSON.stringify({ text: item.content, ...options }),
+      });
+      const answer = (await res.json()) as { mode?: 'audio' | 'browser' | 'off'; audioUrl?: string };
+      if (answer.mode === 'audio' && answer.audioUrl && (await open(answer.audioUrl))) return true;
+      useBrowserVoice = answer.mode === 'audio' || answer.mode === 'browser';
+      return useBrowserVoice;
+    })().catch(() => false);
+
+    const discard = () => {
+      abort.abort();
+      stream?.stop();
+    };
+
+    const play: PreparedVoice['play'] = ({ dropIfLate = false } = {}) => {
+      this.stop();
+      const session = { stop: discard };
+      this.current = session;
+      const active = () => this.current === session;
+      this.emit({ status: 'loading', speakingId: item.id, lastError: null });
+
+      let late = false;
+      const timer = dropIfLate ? setTimeout(() => ((late = true), active() && this.stop()), LATE_VOICE_MS) : undefined;
+      void ready.then((ok) => {
+        clearTimeout(timer);
+        if (late || !active()) return;
+        if (!ok) {
+          this.stop();
+          this.emit({ lastError: 'A voz do Mestre não respondeu. O texto continua normalmente.' });
+          return;
+        }
+        const ended = () => active() && this.stop();
+        if (useBrowserVoice) {
+          this.speakWithBrowser(item.content, options.rate, ended);
+        } else {
+          stream!.play(ended);
+          // Sem um toque na página o relógio de áudio fica parado: a fala espera e começa do início.
+          if (ctx.state !== 'running') void ctx.resume().catch(() => {});
+          setTimeout(() => {
+            if (active() && ctx.state !== 'running' && this.state.status !== 'paused') this.emit({ blocked: true });
+          }, 250);
+        }
+        this.emit({ status: 'playing' });
       });
     };
 
-    audio.onerror = () => {
-      if (this.audio !== audio) return;
-      this.audio = null;
-      this.playBrowser(cleanText, id, rate, expectedToken);
-    };
+    return { ready, play, discard };
+  };
 
-    try {
-      await audio.play();
-      if (expectedToken !== undefined && expectedToken !== this.generation) {
-        audio.pause();
-        return;
-      }
-      this.emit({
-        isPlaying: true,
-        isPaused: false,
-        loadingAudio: false,
-        speakingId: id || null,
-        currentExcerpt: cleanText.slice(0, 72),
-        lastError: null,
-      });
-    } catch {
-      this.audio = null;
-      this.emit({
-        isPlaying: false,
-        isPaused: false,
-        loadingAudio: false,
-        speakingId: null,
-        lastError: 'Toque em Ouvir para liberar o áudio no navegador.',
-      });
-    }
-  }
-
-  public playBrowser(
-    text: string,
-    id?: string,
-    rate?: string,
-    expectedToken?: number
-  ): void {
-    if (expectedToken !== undefined && expectedToken !== this.generation) {
-      return;
-    }
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      this.setError('Seu navegador não suporta síntese de voz offline.');
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'pt-BR';
-    utter.rate = parseRateToNumber(rate);
-    utter.volume = this.state.volume;
-    const voices = window.speechSynthesis.getVoices();
-    const ptVoice =
-      voices.find((v) => v.lang.toLowerCase().startsWith('pt-br')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('pt'));
-    if (ptVoice) utter.voice = ptVoice;
-
-    utter.onstart = () => {
-      this.emit({
-        isPlaying: true,
-        isPaused: false,
-        loadingAudio: false,
-        speakingId: id || null,
-        currentExcerpt: text.slice(0, 72),
-      });
-    };
-    utter.onend = () => {
-      this.emit({
-        isPlaying: false,
-        isPaused: false,
-        loadingAudio: false,
-        speakingId: null,
-        currentExcerpt: null,
-      });
-    };
-    utter.onerror = () => {
-      this.emit({
-        isPlaying: false,
-        isPaused: false,
-        loadingAudio: false,
-        speakingId: null,
-      });
-    };
-    window.speechSynthesis.speak(utter);
+  /** Último recurso: a voz do próprio aparelho. */
+  private speakWithBrowser(text: string, rate: string | undefined, onEnd: () => void): void {
+    if (typeof speechSynthesis === 'undefined') return onEnd();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'pt-BR';
+    utterance.rate = 1 + (Number.parseInt(rate ?? '0', 10) || 0) / 100;
+    utterance.volume = this.state.volume;
+    const voice = speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith('pt'));
+    if (voice) utterance.voice = voice;
+    utterance.onend = onEnd;
+    utterance.onerror = onEnd;
+    speechSynthesis.speak(utterance);
   }
 }
 
-export const audioManager = new AudioPlaybackManager();
+export const audioManager = new AudioManager();

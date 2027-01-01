@@ -61,7 +61,10 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
     };
     const log: string[] = [];
     const errors: string[] = [];
-    vi.spyOn(console, 'error').mockImplementation((...a) => void errors.push(a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ')));
+    vi.spyOn(console, 'error').mockImplementation((...a) => {
+      // Ferramenta chamada com dados sem sentido é recusada e registrada: é o esperado.
+      if (!String(a[0]).startsWith('[Ferramenta ')) errors.push(a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' '));
+    });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(Math, 'random').mockImplementation(r);

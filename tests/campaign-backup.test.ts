@@ -23,7 +23,10 @@ describe('Backup da mesa', () => {
     const p = db.joinPlayer(c.id, 'Ana');
     db.saveCharacter(createCharacterFromInput({ campaignId: c.id, playerId: p.id, name: 'Lia', race: 'Humano', archetypeId: 'guardian' }));
     db.saveGmNotes(c.id, ['O sino nunca toca']);
-    for (let i = 0; i < 2100; i++) db.addEvent({ campaignId: c.id, type: 'narration', visibility: i === 5 ? 'private' : 'public', targetPlayerId: i === 5 ? p.id : undefined, content: `cena ${i}` });
+    // Uma gravação só: no disco, 2.100 separadas levam segundos.
+    db.runInTransaction(c.id, () => {
+      for (let i = 0; i < 2100; i++) db.addEvent({ campaignId: c.id, type: 'narration', visibility: i === 5 ? 'private' : 'public', targetPlayerId: i === 5 ? p.id : undefined, content: `cena ${i}` });
+    });
     return { c, p, file: () => JSON.parse(JSON.stringify(exportBackup(db, c.id))) };
   };
 

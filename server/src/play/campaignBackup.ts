@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { CampaignStoryLink, CampaignSummaryInfo } from '@rpg/shared';
+import { COVER_SCENES, type CampaignStoryLink, type CampaignSummaryInfo } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import { statements, type Row, type Table } from './turnHistory.js';
 
@@ -105,8 +105,8 @@ export function restoreBackup(db: GameDatabase, input: unknown): { campaign: Cam
     throw new BackupError('Este arquivo de backup está danificado. Nada foi alterado.');
   }
   const link = file.storyLink;
-  const storyLink = typeof link?.storyId === 'string' && typeof link.coverScene === 'string'
-    ? { storyId: link.storyId, coverScene: link.coverScene, ...(typeof link.coverImageUrl === 'string' ? { coverImageUrl: link.coverImageUrl } : {}) }
+  const storyLink = typeof link?.storyId === 'string'
+    ? { storyId: link.storyId, coverScene: COVER_SCENES.find((c) => c === link.coverScene) ?? 'castelo', ...(typeof link.coverImageUrl === 'string' ? { coverImageUrl: link.coverImageUrl } : {}) }
     : undefined;
   return { campaign: db.getCampaignById(id)!, storyLink };
 }

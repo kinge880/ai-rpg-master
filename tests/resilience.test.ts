@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { io, type Socket } from 'socket.io-client';
 import type { CampaignPublicState } from '@rpg/shared';
 import { HostGate, isForeignPage, resolveAdminToken } from '../server/src/auth/adminAuth.js';
+import { executeGMTool } from '../server/src/ai/tools.js';
 import { createAppServer, type AppServerInstance } from '../server/src/index.js';
 import { applyHpChange, applyXpChange, createCharacterFromInput } from '../server/src/engine/rules.js';
 import { compileGMContext } from '../server/src/memory/contextCompiler.js';
@@ -90,6 +91,30 @@ describe('a mesa aguenta falhas', () => {
     let lost = false;
     stranger.on('session:lost', () => (lost = true));
     await until(() => lost, 'aviso de chave perdida');
+  });
+
+  it('pausa na vez do inimigo: ao retomar, a luta segue até um jogador', async () => {
+    await seat('Ana');
+    fight();
+    giveTurn('enemy');
+    const phase = (to: string) => app.fastify.inject({ method: 'POST', url: `/api/admin/campaigns/${id}/phase`, payload: { phase: to } });
+    await phase('paused');
+    await pause();
+    expect(app.db.getCombat(id)!.initiativeOrder[app.db.getCombat(id)!.currentTurnIndex].kind).toBe('enemy');
+    await phase('active');
+    await until(() => app.db.getCombat(id)!.initiativeOrder[app.db.getCombat(id)!.currentTurnIndex].kind === 'player', 'a vez voltar ao jogador');
+  });
+
+  it('o Mestre não pausa a mesa nem volta à sessão zero por conta própria', () => {
+    for (const phase of ['paused', 'session_zero', 'char_creation']) executeGMTool(app.db, app.world, id, 'advance_campaign_phase', { phase });
+    expect(app.db.getCampaignById(id)!.phase).toBe('active');
+  });
+
+  it('pedido com erro responde em português, e a configuração sai sem espaços colados', async () => {
+    const bad = await app.fastify.inject({ method: 'POST', url: '/api/admin/campaigns', payload: { title: {} } });
+    expect(bad.json()).toEqual({ error: 'O servidor não conseguiu concluir o pedido.' });
+    await app.fastify.inject({ method: 'PUT', url: '/api/admin/config', payload: { geminiKey: ' abc\n', masterModel: ' gemini-3.8-flash ', fastModel: 5 } });
+    expect(app.db.getInternalAIConfig()).toMatchObject({ geminiKey: 'abc', masterModel: 'gemini-3.8-flash', fastModel: 'gemini-3.5-flash-lite' });
   });
 
   it('mensagem malformada de um aparelho não derruba a mesa', async () => {

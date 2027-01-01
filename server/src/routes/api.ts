@@ -338,6 +338,7 @@ export function registerApiRoutes(
     world.advancePhase(id, phase);
     rooms.broadcastStateSync(id);
     rooms.emitAdminXRay(id);
+    if (phase === 'active') rooms.resumeCombat(id);
     return { ok: true, phase };
   });
 
@@ -375,26 +376,19 @@ export function registerApiRoutes(
       showSuggestedActions: boolean;
     }>;
 
-    // Only update keys if non-empty string was provided (preserves existing keys on provider switch)
+    // Espaço colado junto com a chave, o modelo ou o endereço faria a IA recusar todos os pedidos.
+    const text = (key: keyof typeof body) => (typeof body[key] === 'string' ? (body[key] as string).trim() : undefined);
     const updates: Record<string, string> = {};
-    if (body.defaultProvider) updates.defaultProvider = body.defaultProvider;
-    if (body.masterModel !== undefined) updates.masterModel = body.masterModel;
-    if (body.fastModel !== undefined) updates.fastModel = body.fastModel;
-    if (body.openaiBaseUrl !== undefined) updates.openaiBaseUrl = body.openaiBaseUrl;
-    if (body.nvidiaBaseUrl !== undefined) updates.nvidiaBaseUrl = body.nvidiaBaseUrl;
-    if (body.openaiKey && body.openaiKey.trim()) updates.openaiKey = body.openaiKey.trim();
-    if (body.geminiKey && body.geminiKey.trim()) updates.geminiKey = body.geminiKey.trim();
-    if (body.anthropicKey && body.anthropicKey.trim()) updates.anthropicKey = body.anthropicKey.trim();
-    if (body.imageProvider) updates.imageProvider = body.imageProvider;
-    if (body.comfyuiUrl !== undefined) updates.comfyuiUrl = body.comfyuiUrl.trim();
-    if (body.comfyuiCheckpoint !== undefined) updates.comfyuiCheckpoint = body.comfyuiCheckpoint;
-    if (body.voiceProvider) updates.voiceProvider = body.voiceProvider;
-    if (body.voiceName !== undefined) updates.voiceName = body.voiceName;
-    if (body.voiceRate !== undefined) updates.voiceRate = body.voiceRate;
-    if (body.voiceStyle !== undefined) updates.voiceStyle = body.voiceStyle;
-    if (body.showSuggestedActions !== undefined) {
-      updates.showSuggestedActions = String(Boolean(body.showSuggestedActions));
+    for (const key of ['masterModel', 'fastModel', 'openaiBaseUrl', 'nvidiaBaseUrl', 'comfyuiUrl', 'comfyuiCheckpoint', 'voiceName', 'voiceRate', 'voiceStyle'] as const) {
+      const value = text(key);
+      if (value !== undefined) updates[key] = value;
     }
+    // Vazio não apaga: a tela manda a chave só quando ela muda.
+    for (const key of ['defaultProvider', 'openaiKey', 'geminiKey', 'anthropicKey', 'imageProvider', 'voiceProvider'] as const) {
+      const value = text(key);
+      if (value) updates[key] = value;
+    }
+    if (body.showSuggestedActions !== undefined) updates.showSuggestedActions = String(Boolean(body.showSuggestedActions));
 
     db.updateAIConfig(updates);
     if (updates.voiceProvider === 'local') startLocalVoice();

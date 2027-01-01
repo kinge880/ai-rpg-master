@@ -10,6 +10,7 @@ import type {
   DiceRollResult,
   DieType,
   GameEvent,
+  InventoryItem,
   MapNode,
   MapRoute,
   NPCEntity,
@@ -17,7 +18,7 @@ import type {
   PublicNPC,
   TacticalMapState,
 } from '@rpg/shared';
-import { SKILLS } from '@rpg/shared';
+import { CONDITION_RULES, EQUIPMENT_CATALOG, SKILLS } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { resolveCheck } from '../engine/dice.js';
 import {
@@ -36,12 +37,54 @@ import {
   checkCharacterCanAct,
   consumeInventoryItem,
   findByName,
+  normalizeText,
   transferCharacterGold,
   useCharacterAbility,
 } from '../engine/transactions.js';
 
 /** Dano de quem ataca sem arma equipada. */
 const UNARMED_DAMAGE = '1d4';
+/** Dano de uma arma que não consta no catálogo de regras. */
+const UNKNOWN_WEAPON_DAMAGE = '1d6';
+
+type NewItem = { name: string; type?: InventoryItem['type']; description?: string; quantity?: number };
+
+function canonicalCondition(name: string): string {
+  const target = normalizeText(name);
+  return Object.keys(CONDITION_RULES).find((c) => normalizeText(c) === target) ?? name.trim();
+}
+
+/** Acrescenta o item à ficha com as estatísticas oficiais; a primeira arma ou armadura já fica equipada. */
+function withItem(char: Character, item: NewItem): Character {
+  const quantity = item.quantity ?? 1;
+  const key = normalizeText(item.name);
+  if (char.inventory.some((i) => normalizeText(i.name) === key)) {
+    return {
+      ...char,
+      inventory: char.inventory.map((i) =>
+        normalizeText(i.name) === key ? { ...i, quantity: i.quantity + quantity } : i
+      ),
+    };
+  }
+  const stats = Object.entries(EQUIPMENT_CATALOG).find(([name]) => normalizeText(name) === key)?.[1];
+  const type = stats?.type ?? item.type ?? 'misc';
+  const wearable = type === 'weapon' || type === 'armor';
+  const added: InventoryItem = {
+    ...(type === 'weapon' ? { damageDice: UNKNOWN_WEAPON_DAMAGE } : {}),
+    ...stats,
+    id: crypto.randomUUID(),
+    name: item.name.trim(),
+    type,
+    quantity,
+    description: item.description ?? 'Item obtido na aventura.',
+    ...(wearable ? { equipped: !char.inventory.some((i) => i.type === type && i.equipped) } : {}),
+  };
+  return { ...char, inventory: [...char.inventory, added] };
+}
+
+function invalidQuantity(quantity: number | undefined): boolean {
+  return quantity !== undefined && (!Number.isInteger(quantity) || quantity <= 0);
+}
 
 export class WorldManager {
   constructor(private db: GameDatabase) {}
@@ -287,21 +330,25 @@ export class WorldManager {
     peDelta?: number;
     xpDelta?: number;
     goldDelta?: number;
-    addItem?: { name: string; type?: 'weapon' | 'armor' | 'consumable' | 'quest' | 'misc'; description?: string; quantity?: number };
+    addItem?: NewItem;
     removeItemName?: string;
+    equipItemName?: string;
     addCondition?: string;
     removeCondition?: string;
     stance?: CombatStance;
     tickBleeding?: boolean;
     firstAidRoll?: number;
     healerLevel?: number;
-  }): { updated?: Character; ok: boolean; failed?: boolean; summary: string } {
+  }): { updated?: Character; ok: boolean; failed?: boolean; changed?: boolean; summary: string } {
     let char = this.findCharacter(params.campaignId, params.characterName);
     if (!char) {
       return { ok: false, failed: true, summary: `Personagem "${params.characterName}" não encontrado.` };
     }
 
+    const before = char;
     const changes: string[] = [];
+    const addCondition = params.addCondition ? canonicalCondition(params.addCondition) : undefined;
+    const removeCondition = params.removeCondition ? canonicalCondition(params.removeCondition) : undefined;
 
     if (typeof params.hpDelta === 'number' && params.hpDelta !== 0) {
       char = applyHpChange(char, params.hpDelta);
@@ -332,21 +379,12 @@ export class WorldManager {
       changes.push(`Ouro ${params.goldDelta > 0 ? '+' : ''}${params.goldDelta} (${char.gold} PO)`);
     }
     if (params.addItem) {
-      const existing = char.inventory.find(
-        (i) => i.name.toLowerCase() === params.addItem!.name.toLowerCase()
-      );
-      if (existing) {
-        existing.quantity += params.addItem.quantity ?? 1;
-      } else {
-        char.inventory.push({
-          id: crypto.randomUUID(),
-          name: params.addItem.name,
-          type: params.addItem.type ?? 'misc',
-          quantity: params.addItem.quantity ?? 1,
-          description: params.addItem.description ?? 'Item obtido na aventura.',
-        });
+      const qty = params.addItem.quantity ?? 1;
+      if (!params.addItem.name?.trim() || invalidQuantity(params.addItem.quantity)) {
+        return { ok: false, failed: true, summary: 'Operação rejeitada: item sem nome ou com quantidade inválida.' };
       }
-      changes.push(`+Item: ${params.addItem.name}`);
+      char = withItem(char, params.addItem);
+      changes.push(`+Item: ${params.addItem.name}${qty > 1 ? ` (x${qty})` : ''}`);
     }
     if (params.removeItemName) {
       const itemTx = consumeInventoryItem(char, params.removeItemName, 1);
@@ -356,13 +394,46 @@ export class WorldManager {
       char = itemTx.character;
       changes.push(`-Item: ${itemTx.consumedItem?.name ?? params.removeItemName}`);
     }
-    if (params.addCondition && !char.conditions.includes(params.addCondition)) {
-      char.conditions = [...char.conditions, params.addCondition];
-      changes.push(`+Condição: ${params.addCondition}`);
+    if (params.equipItemName) {
+      const found = findByName(char.inventory, params.equipItemName);
+      if (found.status !== 'found' || (found.entry.type !== 'weapon' && found.entry.type !== 'armor')) {
+        return {
+          ok: false,
+          failed: true,
+          summary: `Operação rejeitada: "${char.name}" não possui arma ou armadura "${params.equipItemName}".`,
+        };
+      }
+      const target = found.entry;
+      if (!target.equipped) {
+        char = {
+          ...char,
+          inventory: char.inventory.map((i) =>
+            i.id === target.id ? { ...i, equipped: true } : i.type === target.type ? { ...i, equipped: false } : i
+          ),
+        };
+        changes.push(`Equipado: ${target.name}`);
+      }
     }
-    if (params.removeCondition) {
-      char.conditions = char.conditions.filter((c) => c !== params.removeCondition);
-      changes.push(`-Condição: ${params.removeCondition}`);
+    if (addCondition === 'Morto' && !char.conditions.includes('Morto')) {
+      // Morte declarada leva o PV ao limite: a ficha nunca mostra um morto com vida.
+      char = applyHpChange(char, -(char.hpMax + Math.abs(char.deathThreshold ?? 0) + Math.abs(char.hpCurrent)));
+      changes.push(`HP ${char.hpCurrent}/${char.hpMax}`);
+    } else if (addCondition && !char.conditions.includes(addCondition)) {
+      char = { ...char, conditions: [...char.conditions, addCondition] };
+      changes.push(`+Condição: ${addCondition}`);
+    }
+    if (removeCondition && char.conditions.includes(removeCondition)) {
+      if (char.hpCurrent <= 0 && (removeCondition === 'Morto' || removeCondition === 'Inconsciente')) {
+        return {
+          ok: false,
+          failed: true,
+          summary: `Operação rejeitada: ${char.name} está com ${char.hpCurrent} PV; recupere PV antes de remover "${removeCondition}".`,
+        };
+      }
+      char = { ...char, conditions: char.conditions.filter((c) => c !== removeCondition) };
+      changes.push(`-Condição: ${removeCondition}`);
+    } else if (removeCondition === 'Morto' && before.conditions.includes('Morto')) {
+      changes.push('-Condição: Morto');
     }
     if (params.stance) {
       char = { ...char, stance: params.stance };
@@ -395,7 +466,8 @@ export class WorldManager {
       this.db.saveTacticalMap(params.campaignId, { ...tMap, tokens: updatedTokens });
     }
 
-    const summary = `${char.name}: ${changes.join(', ') || 'sem alterações'}`;
+    const fate = this.describeFate(before, char);
+    const summary = `${char.name}: ${changes.join(', ') || 'sem alterações'}${fate ? `. ${fate}` : ''}`;
     if (changes.length > 0) {
       this.db.addEvent({
         campaignId: params.campaignId,
@@ -406,7 +478,116 @@ export class WorldManager {
       });
     }
 
-    return { ok: true, updated: char, summary };
+    return { ok: true, updated: char, changed: changes.length > 0, summary };
+  }
+
+  /** Frase oficial quando a mudança derruba ou mata o personagem. */
+  private describeFate(before: Character, after: Character): string {
+    const gained = (c: string) => after.conditions.includes(c) && !before.conditions.includes(c);
+    if (gained('Morto')) return `${after.name} MORREU.`;
+    if (gained('Inconsciente') && after.hpCurrent <= 0) {
+      return `${after.name} caiu inconsciente${after.conditions.includes('Sangrando') ? ' e está sangrando' : ''}.`;
+    }
+    return '';
+  }
+
+  /** Perda de 1 PV por rodada de quem está sangrando, até a morte ou o estancamento. */
+  public applyBleedingRound(campaignId: string): string[] {
+    return this.db
+      .listCharacters(campaignId)
+      .filter((c) => c.conditions.includes('Sangrando') && !c.conditions.includes('Morto'))
+      .map((c) => this.updateCharacterState({ campaignId, characterName: c.name, tickBleeding: true }).summary);
+  }
+
+  /** Compra, venda ou entrega: dinheiro e item mudam juntos ou nada muda. */
+  public trade(params: {
+    campaignId: string;
+    characterName: string;
+    action: 'buy' | 'sell' | 'give';
+    itemName?: string;
+    itemType?: InventoryItem['type'];
+    description?: string;
+    quantity?: number;
+    gold?: number;
+    recipientName?: string;
+  }): { ok: boolean; summary: string } {
+    const refuse = (summary: string) => ({ ok: false, summary });
+    const char = this.findCharacter(params.campaignId, params.characterName);
+    if (!char) return refuse(`Operação rejeitada: personagem "${params.characterName}" não encontrado.`);
+    const actCheck = checkCharacterCanAct(char);
+    if (!actCheck.ok) return refuse(actCheck.reason);
+
+    const itemName = params.itemName?.trim() ?? '';
+    const quantity = params.quantity ?? 1;
+    const gold = params.gold ?? 0;
+    if (invalidQuantity(params.quantity) || !Number.isFinite(gold) || gold < 0) {
+      return refuse('Operação rejeitada: quantidade ou valor inválido.');
+    }
+    if (!itemName && (params.action !== 'give' || gold === 0)) {
+      return refuse('Operação rejeitada: informe o item negociado.');
+    }
+
+    let giver = char;
+    let receiver: Character | undefined;
+    let goldReceived = 0;
+    let itemLabel = itemName;
+    if (params.action === 'buy') {
+      if (params.gold === undefined) return refuse('Operação rejeitada: informe o preço total da compra.');
+      const paid = transferCharacterGold(char, -gold);
+      if (!paid.ok || !paid.character) return refuse(paid.reason);
+      giver = withItem(paid.character, {
+        name: itemName,
+        type: params.itemType,
+        description: params.description,
+        quantity,
+      });
+    } else {
+      if (params.action === 'give') {
+        receiver = this.findCharacter(params.campaignId, params.recipientName ?? '');
+        if (!receiver) return refuse(`Operação rejeitada: destinatário "${params.recipientName ?? ''}" não encontrado.`);
+        if (receiver.id === char.id) return refuse('Operação rejeitada: o destinatário é o próprio personagem.');
+      }
+      let moved: InventoryItem | undefined;
+      if (itemName) {
+        const taken = consumeInventoryItem(giver, itemName, quantity);
+        if (!taken.ok || !taken.character) return refuse(taken.reason);
+        giver = taken.character;
+        moved = taken.consumedItem;
+        itemLabel = moved?.name ?? itemName;
+      }
+      if (receiver) {
+        const paid = transferCharacterGold(giver, -gold);
+        if (!paid.ok || !paid.character) return refuse(paid.reason);
+        giver = paid.character;
+        receiver = { ...receiver, gold: receiver.gold + gold };
+        if (moved) receiver = withItem(receiver, { ...moved, quantity });
+      } else {
+        if (gold > 500) return refuse('Operação rejeitada: a venda excede o limite de 500 PO.');
+        goldReceived = gold;
+        giver = { ...giver, gold: giver.gold + gold };
+      }
+    }
+
+    const label = itemLabel ? `${quantity}x ${itemLabel}` : '';
+    const summary =
+      params.action === 'buy'
+        ? `${char.name} comprou ${label} por ${gold} PO (${char.gold} -> ${giver.gold} PO).`
+        : params.action === 'sell'
+        ? `${char.name} vendeu ${label} por ${goldReceived} PO (${char.gold} -> ${giver.gold} PO).`
+        : `${char.name} entregou ${[label, gold > 0 ? `${gold} PO` : ''].filter(Boolean).join(' e ')} a ${receiver!.name}.`;
+
+    this.db.runInTransaction(params.campaignId, () => {
+      this.db.saveCharacter(syncCharacterDefenses(giver));
+      if (receiver) this.db.saveCharacter(syncCharacterDefenses(receiver));
+      this.db.addEvent({
+        campaignId: params.campaignId,
+        type: 'state_change',
+        visibility: 'public',
+        actorName: char.name,
+        content: summary,
+      });
+    });
+    return { ok: true, summary };
   }
 
   public consumeCharacterItem(params: {
@@ -549,11 +730,13 @@ export class WorldManager {
     });
 
     let nextTargetHp = targetToken.hpCurrent ?? 0;
+    let fate = '';
     if (attackRes.hit) {
       if (targetChar) {
         const updatedTarget = applyHpChange(targetChar, -attackRes.damage);
         this.db.saveCharacter(updatedTarget);
         nextTargetHp = updatedTarget.hpCurrent;
+        fate = this.describeFate(targetChar, updatedTarget);
       } else {
         nextTargetHp = Math.max(0, nextTargetHp - attackRes.damage);
       }
@@ -571,7 +754,7 @@ export class WorldManager {
       attackRes.hit
         ? `${attackRes.critical ? 'CRÍTICO! ' : ''}ACERTO (${attackRes.damage} de dano, PV restante ${nextTargetHp}/${targetToken.hpMax}).`
         : 'ERROU.'
-    }`;
+    }${fate ? ` ${fate}` : ''}`;
 
     this.db.addEvent({
       campaignId: params.campaignId,
@@ -839,12 +1022,23 @@ export class WorldManager {
     const defeated = new Set(enemies.filter((t) => t.hpCurrent <= 0).map((t) => t.id));
     if (enemies.length > 0 && defeated.size === enemies.length) return this.endCombat(campaignId);
 
+    // Caídos perdem a vez enquanto alguém do grupo estiver de pé; sem ninguém de pé, a mesa ainda pode passar turnos.
+    const characters = this.db.listCharacters(campaignId);
+    const canAct = (id?: string) => {
+      const c = characters.find((ch) => ch.id === id);
+      return Boolean(c && c.hpCurrent > 0 && !c.conditions.includes('Morto'));
+    };
+    const someoneStanding = combat.initiativeOrder.some((e) => e.kind === 'player' && canAct(e.characterId));
+    const skips = (entry: (typeof combat.initiativeOrder)[number]) =>
+      defeated.has(entry.tokenId) || (someoneStanding && entry.kind === 'player' && !canAct(entry.characterId));
+
     let next = advanceTurn(combat);
     for (let i = 1; i < combat.initiativeOrder.length; i++) {
-      if (!defeated.has(next.initiativeOrder[next.currentTurnIndex].tokenId)) break;
+      if (!skips(next.initiativeOrder[next.currentTurnIndex])) break;
       next = advanceTurn(next);
     }
     this.db.saveCombat(campaignId, next);
+    if (next.round > combat.round) this.applyBleedingRound(campaignId);
     return next;
   }
 

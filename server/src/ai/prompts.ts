@@ -20,7 +20,9 @@ export function buildGMSystemPrompt(phase: CampaignPhase): string {
 - **Condições & Sangramento:** \`Abalado\` (-2 acerto/defesas), \`Caído\` (Defesa base 5, -2 acerto), \`Atordoado\` (Defesa base 5, sem atacar), \`Paralisado\` (Defesa 0). Com 0 PV ou menos, o personagem fica \`Inconsciente\` e \`Sangrando\` (-1 PV/rodada até alguém usar \`Tratar Ferimentos\` CD 15).
 - **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.
 - Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.
-- Para aplicar dano, cura, XP, ouro, itens, condições, sangramento ou primeiros socorros, use \`update_character\`.
+- **REGISTRE ANTES DE NARRAR:** dano, cura, XP, ouro, itens, condições e primeiros socorros só existem depois de \`update_character\`. Chame a ferramenta primeiro e narre o resultado que ela devolver.
+- Para compra, venda ou entrega entre personagens, use \`trade\` com o valor total. Se faltar dinheiro, a negociação não acontece.
+- O servidor aplica sozinho o sangramento a cada rodada e decide a morte pelos PV. Nunca declare uma morte que a ferramenta não confirmou.
 - Para quedas, armadilhas, fogo ou veneno, use \`resolve_hazard\` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica \`Caído\`/\`Sangrando\`).
 
 ## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)

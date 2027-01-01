@@ -56,12 +56,12 @@ export const GM_TOOLS: AIToolDefinition[] = [
           required: ['name'],
         },
         removeItemName: { type: 'string' },
+        equipItemName: { type: 'string', description: 'Arma ou armadura do inventário que passa a ser usada.' },
         addCondition: {
           type: 'string',
           description: 'Ex: Abalado, Amedrontado, Caído, Atordoado, Pânico, Paralisado, Sangrando',
         },
         removeCondition: { type: 'string' },
-        tickBleeding: { type: 'boolean', description: 'Aplica -1 PV por sangramento na rodada.' },
         firstAidRoll: { type: 'number', description: 'Total do teste de Tratar Ferimentos (CD 15 estanca sangramento).' },
       },
       required: ['characterName'],
@@ -84,6 +84,25 @@ export const GM_TOOLS: AIToolDefinition[] = [
         reason: { type: 'string', description: 'Motivo (ex: Queda de 10m no Poço das Três Luas).' },
       },
       required: ['characterName', 'hazardType', 'reason'],
+    },
+  },
+  {
+    name: 'trade',
+    description:
+      'Compra, venda ou entrega entre personagens. Dinheiro e item mudam juntos ou nada muda. Use SEMPRE que alguém pagar por algo.',
+    parameters: {
+      type: 'object',
+      properties: {
+        characterName: { type: 'string', description: 'Quem compra, vende ou entrega.' },
+        action: { type: 'string', enum: ['buy', 'sell', 'give'] },
+        itemName: { type: 'string', description: 'Opcional apenas ao entregar somente dinheiro.' },
+        itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
+        description: { type: 'string' },
+        quantity: { type: 'number' },
+        gold: { type: 'number', description: 'Valor TOTAL em PO, sempre positivo.' },
+        recipientName: { type: 'string', description: 'Personagem que recebe (apenas em give).' },
+      },
+      required: ['characterName', 'action'],
     },
   },
   {
@@ -341,14 +360,81 @@ function unknownCharacter(db: GameDatabase, campaignId: string, name: unknown): 
   return `Operação rejeitada: personagem "${String(name || '')}" não encontrado ou ambíguo. Personagens da mesa: ${names || 'nenhum'}.`;
 }
 
+/** Ferramentas que mudam a ficha: campo desconhecido é erro, nunca silêncio. */
+const STRICT_TOOLS = new Set(['update_character', 'resolve_hazard', 'trade', 'consume_item', 'use_ability']);
+/** Aceito de chamadas internas, mas fora do esquema porque o sangramento é aplicado pelo servidor. */
+const INTERNAL_FIELDS = new Set(['tickBleeding']);
+
+function coerceValue(value: unknown, type: unknown): unknown {
+  if (typeof value !== 'string') return type === 'string' && typeof value === 'number' ? String(value) : value;
+  const text = value.trim();
+  if (type === 'number') {
+    const normalized = text.replace(/^[−–]/, '-').replace(',', '.');
+    return /^[+-]?\d+(?:\.\d+)?$/.test(normalized) ? Number(normalized) : value;
+  }
+  if (type === 'boolean' && /^(?:true|false)$/i.test(text)) return text.toLowerCase() === 'true';
+  if ((type === 'object' || type === 'array') && /^[[{]/.test(text)) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+/** Corrige tipos trocados pelo modelo (ex.: "-5") e recusa o que não dá para interpretar com segurança. */
+export function normalizeToolArgs(
+  toolName: string,
+  raw: Record<string, unknown>
+): { args: Record<string, unknown>; error?: string } {
+  const schema = GM_TOOLS.find((t) => t.name === toolName)?.parameters as
+    | { properties?: Record<string, { type?: string; properties?: Record<string, { type?: string }> }> }
+    | undefined;
+  const props = schema?.properties;
+  if (!props) return { args: raw ?? {} };
+  const strict = STRICT_TOOLS.has(toolName);
+  const args: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw ?? {})) {
+    if (value === null || value === undefined) continue;
+    const def = props[key];
+    if (!def) {
+      if (strict && !INTERNAL_FIELDS.has(key)) {
+        return {
+          args,
+          error: `Operação rejeitada: campo desconhecido "${key}" em ${toolName}. Campos válidos: ${Object.keys(props).join(', ')}.`,
+        };
+      }
+      args[key] = value;
+      continue;
+    }
+    let next = coerceValue(value, def.type);
+    if (key === 'addItem' && typeof next === 'string' && next.trim()) next = { name: next.trim() };
+    if (def.type === 'object' && def.properties && next && typeof next === 'object') {
+      next = Object.fromEntries(
+        Object.entries(next).map(([k, v]) => [k, coerceValue(v, def.properties![k]?.type)])
+      );
+    }
+    if (strict && (def.type === 'number' || def.type === 'object') && typeof next !== def.type) {
+      return { args, error: `Operação rejeitada: "${key}" precisa ser ${def.type === 'number' ? 'um número' : 'um objeto'}.` };
+    }
+    args[key] = next;
+  }
+  return { args };
+}
+
 export async function executeGMTool(
   db: GameDatabase,
   world: WorldManager,
   campaignId: string,
   toolName: string,
-  args: Record<string, unknown>,
+  rawArgs: Record<string, unknown>,
   media?: { imageGen?: ImageGenerator; onMediaReady?: () => void }
 ): Promise<{ output: string; stateChanged: boolean; failed?: boolean }> {
+  const normalized = normalizeToolArgs(toolName, rawArgs);
+  if (normalized.error) return { output: normalized.error, stateChanged: false, failed: true };
+  const args = normalized.args;
+
   switch (toolName) {
     case 'request_roll': {
       const req = world.createRollRequest({
@@ -388,6 +474,18 @@ export async function executeGMTool(
           failed: true,
         };
       }
+      const healed = world.findCharacter(campaignId, String(args.characterName || ''));
+      if (
+        healed?.conditions.includes('Morto') &&
+        Number(args.hpDelta ?? 0) > 0 &&
+        !/^\s*morto\s*$/i.test(String(args.removeCondition ?? ''))
+      ) {
+        return {
+          output: `Operação rejeitada: ${healed.name} está morto e não pode ser curado por meios comuns.`,
+          stateChanged: false,
+          failed: true,
+        };
+      }
       const res = world.updateCharacterState({
         campaignId,
         characterName: String(args.characterName || ''),
@@ -399,12 +497,39 @@ export async function executeGMTool(
           | { name: string; type?: 'weapon' | 'armor' | 'consumable' | 'quest' | 'misc'; description?: string; quantity?: number }
           | undefined,
         removeItemName: args.removeItemName ? String(args.removeItemName) : undefined,
+        equipItemName: args.equipItemName ? String(args.equipItemName) : undefined,
         addCondition: args.addCondition ? String(args.addCondition) : undefined,
         removeCondition: args.removeCondition ? String(args.removeCondition) : undefined,
         tickBleeding: Boolean(args.tickBleeding),
         firstAidRoll: typeof args.firstAidRoll === 'number' ? args.firstAidRoll : undefined,
       });
+      if (res.ok && !res.changed) {
+        return {
+          output: `Nada mudou na ficha de ${res.updated?.name}. Informe ao menos uma alteração (hpDelta, goldDelta, addItem...).`,
+          stateChanged: false,
+          failed: true,
+        };
+      }
       return { output: res.summary, stateChanged: Boolean(res.updated), failed: Boolean(res.failed) };
+    }
+
+    case 'trade': {
+      const action = String(args.action || '');
+      if (action !== 'buy' && action !== 'sell' && action !== 'give') {
+        return { output: 'Operação rejeitada: action deve ser buy, sell ou give.', stateChanged: false, failed: true };
+      }
+      const res = world.trade({
+        campaignId,
+        characterName: String(args.characterName || ''),
+        action,
+        itemName: args.itemName ? String(args.itemName) : undefined,
+        itemType: args.itemType as 'weapon' | 'armor' | 'consumable' | 'quest' | 'misc' | undefined,
+        description: args.description ? String(args.description) : undefined,
+        quantity: args.quantity as number | undefined,
+        gold: args.gold as number | undefined,
+        recipientName: args.recipientName ? String(args.recipientName) : undefined,
+      });
+      return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
     }
 
     case 'consume_item': {
@@ -438,6 +563,9 @@ export async function executeGMTool(
     }
 
     case 'resolve_hazard': {
+      if (!world.findCharacter(campaignId, String(args.characterName || ''))) {
+        return { output: unknownCharacter(db, campaignId, args.characterName), stateChanged: false, failed: true };
+      }
       const hazardType = (args.hazardType as 'fall' | 'trap' | 'fire' | 'poison' | 'other') || 'other';
       const heightMeters = typeof args.heightMeters === 'number' ? args.heightMeters : undefined;
       const severity = (args.severity as 'minor' | 'moderate' | 'severe') || undefined;

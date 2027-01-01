@@ -1,4 +1,5 @@
 import type { Character, GameEvent, NPCEntity } from '@rpg/shared';
+import type { LedgerReport } from './stateLedger.js';
 import type { ToolExecutionRecord } from './tools.js';
 
 export interface NarrativeStateConsistencyDimensions {
@@ -17,6 +18,8 @@ export interface EvaluationResult {
   passed: boolean;
   criticalFailure: boolean;
   blockedAndReplaced?: boolean;
+  /** Resultado da conferência entre narração e ficha neste turno. */
+  ledger?: LedgerReport;
   dimensions: NarrativeStateConsistencyDimensions;
   violations: string[];
   checkedAt: string;

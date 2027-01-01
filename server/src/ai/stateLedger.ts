@@ -1,0 +1,420 @@
+import type { Character } from '@rpg/shared';
+import type { GameDatabase } from '../db/database.js';
+import type { WorldManager } from '../world/worldManager.js';
+import { rollDiceExpression } from '../engine/dice.js';
+import { findByName, normalizeText } from '../engine/transactions.js';
+import { executeGMTool, type ToolExecutionRecord } from './tools.js';
+import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
+
+/**
+ * Conferência entre o que o Mestre narrou e o que está na ficha.
+ * A IA só aponta os fatos narrados; quem calcula, valida e grava é o servidor.
+ */
+export const LEDGER_TOOL: AIToolDefinition = {
+  name: 'report_narrated_changes',
+  description: 'Lista as mudanças de vida, dinheiro, itens e condições que a narração afirma terem acontecido.',
+  parameters: {
+    type: 'object',
+    properties: {
+      changes: {
+        type: 'array',
+        description: 'Vazio quando a narração não afirma nenhuma mudança.',
+        items: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: [
+                'damage', 'heal', 'death', 'purchase', 'sale', 'give',
+                'gold_gain', 'gold_spend', 'item_gain', 'item_loss',
+                'condition_add', 'condition_remove',
+              ],
+            },
+            character: { type: 'string', description: 'Quem sofre a mudança, compra, vende ou entrega.' },
+            evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' },
+            severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
+            amount: { type: 'number', description: 'PV ou PO. Só preencha se o número foi dito.' },
+            item: { type: 'string' },
+            itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
+            quantity: { type: 'number' },
+            condition: { type: 'string' },
+            recipient: { type: 'string' },
+          },
+          required: ['kind', 'character', 'evidence'],
+        },
+      },
+    },
+    required: ['changes'],
+  },
+};
+
+const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a ficha. Liste SOMENTE mudanças que a narração afirma terem ACONTECIDO agora.
+- Inclua ferimentos descritos sem número (um corte leve é minor, um golpe forte é moderate, um golpe quase fatal é severe), curas, mortes, pagamentos, compras, itens recebidos, perdidos ou consumidos e condições.
+- NÃO inclua: ameaças, tentativas, ofertas, preços apenas anunciados, falas hipotéticas, lembranças de cenas anteriores, ações que ainda dependem de um dado.
+- NÃO repita o que já está em MUDANÇAS JÁ REGISTRADAS.
+- Uma compra é um único "purchase" com item e amount (preço total). Use o preço dito pelo jogador ou pelo vendedor. Não liste também gold_spend e item_gain.
+- evidence deve ser copiado literalmente da narração.
+Responda apenas chamando ${LEDGER_TOOL.name}.`;
+
+export interface NarratedChange {
+  kind: string;
+  character: string;
+  evidence: string;
+  severity?: 'minor' | 'moderate' | 'severe';
+  amount?: number;
+  item?: string;
+  itemType?: string;
+  quantity?: number;
+  condition?: string;
+  recipient?: string;
+}
+
+export interface LedgerReport {
+  /** unavailable: a IA não respondeu à conferência, então a narração saiu sem ela. */
+  status: 'ok' | 'unavailable';
+  applied: string[];
+  mismatches: string[];
+}
+
+export function buildLedgerMessages(params: {
+  narration: string;
+  playerActions: string[];
+  characters: Character[];
+  executions: ToolExecutionRecord[];
+}): AIMessage[] {
+  const registered = params.executions.filter((t) => t.committed).map((t) => `- ${t.output}`);
+  return [
+    { role: 'system', content: LEDGER_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: [
+        `PERSONAGENS:\n${params.characters
+          .map((c) => `- ${c.name}: ${c.gold} PO; itens: ${c.inventory.map((i) => i.name).join(', ') || 'nenhum'}`)
+          .join('\n')}`,
+        `AÇÕES DOS JOGADORES:\n${params.playerActions.map((a) => `- ${a}`).join('\n') || '- nenhuma'}`,
+        `MUDANÇAS JÁ REGISTRADAS:\n${registered.join('\n') || '- nenhuma'}`,
+        `NARRAÇÃO:\n${params.narration}`,
+      ].join('\n\n'),
+    },
+  ];
+}
+
+/** Lê a resposta da conferência; undefined quando a IA não devolveu a estrutura pedida. */
+export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | undefined {
+  let payload: unknown = res.toolCalls.find((t) => t.name === LEDGER_TOOL.name)?.arguments;
+  if (!payload) {
+    const json = res.text.match(/\{[\s\S]*\}/)?.[0];
+    try {
+      const parsed = json ? JSON.parse(json) : undefined;
+      payload = parsed?.arguments ?? parsed?.parameters ?? parsed;
+    } catch {
+      return undefined;
+    }
+  }
+  let changes = (payload as { changes?: unknown } | undefined)?.changes;
+  if (typeof changes === 'string') {
+    try {
+      changes = JSON.parse(changes);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(changes)) return undefined;
+  const num = (v: unknown) => {
+    const n = typeof v === 'string' && v.trim() ? Number(v.replace(',', '.')) : v;
+    return typeof n === 'number' && Number.isFinite(n) ? Math.abs(n) : undefined;
+  };
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  return changes
+    .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+    .map((c) => ({
+      kind: String(c.kind || ''),
+      character: String(c.character || ''),
+      evidence: String(c.evidence || ''),
+      severity: c.severity === 'severe' || c.severity === 'moderate' ? c.severity : 'minor',
+      amount: num(c.amount),
+      item: str(c.item),
+      itemType: str(c.itemType),
+      quantity: num(c.quantity),
+      condition: str(c.condition),
+      recipient: str(c.recipient),
+    }));
+}
+
+/** A prova precisa estar no texto: impede que a conferência invente um fato não narrado. */
+function isGrounded(evidence: string, narration: string): boolean {
+  const quote = normalizeText(evidence);
+  if (!quote) return false;
+  const text = normalizeText(narration);
+  if (text.includes(quote)) return true;
+  const words = quote.split(' ').filter((w) => w.length > 3);
+  const present = new Set(text.split(' '));
+  return words.length >= 3 && words.filter((w) => present.has(w)).length / words.length >= 0.8;
+}
+
+type Mark = 'done' | 'refused';
+const key = (name: string, what: string) => `${normalizeText(name)}|${what}`;
+
+/** O que o servidor já decidiu neste turno, por alvo e tipo: nada disso pode ser cobrado de novo. */
+function indexExecutions(world: WorldManager, campaignId: string, executions: ToolExecutionRecord[]): Map<string, Mark> {
+  const marks = new Map<string, Mark>();
+  for (const ex of executions) {
+    const refused = !ex.committed && /insuficiente|não possui|possui apenas|excede|está morto/i.test(ex.output);
+    if (!ex.committed && !refused) continue;
+    const mark: Mark = ex.committed ? 'done' : 'refused';
+    const a = ex.args;
+    const nameOf = (v: unknown) => world.findCharacter(campaignId, String(v ?? ''))?.name ?? String(v ?? '');
+    const set = (name: string, what: string, m = mark) => {
+      if (marks.get(key(name, what)) !== 'done') marks.set(key(name, what), m);
+    };
+    const itemKey = (v: unknown) => normalizeText(String(v ?? ''));
+    const who = nameOf(a.characterName ?? a.tokenName);
+    const hp = Number(a.hpDelta ?? 0);
+    if (hp) set(who, hp < 0 ? 'damage' : 'heal');
+    if (a.firstAidRoll !== undefined) set(who, 'heal');
+    if (Number(a.goldDelta ?? 0)) set(who, 'gold');
+    const added = a.addItem as { name?: string } | string | undefined;
+    if (added) set(who, `gain:${itemKey(typeof added === 'string' ? added : added.name)}`);
+    if (a.removeItemName) set(who, `loss:${itemKey(a.removeItemName)}`);
+    if (a.addCondition) set(who, `cond:${itemKey(a.addCondition)}`);
+    if (a.removeCondition) set(who, `uncond:${itemKey(a.removeCondition)}`);
+    if (ex.toolName === 'resolve_hazard') set(who, 'damage');
+    if (ex.toolName === 'consume_item') set(who, `loss:${itemKey(a.itemName)}`);
+    if (ex.toolName === 'resolve_attack') {
+      set(nameOf(a.targetName), 'damage', ex.committed && /ERROU/.test(ex.output) ? 'refused' : mark);
+    }
+    if (ex.toolName === 'trade') {
+      const item = itemKey(a.itemName);
+      if (Number(a.gold ?? 0)) set(who, 'gold');
+      if (item) set(who, `${a.action === 'buy' ? 'gain' : 'loss'}:${item}`);
+      if (a.action === 'give') {
+        const to = nameOf(a.recipientName);
+        if (Number(a.gold ?? 0)) set(to, 'gold');
+        if (item) set(to, `gain:${item}`);
+      }
+    }
+  }
+  return marks;
+}
+
+function lookup(marks: Map<string, Mark>, name: string, what: string): Mark | undefined {
+  const exact = marks.get(key(name, what));
+  if (exact || !what.includes(':')) return exact;
+  // Nomes de item variam entre a ferramenta e o texto ("Poção" e "Poção de Cura").
+  const [kind, item] = what.split(':');
+  const prefix = key(name, `${kind}:`);
+  for (const [k, mark] of marks) {
+    if (!k.startsWith(prefix)) continue;
+    const other = k.slice(prefix.length);
+    if (item && other && (` ${other} `.includes(` ${item} `) || ` ${item} `.includes(` ${other} `))) return mark;
+  }
+  return undefined;
+}
+
+const HEAL_DICE = { minor: '1d8+2', moderate: '2d8+2', severe: '3d8+3' } as const;
+const MAX_NARRATED_HP = 60;
+
+/** Registra o que faltava e devolve as afirmações que o servidor não pode confirmar. */
+export async function applyNarratedChanges(params: {
+  db: GameDatabase;
+  world: WorldManager;
+  campaignId: string;
+  narration: string;
+  changes: NarratedChange[];
+  executions: ToolExecutionRecord[];
+}): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[] }> {
+  const { db, world, campaignId, narration } = params;
+  const applied: ToolExecutionRecord[] = [];
+  const mismatches: string[] = [];
+
+  const run = async (toolName: string, args: Record<string, unknown>) => {
+    const res = await executeGMTool(db, world, campaignId, toolName, args);
+    const record: ToolExecutionRecord = {
+      toolName,
+      args,
+      authorized: !res.failed,
+      executed: true,
+      committed: !res.failed,
+      output: res.output,
+    };
+    applied.push(record);
+    if (res.failed) mismatches.push(res.output);
+    return !res.failed;
+  };
+
+  // Negociações primeiro: elas já cobrem o dinheiro e o item citados em separado.
+  const order = (c: NarratedChange) => (['purchase', 'sale', 'give'].includes(c.kind) ? 0 : c.kind === 'death' ? 2 : 1);
+  const changes = [...params.changes].sort((a, b) => order(a) - order(b));
+
+  for (const change of changes) {
+    if (!isGrounded(change.evidence, narration)) continue;
+    const marks = indexExecutions(world, campaignId, [...params.executions, ...applied]);
+    const char = world.findCharacter(campaignId, change.character);
+
+    if (!char) {
+      if (change.kind !== 'damage' && change.kind !== 'death') continue;
+      const tokens = db.getCombat(campaignId)?.active ? db.getTacticalMap(campaignId)?.tokens ?? [] : [];
+      const found = findByName(tokens, change.character);
+      if (found.status !== 'found' || found.entry.hpCurrent <= 0) continue;
+      const token = found.entry;
+      const mark = lookup(marks, token.name, 'damage');
+      if (mark === 'refused') {
+        mismatches.push(`O ataque contra ${token.name} errou: não houve ferimento.`);
+      } else if (!mark) {
+        const dice = change.severity === 'severe' ? '3d6' : change.severity === 'moderate' ? '2d6' : '1d6';
+        const amount = Math.max(1, Math.round(Math.min(MAX_NARRATED_HP, change.amount || rollDiceExpression(dice).total)));
+        await run('update_tactical_map', { tokenName: token.name, hpDelta: -amount });
+      }
+      if (change.kind === 'death') {
+        const now = db.getTacticalMap(campaignId)?.tokens.find((t) => t.id === token.id);
+        if (now && now.hpCurrent > 0) {
+          mismatches.push(`${token.name} continua de pé com ${now.hpCurrent}/${now.hpMax} PV: não morreu.`);
+        }
+      }
+      continue;
+    }
+
+    /** true quando o servidor ainda não decidiu este fato e ele pode ser registrado. */
+    const pending = (what: string, refusedText: string) => {
+      const mark = lookup(marks, char.name, what);
+      if (mark === 'refused') mismatches.push(refusedText);
+      return !mark;
+    };
+    const quantity = change.quantity ? Math.max(1, Math.round(change.quantity)) : 1;
+    const item = change.item;
+    const itemKey = normalizeText(item ?? '');
+
+    switch (change.kind) {
+      case 'damage':
+      case 'death': {
+        if (char.conditions.includes('Morto')) break;
+        if (pending('damage', `O golpe contra ${char.name} não causou dano.`)) {
+          if (change.kind === 'damage' && change.amount) {
+            await run('update_character', {
+              characterName: char.name,
+              hpDelta: -Math.round(Math.min(MAX_NARRATED_HP, change.amount)),
+            });
+          } else {
+            await run('resolve_hazard', {
+              characterName: char.name,
+              hazardType: 'other',
+              severity: change.kind === 'death' ? 'severe' : change.severity,
+              reason: change.evidence.slice(0, 120),
+            });
+          }
+        }
+        if (change.kind === 'death') {
+          const now = world.findCharacter(campaignId, char.name);
+          if (now && !now.conditions.includes('Morto')) {
+            mismatches.push(
+              `${now.name} NÃO morreu: está com ${now.hpCurrent}/${now.hpMax} PV${
+                now.conditions.length ? ` (${now.conditions.join(', ')})` : ''
+              }.`
+            );
+          }
+        }
+        break;
+      }
+      case 'heal':
+        if (char.hpCurrent < char.hpMax && pending('heal', `${char.name} não recuperou PV.`)) {
+          await run('update_character', {
+            characterName: char.name,
+            hpDelta: Math.max(
+              1,
+              Math.round(
+                Math.min(MAX_NARRATED_HP, change.amount || rollDiceExpression(HEAL_DICE[change.severity ?? 'minor']).total)
+              )
+            ),
+          });
+        }
+        break;
+      case 'purchase':
+        if (!item || !pending(`gain:${itemKey}`, `${char.name} não comprou ${item}.`)) break;
+        if (!pending('gold', `${char.name} não tinha dinheiro: ${item} não foi comprado.`)) {
+          // O pagamento já saiu por outra ferramenta; falta só entregar o item.
+          if (lookup(marks, char.name, 'gold') === 'done') {
+            await run('update_character', { characterName: char.name, addItem: { name: item, type: change.itemType, quantity } });
+          }
+          break;
+        }
+        if (change.amount === undefined) {
+          mismatches.push(`A compra de ${item} por ${char.name} não foi concluída: falta combinar o preço.`);
+          break;
+        }
+        await run('trade', {
+          characterName: char.name,
+          action: 'buy',
+          itemName: item,
+          itemType: change.itemType,
+          quantity,
+          gold: change.amount,
+        });
+        break;
+      case 'sale':
+        if (!item || !pending(`loss:${itemKey}`, `${char.name} não vendeu ${item}.`)) break;
+        if (change.amount === undefined) {
+          mismatches.push(`A venda de ${item} por ${char.name} não foi concluída: falta combinar o preço.`);
+          break;
+        }
+        await run('trade', { characterName: char.name, action: 'sell', itemName: item, quantity, gold: change.amount });
+        break;
+      case 'give': {
+        const to = change.recipient ? world.findCharacter(campaignId, change.recipient) : undefined;
+        if (!pending(item ? `loss:${itemKey}` : 'gold', `${char.name} não entregou nada.`)) break;
+        if (to) {
+          await run('trade', {
+            characterName: char.name,
+            action: 'give',
+            itemName: item,
+            quantity,
+            gold: change.amount,
+            recipientName: to.name,
+          });
+        } else if (item) {
+          await run('consume_item', { characterName: char.name, itemName: item, quantity });
+        } else if (change.amount) {
+          await run('update_character', { characterName: char.name, goldDelta: -change.amount });
+        }
+        break;
+      }
+      case 'gold_gain':
+      case 'gold_spend': {
+        const spending = change.kind === 'gold_spend';
+        if (!pending('gold', `${char.name} não ${spending ? 'gastou' : 'recebeu'} dinheiro.`)) break;
+        if (!change.amount) {
+          mismatches.push(`Diga quantas PO ${char.name} ${spending ? 'gastou' : 'recebeu'}: nada foi registrado.`);
+          break;
+        }
+        await run('update_character', { characterName: char.name, goldDelta: spending ? -change.amount : change.amount });
+        break;
+      }
+      case 'item_gain':
+        if (!item || !pending(`gain:${itemKey}`, `${char.name} não recebeu ${item}.`)) break;
+        await run('update_character', {
+          characterName: char.name,
+          addItem: { name: item, type: change.itemType ?? 'misc', quantity },
+        });
+        break;
+      case 'item_loss':
+        if (!item || !pending(`loss:${itemKey}`, `${char.name} não tinha ${item}.`)) break;
+        await run('consume_item', { characterName: char.name, itemName: item, quantity });
+        break;
+      case 'condition_add':
+      case 'condition_remove': {
+        const adding = change.kind === 'condition_add';
+        if (!change.condition) break;
+        const cond = normalizeText(change.condition);
+        // Morte, desmaio e sangramento decorrem dos PV, nunca só do texto.
+        if (['morto', 'inconsciente', 'sangrando'].includes(cond)) break;
+        if (char.conditions.some((c) => normalizeText(c) === cond) === adding) break;
+        if (!pending(`${adding ? 'cond' : 'uncond'}:${cond}`, `${char.name} não mudou de condição.`)) break;
+        await run('update_character', {
+          characterName: char.name,
+          [adding ? 'addCondition' : 'removeCondition']: change.condition,
+        });
+        break;
+      }
+    }
+  }
+  return { applied, mismatches: [...new Set(mismatches)] };
+}

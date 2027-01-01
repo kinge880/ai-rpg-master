@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveNarrator } from '@rpg/shared';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { resolveNarrator, voiceNarration } from '@rpg/shared';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
 import type { AIProvider } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
@@ -43,6 +43,11 @@ function voices(opts: { local?: 'ok' | 'fora'; geminiFirst?: number; geminiFails
   };
   return { calls, gen: new VoiceGenerator(tmp(), engines) };
 }
+
+// O motor de voz segue testado mesmo com a voz desativada no jogo.
+const shipped = voiceNarration.enabled;
+beforeAll(() => void (voiceNarration.enabled = true));
+afterAll(() => void (voiceNarration.enabled = shipped));
 
 describe('Direção de voz', () => {
   it('uma voz só narra a cena, inclusive as falas', () => {
@@ -201,6 +206,19 @@ describe('Cena, voz e imagem juntas', () => {
     expect(await t.voice.gen.get(id)!.firstAudio).toBe(true);
     expect(t.db.getCampaignById(t.camp.id)!.sceneImageUrl).toBe('/media/cena.png');
     expect(t.lateCount()).toBe(0);
+  });
+
+  it('voz desativada no jogo: a cena sai sem gerar nem esperar voz, mesmo com alguém ouvindo', async () => {
+    voiceNarration.enabled = false;
+    try {
+      const t = table();
+      const { narrationEvent } = await t.ai.runGMTurn(t.camp.id);
+      expect(narrationEvent!.metadata!.audioUrl).toBeUndefined();
+      expect(t.voice.calls).toHaveLength(0);
+      expect(t.db.getCampaignById(t.camp.id)!.sceneImageUrl).toBe('/media/cena.png');
+    } finally {
+      voiceNarration.enabled = true;
+    }
   });
 
   it('ninguém ouvindo: não gera voz', async () => {

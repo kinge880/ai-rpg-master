@@ -23,6 +23,7 @@ import { WorldManager } from '../world/worldManager.js';
 import { RoomManager } from '../rooms/roomManager.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { illustrateScene } from '../media/sceneIllustrator.js';
+import { voiceNarration } from '@rpg/shared';
 import { narrationRequest } from '../ai/sceneDelivery.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
@@ -392,7 +393,7 @@ export function registerApiRoutes(
     if (body.showSuggestedActions !== undefined) updates.showSuggestedActions = String(Boolean(body.showSuggestedActions));
 
     db.updateAIConfig(updates);
-    if (updates.voiceProvider === 'local') startLocalVoice();
+    if (voiceNarration.enabled && updates.voiceProvider === 'local') startLocalVoice();
     return db.getPublicAIConfig();
   });
 
@@ -864,7 +865,7 @@ export function registerApiRoutes(
 
     const cfg = db.getInternalAIConfig();
     const provider = body.voiceProvider || cfg.voiceProvider;
-    if (provider === 'off') return { ok: false, mode: 'off' };
+    if (!voiceNarration.enabled || provider === 'off') return { ok: false, mode: 'off' };
     if (provider === 'browser') return { ok: true, mode: 'browser' };
 
     const scene = body.campaignId ? narrationRequest(db, body.campaignId, text) : undefined;

@@ -1,4 +1,4 @@
-import type { AmbientSound } from '@rpg/shared';
+import { voiceNarration, type AmbientSound } from '@rpg/shared';
 import { AmbiencePlayer } from './ambiencePlayer';
 import { NarrationStream } from './narrationStream';
 
@@ -213,6 +213,7 @@ export class AudioManager {
   };
 
   prepare = (item: Narratable, options: SpeakOptions = {}): PreparedVoice => {
+    if (!voiceNarration.enabled) return { ready: Promise.resolve(false), play: () => {}, discard: () => {} };
     const { ctx, gain } = this.output();
     const abort = new AbortController();
     let stream: NarrationStream | undefined;

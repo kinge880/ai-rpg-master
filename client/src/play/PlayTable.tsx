@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
-import { isCompanion } from '@rpg/shared';
+import { isCompanion, voiceNarration } from '@rpg/shared';
 import { ArrowLeft, BookOpen, Flag, Hand, Heart, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X, Zap } from 'lucide-react';
 import { CharacterSheet } from '../components/CharacterSheet';
 import { TacticalMap } from '../components/TacticalMap';
@@ -278,12 +278,12 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
           onRetry={canRevert ? actions.retryTurn : undefined}
           levelAction={levelAction}
           failed={state.gmFailed}
-          onListen={(ev) => {
+          onListen={voiceNarration.enabled ? (ev) => {
             if (voice.speakingId !== ev.id) voice.speak(ev, { campaignId: state.campaign.id });
             else if (voice.status === 'paused') voice.resume();
             else if (voice.status === 'playing') voice.pause();
             else voice.stop();
-          }}
+          } : undefined}
         >
           {state.gmFailed && !gmTyping && (
             <div role="alert" className="rounded-xl border border-ember/60 bg-night p-4 text-slate-100">
@@ -448,14 +448,16 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                     onClick={() => voice.setEnabled(!voice.enabled)}
                     className="btn btn-quiet mt-3 w-full justify-between"
                   >
-                    Voz do Mestre e som ambiente
+                    {voiceNarration.enabled ? 'Voz do Mestre e som ambiente' : 'Som ambiente'}
                     <span className="text-lamp">{voice.enabled ? 'Ligado' : 'Desligado'}</span>
                   </button>
                   <p className="mt-1.5 text-sm text-slate-400">É o mesmo botão de som do topo. Vale para todas as suas mesas neste aparelho.</p>
-                  <label className="mt-4 flex items-center justify-between gap-4">Volume
-                    <input type="range" min={0} max={1} step={0.05} value={voice.volume} onChange={(e) => voice.setVolume(Number(e.target.value))} className="w-40 accent-lamp" />
-                  </label>
-                  <label className="mt-4 flex items-center justify-between gap-4">Som ambiente
+                  {voiceNarration.enabled && (
+                    <label className="mt-4 flex items-center justify-between gap-4">Volume da voz
+                      <input type="range" min={0} max={1} step={0.05} value={voice.volume} onChange={(e) => voice.setVolume(Number(e.target.value))} className="w-40 accent-lamp" />
+                    </label>
+                  )}
+                  <label className="mt-4 flex items-center justify-between gap-4">Volume do ambiente
                     <input type="range" min={0} max={1} step={0.05} value={voice.ambience} onChange={(e) => voice.setAmbienceVolume(Number(e.target.value))} className="w-40 accent-lamp" />
                   </label>
                 </section>

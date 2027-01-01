@@ -9,7 +9,7 @@ import type {
   VoiceProviderName,
 } from '@rpg/shared';
 import { Activity, Cpu, Image as ImageIcon, Plus, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react';
-import { AUTO_NARRATOR, AUTO_VOICE, CLAUDE_FAST, CLAUDE_MASTER, NARRATORS, OPENAI_MODEL } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, CLAUDE_FAST, CLAUDE_MASTER, NARRATORS, OPENAI_MODEL, voiceNarration } from '@rpg/shared';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 import { api, errorText } from '../lib/api';
 
@@ -243,7 +243,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                 {[
                   { id: 'ia' as SettingsSubTab, label: 'Mestre', icon: Cpu },
                   { id: 'images' as SettingsSubTab, label: 'Imagens', icon: ImageIcon },
-                  { id: 'voice' as SettingsSubTab, label: 'Voz', icon: Volume2 },
+                  ...(voiceNarration.enabled ? [{ id: 'voice' as SettingsSubTab, label: 'Voz', icon: Volume2 }] : []),
                   { id: 'logs' as SettingsSubTab, label: 'Consumo', icon: Activity },
                 ].map((tab) => {
                   const Icon = tab.icon;

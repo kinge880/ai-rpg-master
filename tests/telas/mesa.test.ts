@@ -169,3 +169,15 @@ it('o anfitrião vê por que cada cena saiu como saiu', async () => {
   if (process.env.FOTO) await page.getByText('Como cada cena').locator('..').screenshot({ path: process.env.FOTO });
   expect(width).toBeLessThanOrEqual(390);
 });
+
+it('com a voz desativada, nenhuma tela oferece narração e o som ambiente continua', async () => {
+  const t = table();
+  app.db.addEvent({ campaignId: t.c.id, type: 'narration', actorName: 'Mestre', content: 'A ponte range sob o vento.', visibility: 'public' });
+  await play(t);
+  await page.getByText('A ponte range').first().waitFor();
+  expect(await page.getByText(/Voz do Mestre|Quer ouvir|^\s*Ouvir$/).count()).toBe(0);
+  const sound = page.getByRole('button', { name: 'Som ambiente' });
+  await sound.click();
+  expect(await sound.getAttribute('aria-pressed')).toBe('true');
+  if (process.env.FOTO) await page.screenshot({ path: process.env.FOTO });
+});

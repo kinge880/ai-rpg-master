@@ -1,3 +1,4 @@
+import { voiceNarration } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { buildScenePrompt, renderScene, visibleCondition } from '../media/sceneIllustrator.js';
@@ -13,6 +14,7 @@ type SceneImage = { url: string; prompt: string } | undefined;
 
 /** Pedido de voz da narração, com o tema da história e o clima da cena. */
 export function narrationRequest(db: GameDatabase, campaignId: string, text: string) {
+  if (!voiceNarration.enabled) return undefined;
   const cfg = db.getInternalAIConfig();
   if (cfg.voiceProvider === 'browser' || cfg.voiceProvider === 'off') return undefined;
   const camp = db.getCampaignById(campaignId);

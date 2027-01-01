@@ -127,6 +127,10 @@ export interface NarrativeDanger {
   progress: number;
   maxProgress: number;
   preventionClues: string[];
+  /** Rodadas do grupo desde o último avanço do relógio. */
+  roundsSinceAdvance?: number;
+  /** O perigo já se concretizou na história. */
+  triggered?: boolean;
 }
 
 export interface NarrativePlan {
@@ -230,6 +234,8 @@ export interface DiceRollRequest {
   die: DieType;
   advantage?: boolean;
   disadvantage?: boolean;
+  /** Teste de uma ação secreta: só o dono vê o pedido e o resultado. */
+  isPrivate?: boolean;
   resolved: boolean;
 }
 
@@ -275,6 +281,9 @@ export interface GameEvent {
   createdAt: string;
 }
 
+/** rpg: testes, dados e combate por turnos. story: tudo se resolve pela narrativa, e a ficha continua valendo. */
+export type PlayMode = 'rpg' | 'story';
+
 export interface CampaignSummaryInfo {
   id: string;
   roomCode: string;
@@ -287,6 +296,7 @@ export interface CampaignSummaryInfo {
   tensionLevel: number;
   publicBriefing?: string;
   contentLimits?: string;
+  playMode?: PlayMode;
   sceneImageUrl?: string;
   sceneImagePrompt?: string;
   suggestedActions?: string[];

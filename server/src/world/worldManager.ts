@@ -87,7 +87,25 @@ function invalidQuantity(quantity: number | undefined): boolean {
 }
 
 export class WorldManager {
+  /** Jogador que está em um turno secreto, por campanha: os registros desse turno são só dele. */
+  private secretTurns = new Map<string, string>();
+
   constructor(private db: GameDatabase) {}
+
+  /** Durante `job`, mudanças de ficha e testes pedidos ficam visíveis apenas para o jogador. */
+  public async withSecretTurn<T>(campaignId: string, playerId: string, job: () => Promise<T>): Promise<T> {
+    this.secretTurns.set(campaignId, playerId);
+    try {
+      return await job();
+    } finally {
+      this.secretTurns.delete(campaignId);
+    }
+  }
+
+  public eventAudience(campaignId: string): Pick<GameEvent, 'visibility' | 'targetPlayerId'> {
+    const playerId = this.secretTurns.get(campaignId);
+    return playerId ? { visibility: 'private', targetPlayerId: playerId } : { visibility: 'public' };
+  }
 
   /** Localiza o personagem citado; nunca substitui um nome desconhecido por outro jogador. */
   public findCharacter(campaignId: string, name: string): Character | undefined {
@@ -231,6 +249,7 @@ export class WorldManager {
       die: params.die ?? 'd20',
       advantage: params.advantage,
       disadvantage: params.disadvantage,
+      ...(this.secretTurns.has(params.campaignId) ? { isPrivate: true } : {}),
       resolved: false,
     };
     this.db.saveDiceRequest(req);
@@ -314,7 +333,8 @@ export class WorldManager {
     const event = this.db.addEvent({
       campaignId: params.campaignId,
       type: 'roll_result',
-      visibility: 'public',
+      visibility: req?.isPrivate ? 'private' : 'public',
+      targetPlayerId: req?.isPrivate ? params.playerId : undefined,
       actorName: result.characterName,
       content: `${result.characterName} rolou ${result.die.toUpperCase()} para "${result.reason}": ${result.total} (Natural ${result.natural})`,
       metadata: result as unknown as Record<string, unknown>,
@@ -472,7 +492,7 @@ export class WorldManager {
       this.db.addEvent({
         campaignId: params.campaignId,
         type: 'state_change',
-        visibility: 'public',
+        ...this.eventAudience(params.campaignId),
         actorName: char.name,
         content: summary,
       });
@@ -582,7 +602,7 @@ export class WorldManager {
       this.db.addEvent({
         campaignId: params.campaignId,
         type: 'state_change',
-        visibility: 'public',
+        ...this.eventAudience(params.campaignId),
         actorName: char.name,
         content: summary,
       });
@@ -612,7 +632,7 @@ export class WorldManager {
     this.db.addEvent({
       campaignId: params.campaignId,
       type: 'state_change',
-      visibility: 'public',
+      ...this.eventAudience(params.campaignId),
       actorName: tx.character.name,
       content: tx.reason,
     });
@@ -636,7 +656,7 @@ export class WorldManager {
     this.db.addEvent({
       campaignId: params.campaignId,
       type: 'state_change',
-      visibility: 'public',
+      ...this.eventAudience(params.campaignId),
       actorName: tx.character.name,
       content: tx.reason,
     });
@@ -759,7 +779,7 @@ export class WorldManager {
     this.db.addEvent({
       campaignId: params.campaignId,
       type: 'state_change',
-      visibility: 'public',
+      ...this.eventAudience(params.campaignId),
       actorName: 'Sistema D20',
       content: summary,
     });
@@ -910,11 +930,50 @@ export class WorldManager {
       ...current.narrativePlan,
       ...partial,
     };
+    if (partial.approachingDanger) {
+      const prev = current.narrativePlan.approachingDanger;
+      const incoming = partial.approachingDanger;
+      const same = Boolean(prev && normalizeText(prev.title) === normalizeText(incoming.title ?? prev.title));
+      const maxProgress = Math.max(2, Number(incoming.maxProgress ?? (same ? prev!.maxProgress : 4)) || 4);
+      const asked = Number(incoming.progress ?? (same ? prev!.progress : 0)) || 0;
+      // No mesmo perigo, o Mestre pode acelerar ou recuar um passo, mas não zerar o relógio.
+      const floor = same ? Math.max(0, prev!.progress - 1) : 0;
+      nextPlan.approachingDanger = {
+        ...(same ? prev : {}),
+        ...incoming,
+        title: incoming.title ?? prev?.title ?? 'Perigo em aproximação',
+        description: incoming.description ?? (same ? prev!.description : ''),
+        preventionClues: incoming.preventionClues ?? (same ? prev!.preventionClues : []),
+        maxProgress,
+        progress: Math.min(maxProgress, Math.max(floor, asked)),
+        triggered: same ? prev!.triggered : false,
+      };
+    }
     this.db.updateCampaignSecrets(campaignId, {
       worldBible: partial.worldBible ?? current.worldBible,
       narrativePlan: nextPlan,
     });
     return nextPlan;
+  }
+
+  /** Uma rodada do grupo passou: a cada duas, o perigo avança; cheio e narrado, ele fica como concretizado. */
+  public advanceDangerClock(campaignId: string, arrived: boolean): void {
+    const { narrativePlan } = this.db.getCampaignSecrets(campaignId);
+    const danger = narrativePlan.approachingDanger;
+    if (!danger || danger.triggered) return;
+    const rounds = (danger.roundsSinceAdvance ?? 0) + 1;
+    const advances = !arrived && rounds >= 2 && danger.progress < danger.maxProgress;
+    this.db.updateCampaignSecrets(campaignId, {
+      narrativePlan: {
+        ...narrativePlan,
+        approachingDanger: {
+          ...danger,
+          triggered: arrived,
+          progress: danger.progress + (advances ? 1 : 0),
+          roundsSinceAdvance: advances ? 0 : rounds,
+        },
+      },
+    });
   }
 
   public startCombat(params: {

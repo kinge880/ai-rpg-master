@@ -28,3 +28,10 @@ Substituir o envio de histórico bruto no prompt por uma Wiki Markdown viva em `
 - **Ingest (`syncCampaign`):** executado ao iniciar o servidor para campanhas existentes, ao fim de cada turno do Mestre (`orchestrator.ts`) e via `POST /api/admin/campaigns/:id/wiki/sync`.
 - **Query Cirúrgica (`buildSurgicalContext`):** injeta `index.md` + apenas os locais/NPCs ligados à cena e ações recentes + regras aplicáveis ao estado atual (`Combate.md` ou `Condicoes_e_Morte.md`).
 - **Lint (`lintCampaign`):** detecta NPC morto citado em ameaças ativas (`DEAD_NPC_IN_ACTIVE_THREAT`), links quebrados (`BROKEN_WIKILINK`) e dessincronização com o SQLite.
+
+## Turno do Mestre
+- **Contexto:** inclui quem é cada personagem (história, personalidade, aparência, atributos e perícias), o relógio de perigo e as consequências pendentes. Limite padrão de 9.000 tokens.
+- **Ações secretas:** cada uma vira um turno privado do autor (`runGMTurn` -> `runTurnFor`); fichas, testes e narração desse turno só chegam a ele. O turno público roda sem a ação secreta.
+- **Rodada em grupo:** toda ação pública da rodada é listada ao Mestre, e a narração que ignora alguém é refeita uma vez.
+- **Relógio de perigo:** avança 1 a cada 2 rodadas do grupo; cheio, o perigo acontece na rodada seguinte, uma única vez.
+- **Modo de jogo:** `campaign.playMode` (`rpg` ou `story`, em `campaign_settings`). Em `story`, não há dados nem combate por turnos, e a ficha continua sendo registrada.

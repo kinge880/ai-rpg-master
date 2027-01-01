@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GameEvent, NPCEntity } from '@rpg/shared';
+import { SKILLS } from '@rpg/shared';
 import type { AIMessage } from '../ai/types.js';
 import { buildGMSystemPrompt } from '../ai/prompts.js';
 import { GM_TOOLS } from '../ai/tools.js';
@@ -113,7 +114,7 @@ export function compileGMContext(
   const campaign = db.getCampaignById(campaignId);
   if (!campaign) return { messages: [], telemetry: null };
 
-  const maxContextTokens = options?.maxContextTokens ?? 3600;
+  const maxContextTokens = options?.maxContextTokens ?? 9000;
   const recentLimit = options?.recentEventsLimit ?? 14;
   const audience = options?.audience;
 
@@ -125,7 +126,15 @@ export function compileGMContext(
   const tacticalMap = db.getTacticalMap(campaignId);
   const summaries = db.listMemorySummaries(campaignId, 3);
   // listEvents retorna em ordem cronológica crescente (mais antigo -> mais novo)
-  const rawRecentEvents = db.listEvents(campaignId, recentLimit);
+  // Só ações e falas contam para o limite: registros de dados e de ficha não empurram a história para fora.
+  const window = db.listEvents(campaignId, recentLimit * 3);
+  let storyCount = 0;
+  let start = window.length;
+  while (start > 0 && storyCount < recentLimit) {
+    start -= 1;
+    if (!['state_change', 'system', 'roll_result'].includes(window[start].type)) storyCount += 1;
+  }
+  const rawRecentEvents = window.slice(start);
   const totalEventsInDb = db.countEvents(campaignId);
 
   // Privacidade por construção: filtra eventos recentes pela audiência antes de montar query FTS5 ou mensagens
@@ -194,10 +203,25 @@ export function compileGMContext(
   const rulesSnippets = selectRelevantRules(wiki, Boolean(combat?.active), hasCondOrLowHp, recentText);
 
   const plan = secrets.narrativePlan;
+  const danger = plan.approachingDanger;
+  const dangerLine = !danger
+    ? 'Perigo em aproximação: nenhum. Planeje um com `update_narrative_plan`.'
+    : danger.triggered
+    ? `Perigo "${danger.title}" já aconteceu. Explore as consequências e planeje o próximo.`
+    : `Perigo em aproximação: ${danger.title} (${danger.progress}/${danger.maxProgress}): ${danger.description} | Pistas para evitar: ${(danger.preventionClues ?? []).join(' | ') || 'nenhuma'}`;
+  const clip = (text: string | undefined, max: number) => {
+    const clean = (text ?? '').replace(/\s+/g, ' ').trim();
+    return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+  };
+  const skillNames = new Map(SKILLS.map((s) => [s.id, s.name]));
   const tier1Lines = [
     `=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===`,
     `Título: ${campaign.title} | Tema: ${campaign.theme} | Cena: ${campaign.currentScene} | Tensão: ${campaign.tensionLevel}/5`,
     `Atmosfera: ${campaign.atmosphere}`,
+    ...(campaign.publicBriefing ? [`Premissa conhecida pelos jogadores: ${clip(campaign.publicBriefing, 600)}`] : []),
+    ...(campaign.contentLimits
+      ? [`LIMITES DE CONTEÚDO (obrigatórios, nunca apareçam na cena nem em sugestões): ${campaign.contentLimits}`]
+      : []),
     `Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`,
     `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
     '',
@@ -206,6 +230,8 @@ export function compileGMContext(
     `Local do Plano: ${plan.sceneLocation} | Ameaças: ${plan.hiddenThreats.join(' | ') || 'Nenhuma'}`,
     `Mentiras de NPCs: ${plan.npcLies.join(' | ') || 'Nenhuma'} | Mistérios: ${plan.openMysteries.join(' | ') || 'Nenhum'}`,
     `Pistas Descobertas: ${plan.discoveredClues.join(' | ') || 'Nenhuma'}`,
+    dangerLine,
+    `Consequências pendentes: ${plan.pendingConsequences.join(' | ') || 'Nenhuma'}`,
     '',
     `=== NPCS RELEVANTES À CENA/CONSULTA (${relevantNpcs.length}/${allNpcs.length}) ===`,
     relevantNpcs.length
@@ -222,7 +248,7 @@ export function compileGMContext(
       ? chars
           .map(
             (c) =>
-              `- ${c.name} (${c.archetype} Nv.${c.level}): HP ${c.hpCurrent}/${c.hpMax}, PE ${c.peCurrent}/${c.peMax}, Def ${c.defense} (Fort ${c.defenses?.fortitude ?? c.defense}/Ref ${c.defenses?.reflexos ?? c.defense}/Von ${c.defenses?.vontade ?? c.defense}), Ouro ${c.gold}PO, Habilidades=[${c.abilities.map((a) => a.name).join(', ')}], Inventário=[${c.inventory.map((i) => `${i.name}(x${i.quantity})`).join(', ')}], Condições=[${c.conditions.join(',')}]`
+              `- ${c.name} (${c.archetype} Nv.${c.level}): HP ${c.hpCurrent}/${c.hpMax}, PE ${c.peCurrent}/${c.peMax}, Def ${c.defense} (Fort ${c.defenses?.fortitude ?? c.defense}/Ref ${c.defenses?.reflexos ?? c.defense}/Von ${c.defenses?.vontade ?? c.defense}), Ouro ${c.gold}PO, Habilidades=[${c.abilities.map((a) => a.name).join(', ')}], Inventário=[${c.inventory.map((i) => `${i.name}(x${i.quantity})`).join(', ')}], Condições=[${c.conditions.join(',')}]\n  Quem é: ${c.race}. Aparência: ${clip(c.appearance, 160)} Personalidade: ${clip(c.personality, 160)} História: ${clip(c.backstory, 320)}\n  Atributos: ${Object.entries(c.attributes).map(([k, v]) => `${k} ${v >= 0 ? '+' : ''}${v}`).join(', ')} | Perícias: ${c.proficientSkills.map((s) => skillNames.get(s) ?? s).join(', ') || 'nenhuma'}`
           )
           .join('\n')
       : '(Nenhum personagem criado ainda)',
@@ -265,7 +291,7 @@ export function compileGMContext(
 
   const tierRulesLines = rulesSnippets.map((r) => `=== REGRA (${r.title}) ===\n${r.content}`);
 
-  const baseSystem = `${buildGMSystemPrompt(campaign.phase)}\n\n${tier1Lines.join('\n')}`;
+  const baseSystem = `${buildGMSystemPrompt(campaign.phase, campaign.playMode)}\n\n${tier1Lines.join('\n')}`;
   let systemContent = baseSystem;
 
   const tier2Joined = tier2Lines.join('\n');

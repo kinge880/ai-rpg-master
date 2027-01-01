@@ -23,6 +23,7 @@ import type {
   TacticalMapState,
   VoiceProviderName,
   WorldMapState,
+  PlayMode,
 } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 import {
@@ -155,6 +156,10 @@ export class GameDatabase {
 
   private initSchema(): void {
     applyPhaseBMigrationInConnection(this.db);
+    // Aditivo e fora da migração com checksum: bancos existentes ganham a tabela sem migrar nada.
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS campaign_settings (campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE, data_json TEXT NOT NULL)'
+    );
   }
 
   // --- App Config ---
@@ -434,6 +439,7 @@ export class GameDatabase {
       tensionLevel: r.tension_level,
       publicBriefing: r.public_briefing ?? undefined,
       contentLimits: r.content_limits ?? undefined,
+      playMode: this.getCampaignSettings(r.id).playMode ?? 'rpg',
       sceneImageUrl: r.scene_image_url ?? undefined,
       sceneImagePrompt: r.scene_image_prompt ?? undefined,
       suggestedActions: JSON.parse(r.suggested_actions_json || '[]'),
@@ -477,6 +483,7 @@ export class GameDatabase {
       tensionLevel: number;
       publicBriefing: string;
       contentLimits: string;
+      playMode: PlayMode;
       sceneImageUrl: string;
       sceneImagePrompt: string;
       suggestedActions: string[];
@@ -504,6 +511,18 @@ export class GameDatabase {
         JSON.stringify(updates.suggestedActions ?? current.suggestedActions ?? []),
         campaignId
       );
+    if (updates.playMode) {
+      this.db
+        .prepare(
+          'INSERT INTO campaign_settings (campaign_id, data_json) VALUES (?, ?) ON CONFLICT(campaign_id) DO UPDATE SET data_json = excluded.data_json'
+        )
+        .run(cid, JSON.stringify({ ...this.getCampaignSettings(cid), playMode: updates.playMode }));
+    }
+  }
+
+  private getCampaignSettings(campaignId: string): { playMode?: PlayMode } {
+    const row = this.db.prepare('SELECT data_json FROM campaign_settings WHERE campaign_id = ?').get(campaignId);
+    return row ? JSON.parse(toPlain<{ data_json: string }>(row).data_json) : {};
   }
 
   // --- Secrets & Narrative Plan ---
@@ -870,6 +889,16 @@ export class GameDatabase {
     this.db
       .prepare('INSERT INTO memory_summaries (id, campaign_id, summary, up_to_event_id, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(crypto.randomUUID(), campaignId, summary, upToEventId ?? null, new Date().toISOString());
+  }
+
+  /** Eventos públicos ainda não cobertos pelo último resumo. */
+  public countPublicEventsSinceSummary(campaignId: string): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS total FROM events WHERE campaign_id = ? AND visibility = 'public' AND created_at > COALESCE((SELECT MAX(created_at) FROM memory_summaries WHERE campaign_id = ?), '')"
+      )
+      .get(campaignId, campaignId);
+    return toPlain<{ total: number }>(row).total;
   }
 
   public listMemorySummaries(campaignId: string, limit = 5): { id: string; summary: string; createdAt: string }[] {

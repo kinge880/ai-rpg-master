@@ -596,7 +596,7 @@ export async function executeGMTool(
       db.addEvent({
         campaignId,
         type: 'state_change',
-        visibility: 'public',
+        ...world.eventAudience(campaignId),
         actorName: 'Sistema D20',
         content: detail,
       });

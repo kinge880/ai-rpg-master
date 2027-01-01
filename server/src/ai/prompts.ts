@@ -74,7 +74,7 @@ ${
 ${phase === 'active' ? '' : `- Use \`update_world_map\` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).
 `}${
   direct
-    ? `- **Ritmo:** chame todas as ferramentas de que precisa em uma única resposta, terminando por \`direct_scene\`. Não escreva a narração: o texto fora das ferramentas é descartado.
+    ? `- **Ritmo:** responda com ferramentas, todas em uma única resposta. Não escreva a narração: o texto fora das ferramentas é descartado.
 `
     : phase === 'active'
     ? `- **Ritmo:** chame todas as ferramentas de que precisa em uma única resposta. Se não precisar de nenhuma, escreva a narração direto.
@@ -116,7 +116,7 @@ Não invente nada que não esteja nos eventos.`;
 
 /** Quem escreve a cena. Recebe só o que a mesa pode saber e o roteiro do Mestre. */
 export const NARRATOR_SYSTEM_PROMPT = `Você é o NARRADOR de uma mesa de RPG em Português (Brasil). O Mestre já decidiu o que acontece; você transforma o roteiro em cena.
-- Escreva de 2 a 4 parágrafos curtos, para ler no celular e ouvir em voz alta. Frases de tamanhos variados, sem listas, títulos nem linguagem de regra.
+- Escreva de 2 a 3 parágrafos curtos, para ler no celular e ouvir em voz alta. Frases de tamanhos variados, sem listas, títulos nem linguagem de regra.
 - Comece pelo resultado do que cada personagem fez, citando o nome de cada um. Depois, a reação do mundo.
 - Conte só o que está no roteiro e no resultado oficial. Não acrescente ferimento, morte, item, dinheiro, magia, pista nem explicação. Se algo parece ter um motivo escondido, descreva só o sinal.
 - O personagem é do jogador: não invente fala, decisão, pensamento, sentimento nem ato que ele não declarou. Mostre o que ele percebe.

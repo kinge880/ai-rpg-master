@@ -24,6 +24,12 @@ export interface EffectsResult {
   skipped: string[];
 }
 
+/** O que uma coisa pode ser para a mesa. Só as duas primeiras cabem na mochila ou no corpo de alguém. */
+export const NATURES = ['coisa_que_se_guarda', 'estado_da_pessoa', 'numero_da_ficha', 'cenario_ou_ideia'] as const;
+const NEEDS: Partial<Record<Stat, string>> = { item: NATURES[0], condition: NATURES[1] };
+/** Quem descreveu a mudança disse que ela não é do tipo que a ficha guarda ali. Sem essa resposta, vale o pedido. */
+export const isMisfiled = (what: Stat, nature: unknown): boolean => Boolean(NEEDS[what]) && typeof nature === 'string' && nature !== '' && nature !== NEEDS[what];
+
 export const INTENSITIES: Intensity[] = ['minor', 'moderate', 'severe', 'deadly'];
 const HEAL_DICE: Record<Intensity, string> = { minor: '1d8+2', moderate: '2d8+2', severe: '3d8+3', deadly: '3d8+3' };
 const ENERGY: Record<Intensity, number> = { minor: 1, moderate: 2, severe: 4, deadly: 6 };
@@ -288,8 +294,9 @@ export function readEffects(raw: unknown): { effects: Effect[]; error?: string }
     if (Number.isNaN(amount)) return { effects: [], error: `"${String(r.amount)}" não é um número.` };
     // Comprar uma informação gasta o ouro, mas não põe nada na mochila.
     if (what === 'item' && (r.isObject === false || r.isObject === 'false')) continue;
-    const meters = num(r.fallMeters);
     const change = LOSING.test(normalizeText(String(r.change ?? ''))) || String(r.change ?? '').trim() === '-' || (r.change === undefined && (amount ?? 0) < 0) ? 'lose' : 'gain';
+    if (change === 'gain' && isMisfiled(what, r.nature)) continue;
+    const meters = num(r.fallMeters);
     const effect: Effect = {
       who,
       what,
@@ -310,6 +317,6 @@ export function readEffects(raw: unknown): { effects: Effect[]; error?: string }
     const from = str(r.from);
     effects.push(from && change === 'gain' && (what === 'gold' || what === 'item') ? { ...effect, who: from, to: who, change: 'lose' } : effect);
   }
-  if (effects.length === 0) return { effects, error: 'informação, pista, favor ou promessa não é item. Conte na cena ou anote com log_journal.' };
+  if (effects.length === 0) return { effects, error: 'luz, lugar, informação ou promessa não é item. Conte na cena: só entra na ficha o que se guarda ou o que muda a pessoa.' };
   return { effects };
 }

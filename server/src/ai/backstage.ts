@@ -21,15 +21,15 @@ const schemaOf = (tool: string) => GM_TOOLS.find((t) => t.name === tool)!.parame
 
 /** A base do mundo não se reescreve a cada cena, e uma pista só é dos jogadores quando a cena a revelou. */
 const FIXED = ['worldBible', 'discoveredClues'];
-const withoutFixed = (schema: Record<string, unknown>) => ({
+const without = (schema: Record<string, unknown>, fields: string[]) => ({
   ...schema,
-  properties: Object.fromEntries(Object.entries(schema.properties as object).filter(([k]) => !FIXED.includes(k))),
+  properties: Object.fromEntries(Object.entries(schema.properties as object).filter(([k]) => !fields.includes(k))),
 });
 
 const parts: Record<string, Record<string, unknown>> = {
-  scene: { ...schemaOf(PARTS.scene), required: ['currentScene', 'atmosphere', 'suggestedActions'], description: 'Onde o grupo está agora, o clima, e 3 suggestedActions novas e curtas para esta situação.' },
+  scene: { ...without(schemaOf(PARTS.scene), ['suggestedActions']), required: ['currentScene', 'atmosphere'], description: 'Onde o grupo está agora e o clima.' },
   npcs: { type: 'array', items: schemaOf(PARTS.npcs), description: 'Cada NPC que apareceu pela primeira vez ou mudou nesta cena: o que sabe, quer e sente pelo grupo. Vazio se ninguém mudou.' },
-  plan: { ...withoutFixed(schemaOf(PARTS.plan)), description: 'Plano secreto. Sem um plano, ou em lugar novo, crie ameaças, mentiras e um perigo em aproximação. Senão, só o que a cena mudou, ou vazio.' },
+  plan: { ...without(schemaOf(PARTS.plan), FIXED), description: 'Plano secreto. Sem um plano, ou em lugar novo, crie ameaças, mentiras e um perigo em aproximação. Senão, só o que a cena mudou, ou vazio.' },
   map: { ...schemaOf(PARTS.map), description: 'Só se descobriram ou mudaram de lugar.' },
   ...LEDGER_NOTES_SCHEMA,
   journal: {

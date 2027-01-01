@@ -85,10 +85,14 @@ export class RotatingNvidiaProvider implements AIProvider {
       model,
       messages: formattedMessages,
       temperature: params.temperature ?? 0.8,
-      max_tokens: 1800,
+      max_tokens: params.maxTokens ?? 1800,
     };
 
-    if (isNvidiaThinkingCapable(model)) {
+    if (params.schema) {
+      body.response_format = { type: 'json_schema', json_schema: { name: 'resposta', schema: params.schema, strict: true } };
+    }
+    // Com formato obrigatório, o raciocínio gastaria o espaço da resposta.
+    if (params.schema || isNvidiaThinkingCapable(model)) {
       body.chat_template_kwargs = { enable_thinking: false };
     }
 
@@ -121,6 +125,11 @@ export class RotatingNvidiaProvider implements AIProvider {
         // Nem todo modelo aceita ferramenta obrigatória: repete com 'auto' em vez de punir a chave.
         if (params.toolChoice && body.tool_choice !== 'auto' && (res.status === 400 || res.status === 422)) {
           body.tool_choice = 'auto';
+          res = await send();
+        }
+        if (params.schema && body.response_format && (res.status === 400 || res.status === 422)) {
+          delete body.response_format;
+          if (!isNvidiaThinkingCapable(model)) delete body.chat_template_kwargs;
           res = await send();
         }
 

@@ -253,6 +253,10 @@ describe('Leitura da cena por outra IA, decidida pelo servidor', () => {
     const t = playtest(['Marta conta a Kael a informação verdadeira sobre o poço e guarda o segredo dela.'], [{ changes: [{ a_status: 'concluido', kind: 'item_gain', character: 'Kael', item: 'Informação verdadeira', itemIsObject: false, evidence: 'conta a Kael a informação verdadeira' }] }]);
     const before = t.hero('Kael').inventory.length;
     await t.act('Pergunto pelo poço');
+    // A regra não conhece palavra nenhuma: quem descreve diz o que a coisa é.
+    expect((await t.does([{ who: 'Kael', what: 'item', change: 'gain', name: 'Luz', nature: 'cenario_ou_ideia' }])).failed).toBe(true);
+    expect((await t.does([{ who: 'Kael', what: 'condition', change: 'gain', name: 'Passagem escondida', nature: 'cenario_ou_ideia' }])).failed).toBe(true);
+    expect((await t.does([{ who: 'Kael', what: 'condition', change: 'gain', name: 'Mão dormente', nature: 'estado_da_pessoa' }])).failed).toBeFalsy();
     expect((await t.does([{ who: 'Kael', what: 'item', change: 'gain', name: 'Pista', isObject: false }])).failed).toBe(true);
     await t.does([{ who: 'Kael', what: 'gold', change: 'lose', amount: 4 }, { who: 'Kael', what: 'item', change: 'gain', name: 'Boato', isObject: false }]);
     expect([t.hero('Kael').inventory.length, t.hero('Kael').gold]).toEqual([before, 16]);

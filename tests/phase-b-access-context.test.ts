@@ -593,6 +593,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'trustedTokens',
       'customProviders',
       'lastConsistencyReports', // limpo por clearCampaignState(campaignId)
+      'latestTurn', // turnId por campaignId, limpo por clearCampaignState(campaignId)
       'backstage', // Map por campaignId, limpo ao terminar e por clearCampaignState(campaignId)
       'telemetryByCampaign', // limpo por clearCampaignTelemetry(campaignId)
       'coordinatorActiveGenerations', // indexado por campaignId

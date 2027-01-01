@@ -83,6 +83,7 @@ export interface Report {
   commit: string;
   model: string;
   judge?: string;
+  judgeErrors?: string[];
   startedAt: string;
   ms: number;
   runs: ScenarioRun[];

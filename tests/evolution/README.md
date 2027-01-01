@@ -38,7 +38,7 @@ npm.cmd run build
 $env:EVOLUTION_PROVIDER = "nvidia"
 $env:EVOLUTION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"   # o modelo do Mestre
 $env:JUDGE_PROVIDER = "nvidia"
-$env:JUDGE_MODEL = "outro-modelo-da-nvidia"                        # o juiz deve ser outro
+$env:JUDGE_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"           # o juiz deve ser outro
 npm.cmd run evolution -- --label atual --only reg-queda            # comece por uma situação
 npm.cmd run evolution -- --label atual                             # depois, todas
 ```
@@ -55,7 +55,7 @@ start tests\evolution\reports\painel.html
 
 O tempo medido vai da ação até a cena publicada: os bastidores (plano, mapa, memória e sugestões) rodam depois e não contam. Na janela do servidor, cada cena escreve uma linha `[Mestre]` com o tempo, o começo e os tokens de cada etapa.
 
-Cada situação faz de 5 a 15 pedidos à IA. Se a NVIDIA limitar, o jogo troca de chave sozinho.
+Cada situação faz de 6 a 18 pedidos à IA. O `judgeErrors` do relatório diz quando o juiz não deu nota e por quê. Se a NVIDIA limitar, o jogo troca de chave sozinho.
 
 ## O que conta
 

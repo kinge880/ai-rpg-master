@@ -8,7 +8,7 @@ import { dropSentences, findLeaks, type Secret } from './secrets.js';
 export const BRIEF_TOOL: AIToolDefinition = {
   name: 'direct_scene',
   description:
-    'OBRIGATÓRIA para encerrar a resposta: entrega a cena ao narrador. Ele NÃO conhece seus segredos e escreve só com o que estiver aqui. Chame junto com as outras ferramentas e não escreva a narração no texto.',
+    'Entrega a cena ao narrador. Ele NÃO conhece seus segredos e escreve só com o que estiver aqui.',
   parameters: {
     type: 'object',
     properties: {
@@ -33,7 +33,12 @@ export const BRIEF_TOOL: AIToolDefinition = {
         type: 'array',
         items: { type: 'string' },
         description:
-          'De 2 a 4 acontecimentos em ordem, até 20 palavras cada, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Se pediu um teste, pare antes do resultado. Nunca explique o motivo escondido.',
+          'De 2 a 4 acontecimentos em ordem, até 20 palavras cada, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. O que depende de um teste de dado não vem aqui. Nunca explique o motivo escondido.',
+      },
+      afterRoll: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Até 2 acontecimentos que só valem se um teste de dado der certo. Vazio se nada depende de dado.',
       },
       npcs: {
         type: 'array',
@@ -65,6 +70,8 @@ export const BRIEF_TOOL: AIToolDefinition = {
 export interface SceneBrief {
   intents: Array<{ actor?: string; action?: string; modality?: string }>;
   beats: string[];
+  /** Só acontece se nenhum dado ficou pendente. */
+  afterRoll?: string[];
   npcs: Array<{ name: string; reaction: string; says?: string; tell?: string }>;
   reveals: string[];
   hook: string;
@@ -81,6 +88,7 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
   const brief: SceneBrief = {
     intents: objects(args.intents).map((i) => ({ actor: text(i.actor), action: text(i.action), modality: text(i.modality) })),
     beats: list(args.beats).map(text).filter(Boolean).slice(0, 8),
+    afterRoll: list(args.afterRoll).map(text).filter(Boolean).slice(0, 2),
     npcs: objects(args.npcs)
       .map((n) => ({ name: text(n.name), reaction: text(n.reaction), says: text(n.says) || undefined, tell: text(n.tell) || undefined }))
       .filter((n) => n.name)
@@ -162,7 +170,7 @@ export function sanitizeBrief(brief: SceneBrief, secrets: Secret[], known: strin
 
 /** O roteiro em linguagem de narrador. */
 export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = []): string {
-  const pace = { rapido: 'Ritmo rápido: frases curtas, um ou dois parágrafos.', normal: 'Ritmo normal.', lento: 'Ritmo lento: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
+  const pace = { rapido: 'Ritmo rápido: frases curtas, de 50 a 80 palavras.', normal: 'Ritmo normal: de 70 a 120 palavras.', lento: 'Ritmo lento, de 90 a 150 palavras: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
   return [
     '[ROTEIRO DA CENA]',
     ...(brief.beats.length ? [`O que acontece, em ordem:\n${brief.beats.map((b) => `- ${b}`).join('\n')}`] : []),
@@ -182,3 +190,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     'Escreva agora a narração, e só ela.',
   ].join('\n');
 }
+
+/** O Mestre responde dois pedidos ao mesmo tempo: um mexe nas fichas, o outro entrega a cena. */
+export const RULES_ONLY = `[REGISTRO] Neste pedido, só aplique as regras: chame, em uma única resposta, as ferramentas que a situação exige (ficha, dado, combate, missão, recado secreto). O roteiro da cena sai em outro pedido, ao mesmo tempo: escolha o desfecho mais natural para os dois combinarem. Se nada muda na ficha nem precisa de dado, responda só: nada.`;
+export const SCRIPT_ONLY = `[ROTEIRO] Neste pedido, só entregue a cena por ${BRIEF_TOOL.name}. Fichas e testes de dado são registrados em outro pedido, ao mesmo tempo: escolha o desfecho mais natural para os dois combinarem. O que depende de um dado vai em afterRoll, e o resto em beats.`;

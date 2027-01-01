@@ -44,6 +44,9 @@ export interface AIProvider {
     toolChoice?: string;
     /** Ferramentas já usadas na conversa, quando esta requisição não pode chamar nenhuma. */
     historyTools?: AIToolDefinition[];
+    /** Formato JSON obrigatório da resposta, nos provedores que aceitam. */
+    schema?: Record<string, unknown>;
+    maxTokens?: number;
     signal?: AbortSignal;
   }): Promise<AIGenerateResult>;
 }

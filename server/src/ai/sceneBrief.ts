@@ -33,11 +33,11 @@ export const BRIEF_TOOL: AIToolDefinition = {
         type: 'array',
         items: { type: 'string' },
         description:
-          'De 2 a 5 acontecimentos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Se pediu um teste, pare antes do resultado. Nunca explique o motivo escondido.',
+          'De 2 a 4 acontecimentos em ordem, até 20 palavras cada, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Se pediu um teste, pare antes do resultado. Nunca explique o motivo escondido.',
       },
       npcs: {
         type: 'array',
-        description: 'NPCs que agem na cena, cada um com jeito próprio.',
+        description: 'Só NPCs que agem na cena, cada um com jeito próprio, em frases curtas. Quem já está em beats não se repete aqui.',
         items: {
           type: 'object',
           properties: {
@@ -54,6 +54,7 @@ export const BRIEF_TOOL: AIToolDefinition = {
         items: { type: 'string' },
         description: 'Segredos que os personagens descobrem DE VERDADE nesta cena, por mérito do que fizeram. Quase sempre vazio.',
       },
+      place: { type: 'string', description: 'Só se o grupo mudou de lugar: o nome do lugar novo.' },
       hook: { type: 'string', description: 'A situação em aberto que pede uma decisão dos jogadores.' },
       pace: { type: 'string', enum: ['rapido', 'normal', 'lento'], description: 'rapido em luta e fuga, lento em mistério e conversa.' },
     },
@@ -67,6 +68,7 @@ export interface SceneBrief {
   npcs: Array<{ name: string; reaction: string; says?: string; tell?: string }>;
   reveals: string[];
   hook: string;
+  place?: string;
   pace: 'rapido' | 'normal' | 'lento';
 }
 
@@ -85,6 +87,7 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
       .slice(0, 6),
     reveals: list(args.reveals).map(text).filter(Boolean).slice(0, 3),
     hook: text(args.hook),
+    place: text(args.place) || undefined,
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
   };
   return brief.beats.length > 0 || brief.npcs.length > 0 ? brief : undefined;

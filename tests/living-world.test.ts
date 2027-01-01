@@ -34,6 +34,7 @@ async function table(names = ['Ana']) {
   const say = { narration: ['O vento sopra no cais.'], report: [{}] as Report[] };
   const asked: string[] = [];
   const ledger: string[] = [];
+  let last: Report = {};
   app.ai.registerCustomProvider('mock', {
     name: 'mesa',
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
@@ -42,7 +43,9 @@ async function table(names = ['Ana']) {
       if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
       if (req.toolChoice) {
         ledger.push(all);
-        const report = say.report.length > 1 ? say.report.shift()! : say.report[0];
+        // Os bastidores leem a mesma cena que a conferência acabou de ler.
+        const report = req.toolChoice === 'update_backstage' ? last : say.report.length > 1 ? say.report.shift()! : say.report[0];
+        last = report;
         return { ...base, text: '', toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...report } }] };
       }
       if (!all.startsWith('Você é o NARRADOR')) asked.push(all);
@@ -51,7 +54,9 @@ async function table(names = ['Ana']) {
   } as never);
   const act = async (content: string, name = names[0]) => {
     app.db.addEvent({ campaignId: id, type: 'player_action', visibility: 'public', actorName: name, content });
-    return app.ai.runGMTurn(id);
+    const res = await app.ai.runGMTurn(id);
+    await app.ai.backstageDone(id);
+    return res;
   };
   const npc = (name: string, extra = {}) => app.world.upsertNPC({ campaignId: id, name, role: 'Ferreiro', publicSummary: 'Homem de braços largos.', ...extra });
   return { id, players, say, asked, ledger, act, npc, facts: () => app.db.getWorldFacts(id) };

@@ -236,6 +236,12 @@ export class GameDatabase {
     CREATE TRIGGER IF NOT EXISTS trg_event_terms_delete AFTER DELETE ON events BEGIN
       DELETE FROM event_terms_fts WHERE campaign_id = OLD.campaign_id AND event_id = OLD.id;
     END;`);
+    // Estas palavras chegam depois que a cena já foi publicada.
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS trg_event_terms_update AFTER UPDATE OF metadata_json ON events
+    WHEN json_extract(NEW.metadata_json, '$.searchTerms') IS NOT json_extract(OLD.metadata_json, '$.searchTerms') BEGIN
+      DELETE FROM event_terms_fts WHERE campaign_id = OLD.campaign_id AND event_id = OLD.id;
+      INSERT INTO event_terms_fts (terms, campaign_id, event_id) SELECT json_extract(NEW.metadata_json, '$.searchTerms'), NEW.campaign_id, NEW.id WHERE json_extract(NEW.metadata_json, '$.searchTerms') IS NOT NULL;
+    END;`);
     // Ninguém está conectado a um servidor que acabou de ligar; depois de uma queda, o banco ainda diria que sim.
     this.db.exec('UPDATE players SET online = 0');
   }
@@ -1563,7 +1569,7 @@ export class GameDatabase {
   public saveTurnTrace(campaignId: string, trace: TurnTrace): void {
     const cid = assertCampaignId(campaignId);
     this.db
-      .prepare('INSERT INTO turn_traces (id, campaign_id, created_at, outcome, data_json) VALUES (?, ?, ?, ?, ?)')
+      .prepare('INSERT INTO turn_traces (id, campaign_id, created_at, outcome, data_json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET outcome = excluded.outcome, data_json = excluded.data_json')
       .run(trace.turnId, cid, trace.startedAt, trace.outcome, JSON.stringify(trace));
     this.db
       .prepare(

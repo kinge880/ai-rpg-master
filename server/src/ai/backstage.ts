@@ -1,0 +1,86 @@
+import { GM_TOOLS } from './tools.js';
+import { LEDGER_NOTES_SCHEMA } from './stateLedger.js';
+import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
+import type { WorldFact } from '@rpg/shared';
+
+/** Só organizam os bastidores: a cena não depende da resposta, então não esperam por elas. */
+const PARTS: Record<string, string> = {
+  npcs: 'upsert_npc',
+  plan: 'update_narrative_plan',
+  map: 'update_world_map',
+  scene: 'update_scene',
+  journal: 'log_journal',
+};
+export const BACKSTAGE_TOOLS = new Set(Object.values(PARTS));
+/** Aparecem para a mesa inteira: uma cena secreta não mexe nelas. */
+const PUBLIC_PARTS = new Set(['map', 'scene', 'journal']);
+
+export const BACKSTAGE_TOOL_NAME = 'update_backstage';
+
+const schemaOf = (tool: string) => GM_TOOLS.find((t) => t.name === tool)!.parameters;
+
+/** A base do mundo não se reescreve a cada cena, e uma pista só é dos jogadores quando a cena a revelou. */
+const FIXED = ['worldBible', 'discoveredClues'];
+const withoutFixed = (schema: Record<string, unknown>) => ({
+  ...schema,
+  properties: Object.fromEntries(Object.entries(schema.properties as object).filter(([k]) => !FIXED.includes(k))),
+});
+
+const parts: Record<string, Record<string, unknown>> = {
+  scene: { ...schemaOf(PARTS.scene), required: ['currentScene', 'atmosphere', 'suggestedActions'], description: 'Onde o grupo está agora, o clima, e 3 suggestedActions novas e curtas para esta situação.' },
+  npcs: { type: 'array', items: schemaOf(PARTS.npcs), description: 'Cada NPC que apareceu pela primeira vez ou mudou nesta cena: o que sabe, quer e sente pelo grupo. Vazio se ninguém mudou.' },
+  plan: { ...withoutFixed(schemaOf(PARTS.plan)), description: 'Plano secreto. Sem um plano, ou em lugar novo, crie ameaças, mentiras e um perigo em aproximação. Senão, só o que a cena mudou, ou vazio.' },
+  map: { ...schemaOf(PARTS.map), description: 'Só se descobriram ou mudaram de lugar.' },
+  ...LEDGER_NOTES_SCHEMA,
+  journal: {
+    type: 'object',
+    description: 'Diário que os jogadores leem.',
+    properties: { entry: { type: 'string', description: 'O que aconteceu, em uma frase.' }, isMilestone: { type: 'boolean', description: 'true só quando a cena foi um grande marco da campanha.' } },
+    required: ['entry', 'isMilestone'],
+  },
+};
+
+/** Tudo que o Mestre arruma depois que a cena já está na tela, em uma única ida à IA. */
+export const backstageTool = (isPrivate: boolean): AIToolDefinition => ({
+  name: BACKSTAGE_TOOL_NAME,
+  description: 'Atualiza os bastidores depois de uma cena já publicada.',
+  parameters: {
+    type: 'object',
+    properties: Object.fromEntries(Object.entries(parts).filter(([k]) => !isPrivate || !PUBLIC_PARTS.has(k))),
+    required: isPrivate ? ['npcs', 'plan'] : ['scene', 'npcs', 'plan'],
+  },
+});
+
+export function backstageMessages(context: AIMessage[], scene: { narration: string; results: string[]; facts: WorldFact[] }): AIMessage[] {
+  return [
+    ...context,
+    { role: 'assistant', content: scene.narration },
+    {
+      role: 'user',
+      content: [
+        '[BASTIDORES] A cena acima já foi publicada. Não escreva outra cena e não resolva ações novas.',
+        ...(scene.results.length ? [`Resultados oficiais:\n${scene.results.map((r) => `- ${r}`).join('\n')}`] : []),
+        ...(scene.facts.length ? [`FATOS CONHECIDOS:\n${scene.facts.map((f, i) => `${i + 1}. ${f.text}`).join('\n')}`] : []),
+        'Em facts, anote só promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret) e boato contado (rumor). Não anote intenção, pergunta, nem o que já está em FATOS CONHECIDOS.',
+        'scene e journal aparecem para os jogadores: não conte segredos neles.',
+        `Chame ${BACKSTAGE_TOOL_NAME}.`,
+      ].join('\n\n'),
+    },
+  ];
+}
+
+/** O pedido vira chamadas das ferramentas de sempre, que já validam tudo. O plano vem antes do que os jogadores leem. */
+export function backstageCalls(res: AIGenerateResult, isPrivate: boolean): Array<[string, Record<string, unknown>]> {
+  const args = res.toolCalls.find((t) => t.name === BACKSTAGE_TOOL_NAME)?.arguments ?? {};
+  return Object.entries(PARTS).flatMap(([part, tool]) => {
+    if (isPrivate && PUBLIC_PARTS.has(part)) return [];
+    const value = args[part];
+    return (Array.isArray(value) ? value : [value])
+      .filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v))
+      .filter((v) => part !== 'journal' || v.isMilestone === true)
+      // Lista vazia quer dizer que nada mudou, não que o que existia acabou.
+      .map((v) => Object.fromEntries(Object.entries(v).filter(([k, x]) => k !== 'isMilestone' && !(part === 'plan' && FIXED.includes(k)) && !(Array.isArray(x) && x.length === 0))))
+      .filter((v) => Object.keys(v).length > 0)
+      .map((v): [string, Record<string, unknown>] => [tool, v]);
+  });
+}

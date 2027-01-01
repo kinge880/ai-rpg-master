@@ -36,13 +36,16 @@ async function playTurn(t: Table, model: Model, scenario: Scenario, index: numbe
   const before = { ...model.usage };
   const started = Date.now();
   const res = await t.ai.runGMTurn(t.id, turn.hint);
+  const ms = Date.now() - started;
+  // A mesa não espera por isto, mas o próximo turno depende do que é gravado aqui.
+  await t.ai.backstageDone?.(t.id);
   const trace = t.db.listTurnTraces?.(t.id, 1)[0];
   return {
     actions: turn.actions.map((a) => `${a.who}: ${a.text}`),
     narration: res.narrationEvent?.content ?? '',
     whisper: res.narrationEvent?.type === 'whisper',
     tools: res.toolsExecuted ?? [],
-    ms: Date.now() - started,
+    ms,
     calls: model.usage.calls - before.calls,
     inputTokens: model.usage.inputTokens - before.inputTokens,
     outputTokens: model.usage.outputTokens - before.outputTokens,

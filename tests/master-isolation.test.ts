@@ -30,7 +30,8 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
     ids[name] = p.id;
     db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: p.id, name, archetypeId: 'vanguard', race: 'Humano', backstory: `Passado de ${name}: matou o próprio capitão.` }));
   }
-  const seen = { master: [] as string[], narrator: [] as string[] };
+  const seen = { master: [] as string[], narrator: [] as string[], ledger: [] as string[], backstage: [] as string[] };
+  let read: object = {};
   const next = <T>(list: T[]) => (list.length > 1 ? list.shift()! : list[0]);
   ai.registerCustomProvider('mock', {
     name: 'dupla',
@@ -38,7 +39,15 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
       if (req.toolChoice === 'judge_actions') return base;
-      if (req.toolChoice) return { ...base, toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...(script.audit ? next(script.audit) : {}) } }] };
+      if (req.toolChoice === 'update_backstage') {
+        seen.backstage.push(all);
+        return { ...base, toolCalls: [{ id: 'b', name: req.toolChoice, arguments: { ...read, ...script.backstage } }] };
+      }
+      if (req.toolChoice) {
+        seen.ledger.push(all);
+        read = script.audit ? next(script.audit) : {};
+        return { ...base, toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...read } }] };
+      }
       if (/array JSON de 3 strings|RESUMIDOR/.test(all)) return { ...base, text: '[]' };
       if (all.startsWith('Você é o NARRADOR')) {
         seen.narrator.push(all);
@@ -51,7 +60,9 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
   });
   const act = async (who: string, content: string) => {
     db.addEvent({ campaignId: id, type: 'player_action', visibility: 'public', actorName: who, content });
-    return (await ai.runGMTurn(id)).narrationEvent;
+    const { narrationEvent } = await ai.runGMTurn(id);
+    await ai.backstageDone(id);
+    return narrationEvent && db.listStoryEvents(id, 50).find((e) => e.id === narrationEvent.id);
   };
   return { id, world, ai, act, seen, ids, trace: () => db.listTurnTraces(id)[0], plan: () => db.getCampaignSecrets(id).narrativePlan };
 }

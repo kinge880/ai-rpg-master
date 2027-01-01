@@ -11,6 +11,32 @@ import type { WorldNews } from '../world/worldFacts.js';
 import { executeGMTool, type ToolExecutionRecord } from './tools.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 
+/** O que vale guardar para o futuro. Não segura a cena: é lido depois que ela sai. */
+export const LEDGER_NOTES_SCHEMA = {
+  facts: {
+    type: 'array',
+    description: 'Até 2 fatos que ainda vão importar daqui a várias cenas. Quase sempre vazio.',
+    items: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
+        text: { type: 'string', description: 'Uma frase completa, com os nomes.' },
+        people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
+        witnesses: { type: 'array', items: { type: 'string' }, description: 'NPCs que viram ou ouviram na cena.' },
+        evidence: { type: 'string', description: 'Trecho copiado literalmente da narração ou da ação.' },
+      },
+      required: ['kind', 'text', 'evidence'],
+    },
+  },
+  settled: { type: 'array', items: { type: 'number' }, description: 'Números dos FATOS CONHECIDOS que a cena cumpriu ou encerrou.' },
+  search: {
+    type: 'array',
+    items: { type: 'string' },
+    description:
+      'De 4 a 10 palavras que NÃO estão na narração e com que alguém perguntaria por esta cena daqui a meses: sinônimos, a categoria das coisas e o nome comum do que houve (navio afundou: naufrágio, barco, desastre). Vazio se nada importante aconteceu.',
+  },
+};
+
 /**
  * Conferência entre o que o Mestre narrou e o que está na ficha.
  * A IA só aponta os fatos narrados; quem calcula, valida e grava é o servidor.
@@ -41,7 +67,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
               ],
             },
             character: { type: 'string', description: 'Quem sofre a mudança, compra, vende ou entrega.' },
-            evidence: { type: 'string', description: 'O menor trecho que prova a mudança, copiado literalmente da narração. Uma frase no máximo.' },
+            evidence: { type: 'string', description: 'O menor trecho que prova a mudança, copiado literalmente da narração. Até 10 palavras.' },
             severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
             amount: { type: 'number', description: 'PV ou PO. Só preencha se o número foi dito.' },
             item: { type: 'string' },
@@ -54,22 +80,6 @@ export const LEDGER_TOOL: AIToolDefinition = {
           required: ['a_status', 'kind', 'character', 'evidence'],
         },
       },
-      facts: {
-        type: 'array',
-        description: 'Até 2 fatos que ainda vão importar daqui a várias cenas. Quase sempre vazio.',
-        items: {
-          type: 'object',
-          properties: {
-            kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
-            text: { type: 'string', description: 'Uma frase completa, com os nomes.' },
-            people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
-            witnesses: { type: 'array', items: { type: 'string' }, description: 'NPCs que viram ou ouviram na cena.' },
-            evidence: { type: 'string', description: 'Trecho copiado literalmente da narração ou da ação.' },
-          },
-          required: ['kind', 'text', 'evidence'],
-        },
-      },
-      settled: { type: 'array', items: { type: 'number' }, description: 'Números dos FATOS CONHECIDOS que a cena cumpriu ou encerrou.' },
       leaks: {
         type: 'array',
         description: 'NPC que demonstra saber um FATO CONHECIDO sem estar entre quem sabe. Quase sempre vazio.',
@@ -88,12 +98,6 @@ export const LEDGER_TOOL: AIToolDefinition = {
           required: ['character', 'evidence'],
         },
       },
-      search: {
-        type: 'array',
-        items: { type: 'string' },
-        description:
-          'De 4 a 10 palavras que NÃO estão na narração e com que alguém perguntaria por esta cena daqui a meses: sinônimos, a categoria das coisas e o nome comum do que houve (navio afundou: naufrágio, barco, desastre). Vazio se nada importante aconteceu.',
-      },
       ...SCENE_FACTS_SCHEMA,
       unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
@@ -107,7 +111,6 @@ const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a fich
 - NÃO repita o que já está em MUDANÇAS JÁ REGISTRADAS.
 - Uma compra é um único "purchase" com item e amount (preço total). Use o preço dito pelo jogador ou pelo vendedor. Não liste também gold_spend e item_gain.
 - evidence deve ser copiado literalmente da narração.
-Em facts, anote só promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret) e boato contado (rumor). Não anote intenção, pergunta, nem o que já está em FATOS CONHECIDOS.
 Em agency, aponte só vontade inventada: fala, escolha, sentimento ou ato que não está em AÇÕES DOS JOGADORES. Não aponte o resultado da ação declarada, o que o personagem percebe, nem reflexo do corpo (cair, tremer, recuar com o golpe).
 Responda apenas chamando ${LEDGER_TOOL.name}.`;
 
@@ -139,6 +142,8 @@ export function buildLedgerMessages(params: {
   facts?: WorldFact[];
   /** Dados que os jogadores rolaram desde a última cena. */
   rolls?: string[];
+  /** Mortos, incapazes e quem não declarou nada: a cena não pode fazê-los agir. */
+  still?: string[];
 }): AIMessage[] {
   const registered = params.executions.filter((t) => t.committed).map((t) => `- ${t.output}`);
   return [
@@ -155,6 +160,7 @@ export function buildLedgerMessages(params: {
         ...(params.facts?.length
           ? [`FATOS CONHECIDOS:\n${params.facts.map((f, i) => `${i + 1}. ${f.text}${f.knownBy ? ` (sabem: ${f.knownBy.join(', ') || 'nenhum NPC'})` : ''}`).join('\n')}`]
           : []),
+        `NÃO PODEM AGIR NESTA CENA: ${params.still?.join(', ') || 'ninguém nesta lista, deixe actors vazio'}`,
         `NARRAÇÃO:\n${params.narration}`,
       ].join('\n\n'),
     },
@@ -162,7 +168,7 @@ export function buildLedgerMessages(params: {
 }
 
 function readPayload(res: AIGenerateResult): Record<string, unknown> | undefined {
-  let payload: unknown = res.toolCalls.find((t) => t.name === LEDGER_TOOL.name)?.arguments;
+  let payload: unknown = res.toolCalls.find((t) => t.name === LEDGER_TOOL.name || t.name === 'update_backstage')?.arguments;
   if (!payload) {
     const json = res.text.match(/\{[\s\S]*\}/)?.[0];
     try {

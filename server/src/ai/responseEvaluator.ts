@@ -317,10 +317,10 @@ export function evaluateGMResponse(params: {
       if (p.kind === 'agency') {
         if (p.sentence && badSentences.includes(p.sentence)) continue;
         agency = false;
-        if (p.sentence) badSentences.push(p.sentence);
       } else if (p.kind === 'state') state = false;
       else if (p.kind === 'npcContinuity') npcContinuity = continuity = false;
       else resourceIntegrity = false;
+      if (p.sentence) badSentences.push(p.sentence);
       violations.push(p.text);
     }
   }
@@ -522,7 +522,9 @@ export function evaluateGMResponse(params: {
 
   // Memórias estruturadas: checa NPC morto confirmado e rumores tratados como fato absoluto
   for (const mem of params.retrievedMemories ?? []) {
+    // Com a leitura da IA, quem está morto já foi conferido acima.
     if (
+      reserve &&
       !mem.validTo &&
       mem.status === 'confirmed' &&
       mem.predicate === 'status' &&

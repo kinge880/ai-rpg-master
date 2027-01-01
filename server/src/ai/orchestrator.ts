@@ -13,7 +13,10 @@ import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
 import { BRIEF_TOOL, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
+import { contentWords } from './lexicon.js';
 import { sentences, collectSecrets, findLeaks } from './secrets.js';
+import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
+import { activeConditions } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { MockGMProvider } from './providers/mock.js';
@@ -68,15 +71,6 @@ export function extractSuggestedActionsFromText(text: string): string[] {
 
 const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'update_quest', 'log_journal', 'update_world_map', 'advance_campaign_phase', 'rest']);
 
-/** Só organizam os bastidores: a narração que vem junto com elas não depende da resposta. */
-const BACKSTAGE_TOOLS = new Set([
-  'update_scene',
-  'update_narrative_plan',
-  'update_world_map',
-  'upsert_npc',
-  'log_journal',
-]);
-
 /** Não contam um resultado que a cena deva narrar: são plano, organização ou recado secreto. */
 const UNTOLD_TOOLS = new Set([...BACKSTAGE_TOOLS, 'send_whisper', 'advance_campaign_phase']);
 
@@ -99,9 +93,14 @@ const SHOWN_FIELDS: Record<string, string[]> = {
 /** Identifica com que instruções uma resposta foi escrita. Muda sozinha quando o texto delas muda. */
 export const CONTEXT_VERSION = crypto
   .createHash('sha256')
-  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, BRIEF_TOOL, LEDGER_TOOL]))
+  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, BRIEF_TOOL, LEDGER_TOOL, backstageTool(false)]))
   .digest('hex')
   .slice(0, 10);
+
+/** Na NVIDIA a demora varia muito de um pedido para outro: se passar disto, um segundo sai por outra chave e vale o que chegar antes. */
+const HEDGE_MS: Partial<Record<TurnTraceStep['stage'], number>> = { arbitro: 3500, conferencia: 3500, narracao: 4500, direcao: 6000 };
+/** Uma jogada muito rápida ainda espera os bastidores da cena anterior, mas não para sempre. */
+const BACKSTAGE_WAIT_MS = 4000;
 
 /** Não existem no modo história. */
 const DICE_TOOLS = new Set([
@@ -132,6 +131,7 @@ export class AIOrchestrator {
   public readonly voiceGen: VoiceGenerator;
   /** Há alguém na mesa com o som ligado? Sem ouvintes, a cena não espera nem gasta voz. */
   private hasListeners: (campaignId: string) => boolean = () => false;
+  private backstage = new Map<string, Promise<void>>();
   private lastConsistencyReports = new Map<string, EvaluationResult>();
 
   constructor(
@@ -156,6 +156,7 @@ export class AIOrchestrator {
 
   public clearCampaignState(campaignId: string): void {
     this.lastConsistencyReports.delete(campaignId);
+    this.backstage.delete(campaignId);
   }
 
   public async warmup(): Promise<{ ok: boolean; latencyMs: number; provider: string; error?: string }> {
@@ -186,15 +187,38 @@ export class AIOrchestrator {
   private async generateWithTimeout(
     provider: AIProvider,
     req: Parameters<AIProvider['generate']>[0],
-    timeoutMs = 25000
+    timeoutMs = 25000,
+    hedgeMs?: number
   ): Promise<ReturnType<AIProvider['generate']>> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       const request = new AbortController();
       let timer: NodeJS.Timeout | undefined;
+      let hedge: NodeJS.Timeout | undefined;
+      const send = () => provider.generate({ ...req, signal: request.signal });
+      const first = send();
+      let doubled = false;
+      const answer = hedgeMs
+        ? Promise.any([
+            first,
+            new Promise<Awaited<typeof first>>((resolve, reject) => {
+              hedge = setTimeout(() => {
+                doubled = true;
+                send().then(resolve, reject);
+              }, hedgeMs);
+              // Uma recusa rápida é erro de verdade: não há por que esperar o segundo pedido.
+              first.catch((err) => {
+                clearTimeout(hedge);
+                if (!doubled) reject(err);
+              });
+            }),
+          ]).catch((err) => {
+            throw err instanceof AggregateError ? err.errors[0] : err;
+          })
+        : first;
       try {
         return await Promise.race([
-          provider.generate({ ...req, signal: request.signal }),
+          answer,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
               reject(new Error(`Timeout da IA após ${timeoutMs}ms`));
@@ -210,6 +234,9 @@ export class AIOrchestrator {
         if (!isTransient || attempt === 1) throw err;
       } finally {
         clearTimeout(timer);
+        clearTimeout(hedge);
+        // O pedido que perdeu a corrida não precisa terminar.
+        if (hedgeMs) request.abort();
       }
     }
     throw lastErr;
@@ -251,11 +278,21 @@ export class AIOrchestrator {
     }
   }
 
+  /** Espera o Mestre terminar de arrumar os bastidores da última cena. Sem prazo, espera até o fim. */
+  public async backstageDone(campaignId: string, limitMs?: number): Promise<void> {
+    const pending = this.backstage.get(campaignId);
+    if (!pending) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([pending, ...(limitMs ? [new Promise<void>((r) => (timer = setTimeout(r, limitMs)))] : [])]);
+    clearTimeout(timer);
+  }
+
   /**
    * Resolve a rodada: cada ação secreta vira um turno privado do seu autor e as demais,
    * um turno público que não conhece os segredos. `secretPlayerId` continua um turno privado (ex.: após um teste).
    */
   public async runGMTurn(campaignId: string, promptHint?: string, secretPlayerId?: string): Promise<GMTurnResult> {
+    await this.backstageDone(campaignId, BACKSTAGE_WAIT_MS);
     const recent = this.db.listStoryEvents(campaignId, 200);
     const lastIndex = (match: (e: GameEvent) => boolean) => {
       for (let i = recent.length - 1; i >= 0; i--) if (match(recent[i])) return i;
@@ -397,6 +434,10 @@ export class AIOrchestrator {
       trace.ms = Date.now() - turnStarted;
       trace.tools = toolExecutions.map((t) => ({ name: t.toolName, args: t.args, committed: t.committed, output: t.output }));
       if (eventId) trace.eventId = eventId;
+      if (realAI) {
+        const s = (ms = 0) => `${(ms / 1000).toFixed(1)}s`;
+        console.log(`[Mestre] ${s(trace.ms)} no total · ${trace.steps.filter((t) => t.model).map((t) => `${t.stage} ${s(t.ms)} a partir de ${s(t.at)}${t.outputTokens ? ` (${t.outputTokens} tokens)` : ''}`).join(' · ')}`);
+      }
       try {
         this.db.saveTurnTrace(campaignId, trace);
       } catch {
@@ -409,15 +450,15 @@ export class AIOrchestrator {
       const role = stage === 'conferencia' || stage === 'arbitro' ? ('fast' as const) : ('master' as const);
       const usage = { campaignId, provider: providerName, model: req.model, role };
       try {
-        const res = await this.generateWithTimeout(provider, req, timeoutMs);
+        const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined);
         const ms = Date.now() - started;
         this.db.logAIUsage({ ...usage, inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: ms });
-        trace.steps.push({ stage, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : {}) });
+        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : {}) });
         return res;
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
         this.db.logAIUsage({ ...usage, inputTokens: 0, outputTokens: 0, latencyMs: Date.now() - started, error: stage === 'conferencia' ? `Conferência da ficha: ${error}` : error });
-        trace.steps.push({ stage, ms: Date.now() - started, model: req.model, error });
+        trace.steps.push({ stage, at: started - turnStarted, ms: Date.now() - started, model: req.model, error });
         throw err;
       }
     };
@@ -471,8 +512,11 @@ export class AIOrchestrator {
     const known = [...compiled.known, ...released];
 
     // Turno secreto não pode alterar o que todos veem: cena, diário, mapa e fase
+    /** Plano, mapa, NPCs e sugestões saem da frente da cena: são arrumados depois que ela já está na tela. */
+    const tidyLater = camp?.phase === 'active' && realAI;
     const turnTools = [...GM_TOOLS, ...(direct ? [BRIEF_TOOL] : [])].filter(
       (t) =>
+        !(tidyLater && BACKSTAGE_TOOLS.has(t.name)) &&
         !(audience.mode === 'private' && PUBLIC_ONLY_TOOLS.has(t.name)) &&
         !(storyMode && DICE_TOOLS.has(t.name))
     );
@@ -499,6 +543,10 @@ export class AIOrchestrator {
             .then((res) => parseRulings(res, declared, this.db.listCharacters(campaignId)))
             .catch(() => undefined)
         : Promise.resolve(undefined);
+
+    /** A conversa antes das ferramentas: é dela que os bastidores partem. */
+    const opening = [...messages];
+    const dangerSeen = this.db.getCampaignSecrets(campaignId).narrativePlan.approachingDanger;
 
     for (let step = 0; step < 4; step++) {
       try {
@@ -546,7 +594,7 @@ export class AIOrchestrator {
             const unpaid = payer !== undefined && toolExecutions.some((t) => !t.committed && /insuficiente para gastar/i.test(t.output) && sameHero(t.args, payer));
             const asked = JSON.stringify([tc.name, tc.arguments]);
             const repeated = tc.name === 'apply_consequences' && toolExecutions.some((t) => t.committed && JSON.stringify([t.toolName, t.args]) === asked);
-            const execResult = (PUBLIC_ONLY_TOOLS.has(tc.name) || DICE_TOOLS.has(tc.name)) && !turnTools.some((t) => t.name === tc.name)
+            const execResult = ((audience.mode === 'private' && PUBLIC_ONLY_TOOLS.has(tc.name)) || (storyMode && DICE_TOOLS.has(tc.name)))
               ? { output: `Operação rejeitada: ${tc.name} não está disponível neste turno.`, stateChanged: false, failed: true }
               : spoiler
               ? { output: `Operação rejeitada: "${spoiler}" aparece na tela dos jogadores e conta um segredo. Refaça só com o que eles percebem.`, stateChanged: false, failed: true }
@@ -715,6 +763,7 @@ export class AIOrchestrator {
       const plan = sanitizeBrief(brief ?? briefFromDraft(finalNarration || draftNarration, roundActions.map((e) => `${e.actorName || 'Alguém'} tenta: ${e.content}`)), secrets, known);
       brief = plan.brief;
       known.push(...brief.reveals);
+      if (brief.place && audience.mode === 'public' && !findLeaks(brief.place, secrets, known).length) this.db.updateCampaignMeta(campaignId, { currentScene: brief.place.slice(0, 120) });
       trace.reveals = brief.reveals;
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
       script = [{ role: 'user', content: briefLines(brief, [...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : []) }];
@@ -744,12 +793,18 @@ export class AIOrchestrator {
       .filter((e) => e.type === 'player_action' && (e.visibility === 'public' || e.targetPlayerId === audience.targetPlayerId))
       .map((e) => e.content);
     let audit: SceneAudit | undefined;
-    let searchTerms: string | undefined;
     /** Quem agiu, o que usou e o que foi decidido sem dado, na última versão lida. */
     let sceneFacts: SceneFacts | undefined;
     const ledger: LedgerReport = { status: 'ok', applied: [], mismatches: [] };
     const factOwner = audience.mode === 'private' ? audience.targetPlayerId : undefined;
-    let news: WorldNews | undefined;
+    const still = [
+      ...this.db.listNPCs(campaignId).filter((n) => n.status === 'dead').map((n) => `${n.name} (morto)`),
+      ...this.db.listCharacters(campaignId).flatMap((c) => {
+        const stuck = activeConditions(c).filter((x) => x.cannotAct).map((x) => x.name);
+        if (stuck.length > 0) return [`${c.name} (${stuck.join(', ')})`];
+        return audience.mode === 'public' && roundActions.length > 0 && !this.db.getCombat(campaignId)?.active && silent.includes(c.name) ? [`${c.name} (não declarou nada)`] : [];
+      }),
+    ];
     const before = registeredSinceLastScene(this.db, campaignId, factOwner).filter((r) => !toolOutputs.some((o) => o.includes(r.output)));
     const rewriteRequest = (current: string, wrong: string[]) => ({
       model,
@@ -770,6 +825,8 @@ export class AIOrchestrator {
       if (!ledgerEnabled || !narration.trim() || this.db.listCharacters(campaignId).length === 0) return narration;
       let current = narration;
       let denied: string[] = [];
+      // A conferência já não respondeu neste turno: insistir só faria a mesa esperar de novo.
+      if (ledger.status === 'unavailable') return narration;
       for (let pass = 0; pass < 2; pass++) {
         const fastModel = cfg.fastModel || model;
         let changes: ReturnType<typeof parseLedgerResponse>;
@@ -788,16 +845,16 @@ export class AIOrchestrator {
                 executions: [...before, ...toolExecutions],
                 facts,
                 rolls: diceSinceLastScene(this.db, campaignId),
+                still,
               }),
               tools: [LEDGER_TOOL],
               toolChoice: LEDGER_TOOL.name,
               temperature: 0,
             },
-            12000
+            8000
           );
           changes = parseLedgerResponse(res);
-          ({ news, leaks } = parseLedgerNews(res, { narration: current, playerActions, facts, npcs: this.db.listNPCs(campaignId) }));
-          searchTerms = parseSearchTerms(res, current);
+          ({ leaks } = parseLedgerNews(res, { narration: current, playerActions, facts, npcs: this.db.listNPCs(campaignId) }));
           sceneFacts = parseSceneFacts(res, current);
           audit = parseSceneAudit(res, {
             narration: current,
@@ -861,7 +918,6 @@ export class AIOrchestrator {
           break;
         }
       }
-      news = undefined;
       // Antes de trocar a cena inteira, tira só o que o servidor desmentiu.
       const bad = sentences(current).filter((s) => denied.some((d) => isGrounded(d, s)));
       return trimNarration(current, bad) ?? neutralNarration();
@@ -970,7 +1026,6 @@ export class AIOrchestrator {
           outcome = 'trimmed';
         } else {
           finalNarration = neutralNarration();
-          news = undefined;
           evalResult = { ...evalResult, blockedAndReplaced: true };
           outcome = 'replaced';
         }
@@ -990,6 +1045,39 @@ export class AIOrchestrator {
 
     const cleanNarration = stripInternalMetaTags(finalNarration);
 
+    /** Opções curtas para os celulares. Falhar aqui não atrapalha a cena. */
+    const suggest = async (scene: string): Promise<void> => {
+      try {
+        const fastModel = cfg.fastModel || model;
+        const sugRes = await provider.generate({
+          model: fastModel,
+          temperature: 0.4,
+          signal: AbortSignal.timeout(20_000),
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Gere exatamente 3 opções curtas (máximo 65 caracteres cada) do que os jogadores podem fazer AGORA com base na narração abaixo. Responda APENAS com um array JSON de 3 strings em português.',
+            },
+            { role: 'user', content: scene.slice(-900) },
+          ],
+        });
+        const match = sugRes.text.match(/\[[\s\S]*\]/);
+        if (match) {
+          const parsed = JSON.parse(match[0]);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            if (!delivery.isCurrent()) return;
+            this.db.updateCampaignMeta(campaignId, {
+              suggestedActions: parsed.map(String).slice(0, 3),
+            });
+            if (delivery.published) this.onMediaReady?.(campaignId);
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    };
+
     if (cleanNarration) {
       delivery.stage(cleanNarration);
 
@@ -1002,39 +1090,9 @@ export class AIOrchestrator {
         const extracted = extractSuggestedActionsFromText(cleanNarration);
         if (extracted.length >= 2) {
           this.db.updateCampaignMeta(campaignId, { suggestedActions: extracted });
-        } else if (providerName !== 'mock') {
+        } else if (providerName !== 'mock' && !tidyLater) {
           // Não segura a cena: se demorar mais que voz e imagem, as opções aparecem em seguida.
-          void (async () => {
-              try {
-                const fastModel = cfg.fastModel || model;
-                const sugRes = await provider.generate({
-                  model: fastModel,
-                  temperature: 0.4,
-                  signal: AbortSignal.timeout(20_000),
-                  messages: [
-                    {
-                      role: 'system',
-                      content:
-                        'Gere exatamente 3 opções curtas (máximo 65 caracteres cada) do que os jogadores podem fazer AGORA com base na narração abaixo. Responda APENAS com um array JSON de 3 strings em português.',
-                    },
-                    { role: 'user', content: cleanNarration.slice(-900) },
-                  ],
-                });
-                const match = sugRes.text.match(/\[[\s\S]*\]/);
-                if (match) {
-                  const parsed = JSON.parse(match[0]);
-                  if (Array.isArray(parsed) && parsed.length > 0) {
-                    if (!delivery.isCurrent()) return;
-                    this.db.updateCampaignMeta(campaignId, {
-                      suggestedActions: parsed.map(String).slice(0, 3),
-                    });
-                    if (delivery.published) this.onMediaReady?.(campaignId);
-                  }
-                }
-              } catch {
-                // Non-fatal
-              }
-            })();
+          void suggest(cleanNarration);
         }
       }
       }
@@ -1053,13 +1111,11 @@ export class AIOrchestrator {
         metadata: {
           ...(ready?.audioUrl ? { audioUrl: ready.audioUrl } : {}),
           deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
-          ...(searchTerms && outcome !== 'replaced' ? { searchTerms } : {}),
           ...(ignored.length ? { unanswered: roundActions.filter((e) => ignored.includes(e.actorName ?? '')).map((e) => `${e.actorName}: ${e.content}`.slice(0, 400)) } : {}),
         },
       });
     }
 
-    if (narrationEvent && news) recordWorldNews(this.db, campaignId, news, factOwner);
     // O que todos descobriram nesta cena deixa de ser segredo nas próximas.
     if (narrationEvent && !isPrivateDelivery && trace.reveals.length > 0 && outcome !== 'replaced') {
       const clues = this.db.getCampaignSecrets(campaignId).narrativePlan.discoveredClues;
@@ -1071,6 +1127,79 @@ export class AIOrchestrator {
     // No mesmo passo do texto, para a mesma sincronização levar tudo. O que não ficou pronto entra depois.
     if (narrationEvent) delivery.publish(narrationEvent.id, () => this.onMediaReady?.(campaignId));
     else delivery.cancel();
+
+    if (narrationEvent && tidyLater && outcome !== 'replaced') {
+      const scene = narrationEvent;
+      // A rodada pode ter sido desfeita, ou a mesa trocado de história, enquanto a IA respondia.
+      const stands = () => this.db.listStoryEvents(campaignId, 60).some((e) => e.id === scene.id);
+      const run = async () => {
+        const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
+        const res = await ask(
+          'bastidores',
+          {
+            model,
+            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts }),
+            tools: [backstageTool(isPrivateDelivery)],
+            toolChoice: BACKSTAGE_TOOL_NAME,
+            temperature: 0.7,
+          },
+          30000
+        );
+        if (!stands()) return;
+        const { news } = parseLedgerNews(res, { narration: cleanNarration, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId) });
+        // Quem escreve aqui conhece os segredos, e isto chega às telas: só passa o que a mesa já pode saber.
+        const hidden = [...secrets, ...secretsNow()];
+        recordWorldNews(this.db, campaignId, { ...news, facts: news.facts.filter((f) => findLeaks(f.text, hidden, [...known, cleanNarration]).length === 0) }, factOwner);
+        const secretWords = new Set(contentWords(hidden.map((h) => h.text).join(' ')));
+        const searchTerms = parseSearchTerms(res, cleanNarration)?.split(' ').filter((w) => !secretWords.has(w)).join(' ');
+        if (searchTerms) {
+          const now = this.db.listStoryEvents(campaignId, 60).find((e) => e.id === scene.id);
+          this.db.updateEventMetadata(campaignId, scene.id, { ...(now?.metadata ?? scene.metadata), searchTerms });
+        }
+        let suggested = updatedSuggestionsInTurn;
+        const wantsSuggestions = !isPrivateDelivery && cfg.showSuggestedActions && !this.db.listPendingDiceRequests(campaignId).some((r) => !r.resolved);
+        for (const [name, args] of backstageCalls(res, isPrivateDelivery)) {
+          const danger = args.approachingDanger as { title?: string; progress?: number } | undefined;
+          const clock = this.db.getCampaignSecrets(campaignId).narrativePlan.approachingDanger;
+          // O relógio andou enquanto a IA respondia: vale o passo que ela pediu, não o número que ela viu.
+          if (danger && typeof danger.progress === 'number' && dangerSeen && clock && normalizeText(clock.title) === normalizeText(danger.title ?? clock.title)) {
+            danger.progress = clock.progress + Math.max(0, danger.progress - dangerSeen.progress);
+          }
+          if (name === 'update_scene') {
+            // Numa jogada seguinte já publicada, o lugar e as opções são dela.
+            if (!delivery.isCurrent()) continue;
+            if (!wantsSuggestions) delete args.suggestedActions;
+            else suggested ||= Array.isArray(args.suggestedActions) && args.suggestedActions.length > 0;
+          }
+          const spoiler = this.spoiler(name, args, [...secrets, ...secretsNow()], known);
+          const done = spoiler
+            ? { output: `Operação rejeitada: "${spoiler}" conta um segredo.`, failed: true }
+            : await executeGMTool(this.db, this.world, campaignId, name, args);
+          if (spoiler && name === 'update_scene') suggested = updatedSuggestionsInTurn;
+          changed ||= !done.failed;
+          toolExecutions.push({ toolName: name, args, authorized: !done.failed, executed: !spoiler, committed: !done.failed, output: done.output });
+        }
+        if (wantsSuggestions && !suggested && providerName !== 'mock') await suggest(cleanNarration);
+      };
+      const { ms: spent } = trace;
+      let changed = false;
+      const before = this.backstage.get(campaignId) ?? Promise.resolve();
+      const job: Promise<void> = before
+        .then(run)
+        .catch((err) => console.warn('[Mestre] Bastidores ficaram para a próxima cena:', err instanceof Error ? err.message : err))
+        .then(() => {
+          trace.ms = spent;
+          trace.tools = toolExecutions.map((t) => ({ name: t.toolName, args: t.args, committed: t.committed, output: t.output }));
+          if (stands()) {
+            this.db.saveTurnTrace(campaignId, trace);
+            if (changed) this.onMediaReady?.(campaignId);
+          }
+        })
+        // O servidor fechou no meio do caminho.
+        .catch(() => {})
+        .finally(() => this.backstage.get(campaignId) === job && this.backstage.delete(campaignId));
+      this.backstage.set(campaignId, job);
+    }
 
     if (this.wiki) {
       try {

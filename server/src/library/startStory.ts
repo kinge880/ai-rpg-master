@@ -9,7 +9,9 @@ export function startStory(
   db: GameDatabase,
   store: StoryStore,
   story: StoryTemplate,
-  mode: PlayMode
+  mode: PlayMode,
+  /** Jogo solo não espera o grupo: a história começa assim que a ficha fica pronta. */
+  solo = false
 ): CampaignSummaryInfo {
   const genre = STORY_GENRES.find((g) => g.id === story.genre)?.label ?? 'Fantasia';
   const campaign = db.createCampaign({
@@ -21,7 +23,7 @@ export function startStory(
 
   db.updateCampaignMeta(campaign.id, {
     playMode: mode,
-    phase: 'char_creation',
+    phase: solo ? 'active' : 'char_creation',
     currentScene: story.openingScene,
     atmosphere: story.tone,
     objectives: story.objectives,

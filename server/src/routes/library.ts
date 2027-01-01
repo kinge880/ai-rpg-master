@@ -103,8 +103,9 @@ export function registerLibraryRoutes(
   fastify.post('/api/admin/library/:id/start', async (req, reply) => {
     const story = store.get((req.params as { id: string }).id);
     if (!story) return reply.code(404).send(NOT_FOUND);
-    const mode: PlayMode = (req.body as { mode?: string } | undefined)?.mode === 'story' ? 'story' : 'rpg';
-    const campaign = startStory(db, store, story, mode);
+    const body = (req.body || {}) as { mode?: string; solo?: boolean };
+    const mode: PlayMode = body.mode === 'story' ? 'story' : 'rpg';
+    const campaign = startStory(db, store, story, mode, body.solo === true);
 
     if (!story.coverImageUrl && story.imagePrompt && imageGen) {
       const cfg = db.getInternalAIConfig();

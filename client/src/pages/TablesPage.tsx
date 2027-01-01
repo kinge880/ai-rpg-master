@@ -1,0 +1,42 @@
+import React from 'react';
+import { MonitorPlay } from 'lucide-react';
+import { forgetRoom } from '../lib/rooms';
+import { Link } from '../lib/router';
+import { useRequest } from '../lib/useRequest';
+import { loadJoinedRooms, RoomTile } from './HomePage';
+
+export const TablesPage: React.FC = () => {
+  const rooms = useRequest('joined', loadJoinedRooms);
+  return (
+    <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6">
+      <h1 className="text-5xl">Minhas mesas</h1>
+      <p className="mt-2 text-slate-300">As histórias em que você já entrou neste aparelho.</p>
+      <ul className="mt-8 grid gap-4 md:grid-cols-2">
+        {rooms.data?.map((room) => (
+          <li key={room.roomCode}>
+            <RoomTile room={room} />
+            <button
+              type="button"
+              onClick={() => {
+                if (!window.confirm(`Tirar "${room.title}" desta lista? Para voltar ao mesmo personagem você vai precisar deste aparelho; depois de tirar, entrar de novo cria outro jogador.`)) return;
+                forgetRoom(room.roomCode);
+                rooms.reload();
+              }}
+              className="mt-1 min-h-9 px-2 text-sm text-slate-400 hover:text-slate-100"
+            >
+              Tirar da lista
+            </button>
+          </li>
+        ))}
+      </ul>
+      {rooms.data?.length === 0 && (
+        <div className="rounded-2xl border border-line bg-panel p-8">
+          <h2 className="text-2xl">Nenhuma história em andamento</h2>
+          <p className="mt-2 text-slate-300">Comece uma sozinho agora, ou entre na mesa de um amigo com o código da sala.</p>
+          <Link to="/explorar" className="btn btn-primary mt-5">Escolher uma história</Link>
+        </div>
+      )}
+      <Link to="/admin" className="btn btn-quiet mt-10"><MonitorPlay className="size-4" /> Mesas que eu conduzo</Link>
+    </div>
+  );
+};

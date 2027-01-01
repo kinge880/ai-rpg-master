@@ -239,6 +239,12 @@ export function analyzeTurnDirectives(params: {
       );
     }
 
+    if (/\b(?:descans|acamp|dorm|repous)[a-záéíóúãõç]*\b/i.test(text)) {
+      directives.push(
+        `[DESCANSO] (${actor}): Se a ação é parar para descansar e o lugar permite, chame \`rest\` (short ou long) antes de narrar. Se não permite, mostre o que impede.`
+      );
+    }
+
     if (intent.isHostileAttack) {
       directives.push(
         `[COMBATE HOSTIL DETECTADO] (${actor}): O jogador declarou um ataque hostil. Use \`resolve_attack\` ou \`start_combat\` para garantir que o combate formal, iniciativa e PV estejam registrados no servidor.`

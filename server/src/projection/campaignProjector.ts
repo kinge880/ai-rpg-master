@@ -141,6 +141,7 @@ export interface PlayerDiceRequestDTO extends PublicDiceRequestDTO {
   readonly advantage: boolean;
   readonly disadvantage: boolean;
   readonly isPrivate: boolean;
+  readonly attack?: { readonly targetName: string; readonly bonus: number };
 }
 
 export interface PublicCombatDTO {
@@ -430,7 +431,8 @@ function toPlayerDiceRequestDTO(d: DiceRollRequest): PlayerDiceRequestDTO {
   return {
     ...toPublicDiceRequestDTO(d),
     targetPlayerId: String(d.targetPlayerId),
-    ...(typeof d.dc === 'number' ? { dc: d.dc } : {}),
+    ...(typeof d.dc === 'number' && !d.attack ? { dc: d.dc } : {}),
+    ...(d.attack ? { attack: { targetName: String(d.attack.targetName), bonus: Number(d.attack.bonus) } } : {}),
     die: d.die,
     ...(d.skill ? { skill: String(d.skill) } : {}),
     advantage: Boolean(d.advantage),

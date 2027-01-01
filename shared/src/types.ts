@@ -264,6 +264,8 @@ export interface DiceRollRequest {
   disadvantage?: boolean;
   /** Teste de uma ação secreta: só o dono vê o pedido e o resultado. */
   isPrivate?: boolean;
+  /** O dado é de um ataque. A defesa do alvo não vai para a tela. */
+  attack?: { targetName: string; bonus: number };
   resolved: boolean;
 }
 
@@ -283,12 +285,15 @@ export interface DiceRollResult {
   degree?: RollDegree;
   advantage?: boolean;
   disadvantage?: boolean;
+  attack?: { targetName: string; hit: boolean; damage: number; defeated: boolean };
 }
 
 export type GameEventType =
   | 'narration'
   | 'npc_dialogue'
   | 'player_action'
+  /** Combinação entre os jogadores. Não gasta a vez nem chama o Mestre. */
+  | 'table_talk'
   | 'roll_result'
   | 'state_change'
   | 'whisper'

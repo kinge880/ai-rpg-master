@@ -19,6 +19,7 @@ import { ThemeVote } from './ThemeVote';
 
 export interface PlayActions {
   sendAction: (text: string) => void;
+  tableTalk: (text: string) => void;
   rollDice: (roll: { requestId?: string; die?: DieType; attribute?: AttributeKey; reason?: string }) => void;
   setStance: (stance: 'normal' | 'defensive' | 'total_defense') => void;
   moveToken: (x: number, y: number) => void;
@@ -105,6 +106,10 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
   const voice = useVoiceNarrator();
 
   const pending = state.pendingRolls.find((r) => !r.resolved && r.targetPlayerId === state.myPlayerId);
+  const awaitedDice = state.pendingRolls
+    .filter((r) => !r.resolved && r.targetPlayerId !== state.myPlayerId)
+    .map((r) => r.targetCharacterName)
+    .filter((name) => state.players.some((p) => p.online && p.id === state.characters.find((c) => c.name === name)?.playerId));
   const latestNarration = [...state.events].reverse().find((e) => e.type === 'narration');
   const weapon = me?.inventory.find((i) => i.type === 'weapon' && i.equipped)?.name;
 
@@ -153,7 +158,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
     ev.metadata?.card === 'level_up' && ev.actorName === me?.name && me?.attributePoints ? (
       <button type="button" onClick={() => setPanel('ficha')} className="btn btn-primary mt-3">Distribuir pontos</button>
     ) : undefined;
-  const choices = state.showSuggestedActions === false || inCombat || pending || shownRoll || !connected || state.campaign.phase !== 'active' || state.explorationRound?.actedPlayerIds.includes(state.myPlayerId)
+  const choices = state.showSuggestedActions === false || inCombat || pending || awaitedDice.length > 0 || shownRoll || !connected || state.campaign.phase !== 'active' || state.explorationRound?.actedPlayerIds.includes(state.myPlayerId)
     ? []
     : (state.campaign.suggestedActions ?? []).slice(0, 3);
 
@@ -254,6 +259,8 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 onSend={actions.sendAction}
                 onFreeRoll={withDice ? actions.rollDice : undefined}
                 onAsk={actions.askMaster}
+                onTalk={state.players.length > 1 ? actions.tableTalk : undefined}
+                awaitedDice={awaitedDice}
                 gmTyping={gmTyping}
                 disabled={!connected || state.campaign.phase === 'paused' || waitingStart}
                 disabledReason={

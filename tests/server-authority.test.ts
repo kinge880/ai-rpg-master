@@ -507,7 +507,9 @@ describe('Autoridade do servidor — mesa em tempo real', () => {
     const horde = Array.from({ length: 8 }, (_, i) => `Vulto ${i + 1}`);
     t.fight(['Brida', ...horde], horde);
     t.sockets[0].emit('player:pass_turn');
-    await t.until(() => t.narrations() === 8 && t.turnOf() === 'Brida');
+    await t.until(() => t.turnOf() === 'Brida' && t.app.db.getCombat(t.camp.id)!.round === 2);
+    expect(t.narrations()).toBe(2); // quatro inimigos por narração
+    for (const name of horde) expect(t.prompts.join('\n')).toContain(`"${name}"`);
   });
 
   it('duas rolagens ao mesmo tempo: o Mestre reage às duas', async () => {

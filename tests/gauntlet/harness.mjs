@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { createAppServer } from '../../server/dist/index.js';
 import { GameDatabase } from '../../server/dist/db/database.js';
 
-const require = createRequire('file:///c:/Users/bruno/Desktop/rpg/package.json');
+const require = createRequire(import.meta.url);
 const { io: ioClient } = require('socket.io-client');
 
 export function loadEnvKeysIntoDb(db) {

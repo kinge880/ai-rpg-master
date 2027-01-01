@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
-import { Coins, Dices, EyeOff, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
+import { BookOpen, Coins, Dices, EyeOff, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
 import { isImageLoaded } from '../lib/images';
 import { CoverArt } from '../story/CoverArt';
 
@@ -25,6 +25,7 @@ const withSpeech = (text: string): React.ReactNode[] =>
   text.split(/("[^"\n]+"|“[^”\n]+”)/).map((part, i) => (i % 2 ? <span key={i} style={{ color: 'var(--story-speech)' }}>{part}</span> : part));
 
 const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
+  recap: { label: 'Anteriormente', icon: BookOpen },
   quest_active: { label: 'Nova missão', icon: Flag },
   quest_done: { label: 'Missão concluída', icon: Trophy },
   quest_failed: { label: 'Missão perdida', icon: Flag },
@@ -35,6 +36,14 @@ const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
 const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ event, action }) => {
   const meta = event.metadata as { card: string; detail?: string; reward?: string };
   const { label, icon: Icon } = CARDS[meta.card];
+  if (meta.card === 'recap') {
+    return (
+      <section aria-label={label} className="rounded-xl border border-lamp/60 bg-night p-5 text-slate-100">
+        <h3 className="flex items-center gap-2.5 font-display text-xl font-semibold text-lamp"><Icon className="size-5" aria-hidden="true" /> {label}</h3>
+        <p className="story-text mt-2">{event.content}</p>
+      </section>
+    );
+  }
   const levelUp = meta.card === 'level_up';
   const title = levelUp ? meta.detail : event.content.replace(/^[^:]+: /, '');
   return (
@@ -106,6 +115,8 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
   useLayoutEffect(() => {
     const box = scroller.current;
     if (!box) return;
+    // Conversa do grupo não tira ninguém do meio da leitura.
+    if (last?.type === 'table_talk' && !firstPaint.current && box.scrollHeight - box.scrollTop - box.clientHeight > 240) return;
     const behavior = firstPaint.current ? 'instant' : 'smooth';
     firstPaint.current = false;
     if (latestRef.current && last?.type !== 'player_action' && !gmTyping) {
@@ -153,6 +164,13 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
               </div>
             );
           }
+          if (ev.type === 'table_talk') {
+            return (
+              <p key={ev.id} className="pl-4 text-base" style={{ color: 'var(--story-muted)' }}>
+                <span className="font-semibold">{ev.actorName}</span> ao grupo: {ev.content}
+              </p>
+            );
+          }
           if (ev.type === 'whisper') {
             return (
               <div key={ev.id} className="rounded-xl bg-violet-950 p-4 text-violet-100">
@@ -169,7 +187,7 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
                 <Dices className="size-5 shrink-0 text-slate-400" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm text-slate-300">{roll?.reason ? `${ev.actorName}: ${roll.reason}` : ev.content}</p>
-                  {degree && <p className={`font-semibold ${degree.className}`}>{degree.label}</p>}
+                  {degree && <p className={`font-semibold ${degree.className}`}>{String(ev.metadata?.detail ?? degree.label)}</p>}
                 </div>
                 {roll?.total !== undefined && (
                   <p className="text-right font-display text-3xl leading-none font-semibold">

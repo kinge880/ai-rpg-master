@@ -21,6 +21,8 @@ import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { RoomManager } from '../rooms/roomManager.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
+import { illustrateScene } from '../media/sceneIllustrator.js';
+import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
@@ -165,18 +167,14 @@ export function registerApiRoutes(
       });
     }
     if (body.imagePrompt && imageGen) {
-      const cfg = db.getInternalAIConfig();
-      if (cfg.imageProvider !== 'off') {
-        imageGen
-          .generateSceneImage(body.imagePrompt, cfg)
-          .then((url) => {
-            if (url) {
-              db.updateCampaignMeta(campaign.id, { sceneImageUrl: url });
-              rooms.broadcastStateSync(campaign.id);
-            }
-          })
-          .catch(() => {});
-      }
+      const prompt = body.imagePrompt;
+      illustrateScene(
+        db,
+        imageGen,
+        campaign.id,
+        async () => ({ prompt, seedKey: campaign.id }),
+        () => rooms.broadcastStateSync(campaign.id)
+      ).catch(() => {});
     }
 
     return db.getCampaignById(campaign.id)!;
@@ -557,6 +555,7 @@ export function registerApiRoutes(
       archetype?: string;
       appearance?: string;
       theme?: string;
+      visualStyle?: string;
     };
     if (!imageGen) return { portraitUrl: null };
     const cfg = db.getInternalAIConfig();
@@ -564,7 +563,9 @@ export function registerApiRoutes(
       return { portraitUrl: null, disabled: true };
     }
     const prompt = await buildFaithfulPortraitPrompt(body, ai, cfg);
-    const portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg);
+    const portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg, {
+      style: resolveVisualStyle(body.visualStyle, body.theme),
+    });
     return { portraitUrl, promptUsed: prompt };
   });
 
@@ -816,7 +817,9 @@ export function registerApiRoutes(
         ai,
         cfg
       );
-      portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg);
+      portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg, {
+        style: resolveVisualStyle(camp?.visualStyle, effectiveTheme),
+      });
     }
 
     return {

@@ -21,6 +21,7 @@ import {
 } from './stateLedger.js';
 import type { AIMessage, AIProvider } from './types.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
+import { buildScenePrompt, illustrateScene } from '../media/sceneIllustrator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 
@@ -314,7 +315,6 @@ export class AIOrchestrator {
     const toolOutputs: string[] = [];
     const failedTools: Array<{ tool: string; output: string }> = [];
     let updatedSuggestionsInTurn = false;
-    let generatedSceneImageInTurn = false;
     let finalNarration = '';
     let draftNarration = '';
     let recordedActualInputTokens = false;
@@ -388,10 +388,7 @@ export class AIOrchestrator {
                   stateChanged: false,
                   failed: true,
                 }
-              : await executeGMTool(this.db, this.world, campaignId, tc.name, tc.arguments, {
-                  imageGen: this.imageGen,
-                  onMediaReady: () => this.onMediaReady?.(campaignId),
-                });
+              : await executeGMTool(this.db, this.world, campaignId, tc.name, tc.arguments);
             const isUnauthorized =
               Boolean(execResult.failed) &&
               /rejeitada|não encontrado|não possui|insuficiente|bloqueada|excede/i.test(execResult.output);
@@ -409,9 +406,6 @@ export class AIOrchestrator {
               tc.arguments.suggestedActions.length > 0
             ) {
               updatedSuggestionsInTurn = true;
-            }
-            if (tc.name === 'update_scene' && tc.arguments?.imagePrompt) {
-              generatedSceneImageInTurn = true;
             }
             if (!execResult.failed) {
               toolsExecuted.push(tc.name);
@@ -779,22 +773,7 @@ export class AIOrchestrator {
       }
       }
 
-      // 2. Imagem fiel da cena em paralelo (apenas para cenas públicas)
-      if (
-        !isPrivateDelivery &&
-        !generatedSceneImageInTurn &&
-        this.imageGen &&
-        cfg.imageProvider !== 'off' &&
-        providerName !== 'mock'
-      ) {
-        parallelTasks.push(
-          this.generateSceneImageForNarration(campaignId, cleanNarration, provider, cfg).catch(
-            () => {}
-          )
-        );
-      }
-
-      // 3. Pré-síntese de voz em paralelo (chega pronta no metadata.audioUrl!)
+      // 2. Pré-síntese de voz em paralelo (chega pronta no metadata.audioUrl!)
       if (
         providerName !== 'mock' &&
         !this.customProviders.has(providerName) &&
@@ -851,6 +830,18 @@ export class AIOrchestrator {
       });
     }
 
+    // Parte da narração publicada e não segura a entrega do texto
+    if (narrationEvent && !isPrivateDelivery && this.imageGen) {
+      const llm = providerName === 'mock' ? undefined : { provider, model: cfg.fastModel || model };
+      illustrateScene(
+        this.db,
+        this.imageGen,
+        campaignId,
+        () => buildScenePrompt(this.db, campaignId, cleanNarration, llm),
+        () => this.onMediaReady?.(campaignId)
+      ).catch((err) => console.warn('[Imagem] Falha ao ilustrar a cena:', err));
+    }
+
     if (this.wiki) {
       try {
         this.wiki.syncCampaign(this.db, campaignId);
@@ -865,50 +856,6 @@ export class AIOrchestrator {
     }
 
     return { narrationEvent, toolsExecuted };
-  }
-
-  private async generateSceneImageForNarration(
-    campaignId: string,
-    narrationText: string,
-    provider: AIProvider,
-    cfg: ReturnType<GameDatabase['getInternalAIConfig']>
-  ): Promise<void> {
-    if (!this.imageGen) return;
-    const camp = this.db.getCampaignById(campaignId);
-    const fastModel = cfg.fastModel || cfg.masterModel;
-    let scenePrompt = `${camp?.theme || 'dark fantasy'} RPG scene, dramatic atmospheric lighting, detailed environment`;
-
-    try {
-      const res = await provider.generate({
-        model: fastModel,
-        temperature: 0.2,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'Extract the EXACT concrete visual scene from this RPG narration in 25-40 English words: specific location, lighting, objects, weather, and creatures/characters actually described in the text. Do NOT invent unrelated generic castles or characters. No text, no watermark, no UI. Return ONLY the English prompt on one line.',
-          },
-          {
-            role: 'user',
-            content: `Theme: ${camp?.theme || 'Fantasia Sombria'}\nNarration: ${narrationText.slice(-900)}`,
-          },
-        ],
-      });
-      const cleaned = (res.text || '').replace(/^["'`]+|["'`]+$/g, '').replace(/\s+/g, ' ').trim();
-      if (cleaned.length >= 15) scenePrompt = cleaned.slice(0, 320);
-    } catch {
-      // keep fallback scenePrompt
-    }
-
-    const url = await this.imageGen.generateSceneImage(scenePrompt, {
-      imageProvider: cfg.imageProvider,
-      comfyuiUrl: cfg.comfyuiUrl,
-      comfyuiCheckpoint: cfg.comfyuiCheckpoint,
-    });
-    if (url) {
-      this.db.updateCampaignMeta(campaignId, { sceneImageUrl: url, sceneImagePrompt: scenePrompt });
-      this.onMediaReady?.(campaignId);
-    }
   }
 
   public async summarizeRecentEvents(campaignId: string): Promise<void> {

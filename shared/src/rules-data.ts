@@ -508,3 +508,15 @@ export const EQUIPMENT_CATALOG: Record<string, EquipmentStats> = {
   'Martelo': weapon('1d10', 20, 2),
   'Montante de Aço': weapon('2d8', 19, 2),
 };
+
+/** Estilos de ilustração prontos. `campaign.visualStyle` aceita um destes ids ou uma descrição livre. */
+export const VISUAL_STYLES: ReadonlyArray<{ id: string; label: string; prompt: string }> = [
+  { id: 'fantasia', label: 'Fantasia pintada', prompt: 'fantasy digital painting, rich colors, cinematic lighting' },
+  { id: 'dark-fantasy', label: 'Fantasia sombria', prompt: 'dark fantasy oil painting, moody dramatic lighting' },
+  { id: 'scifi', label: 'Ficção científica', prompt: 'science fiction concept art, futuristic technology, cinematic lighting' },
+  { id: 'cyberpunk', label: 'Cyberpunk', prompt: 'cyberpunk digital painting, neon lights, rainy futuristic city mood' },
+  { id: 'realista', label: 'Realista', prompt: 'realistic cinematic film still, natural lighting, period-accurate details' },
+  { id: 'anime', label: 'Anime', prompt: 'anime illustration, clean line art, expressive characters, vivid colors' },
+  { id: 'quadrinhos', label: 'Quadrinhos', prompt: 'comic book illustration, bold ink lines, dynamic composition' },
+  { id: 'aquarela', label: 'Aquarela', prompt: 'storybook watercolor illustration, soft light, delicate brushwork' },
+];

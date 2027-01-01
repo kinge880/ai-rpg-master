@@ -38,8 +38,8 @@ const TERM_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bruiv[oa]\b/gi, 'vibrant bright red ginger hair'],
   [/\bloir[oa]\b/gi, 'blonde hair'],
   // Rosto & detalhes
-  [/\bbarba\b|\bbarbudo\b/gi, 'bearded'],
   [/\bsem\s+barba\b/gi, 'clean-shaven face'],
+  [/\bbarba\b|\bbarbudo\b/gi, 'bearded'],
   [/\bcicatriz\b/gi, 'facial scar'],
   [/\bolhos\s+azuis\b/gi, 'blue eyes'],
   [/\bolhos\s+verdes\b/gi, 'green eyes'],
@@ -66,7 +66,7 @@ const TERM_REPLACEMENTS: Array<[RegExp, string]> = [
  * Fallback determinístico PT -> EN que coloca os traços físicos do jogador
  * no início do prompt para o modelo de imagem não usar estereótipos genéricos.
  */
-export function fallbackTranslatePortraitPrompt(input: PortraitPromptInput): string {
+export function fallbackTranslatePortraitPrompt(input: PortraitPromptInput, withFraming = true): string {
   const rawAppearance = (input.appearance || '').trim();
   let translatedAppearance = rawAppearance;
 
@@ -85,11 +85,11 @@ export function fallbackTranslatePortraitPrompt(input: PortraitPromptInput): str
     rawAppearance + ' ' + translatedAppearance
   );
   const framing = hasBodyTraits
-    ? 'three-quarter body fantasy RPG character portrait'
-    : 'upper-body fantasy RPG character portrait';
+    ? 'three-quarter body RPG character portrait'
+    : 'upper-body RPG character portrait';
 
   const parts = [
-    framing,
+    withFraming ? framing : '',
     translatedAppearance || 'distinctive traveler',
     `${translatedRace} ${translatedArch}`,
   ].filter(Boolean);
@@ -126,8 +126,8 @@ export async function buildFaithfulPortraitPrompt(
             'STRICT RULES:\n' +
             '1. Put the exact physical traits FIRST: gender, exact height/stature (e.g. "short stature"), exact body build (e.g. "very skinny slender frail build, narrow shoulders" vs "muscular"), exact hair color and style (e.g. "vibrant bright red ginger hair" — NEVER default to black hair if another color is given), face, age.\n' +
             '2. NEVER add traits that contradict the user (if user asked for short/skinny, NEVER use tall, muscular, bulky, heroic build).\n' +
-            '3. Start with "three-quarter body fantasy RPG character portrait" whenever height or body build is mentioned so the body shape is clearly visible.\n' +
-            '4. Add subtle outfit/gear matching the race and archetype without overriding body or hair.\n' +
+            '3. Start with "three-quarter body RPG character portrait" whenever height or body build is mentioned so the body shape is clearly visible.\n' +
+            '4. Add subtle outfit/gear matching the campaign theme, race and archetype without overriding body or hair.\n' +
             '5. Return ONLY the English prompt on one line, no quotes, no explanation.',
         },
         {

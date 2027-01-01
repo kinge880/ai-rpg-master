@@ -95,6 +95,18 @@ export interface InternalAIConfig {
   showSuggestedActions: boolean;
 }
 
+export interface VisualCanon {
+  characters: Record<string, { source: string; look: string }>;
+  places: Record<string, string>;
+  others: Record<string, string>;
+}
+
+interface CampaignSettings {
+  playMode?: PlayMode;
+  visualStyle?: string;
+  visualCanon?: VisualCanon;
+}
+
 export interface PlayerRecord extends Player {
   sessionToken: string;
 }
@@ -440,6 +452,7 @@ export class GameDatabase {
       publicBriefing: r.public_briefing ?? undefined,
       contentLimits: r.content_limits ?? undefined,
       playMode: this.getCampaignSettings(r.id).playMode ?? 'rpg',
+      visualStyle: this.getCampaignSettings(r.id).visualStyle || undefined,
       sceneImageUrl: r.scene_image_url ?? undefined,
       sceneImagePrompt: r.scene_image_prompt ?? undefined,
       suggestedActions: JSON.parse(r.suggested_actions_json || '[]'),
@@ -484,6 +497,7 @@ export class GameDatabase {
       publicBriefing: string;
       contentLimits: string;
       playMode: PlayMode;
+      visualStyle: string;
       sceneImageUrl: string;
       sceneImagePrompt: string;
       suggestedActions: string[];
@@ -511,16 +525,37 @@ export class GameDatabase {
         JSON.stringify(updates.suggestedActions ?? current.suggestedActions ?? []),
         campaignId
       );
-    if (updates.playMode) {
-      this.db
-        .prepare(
-          'INSERT INTO campaign_settings (campaign_id, data_json) VALUES (?, ?) ON CONFLICT(campaign_id) DO UPDATE SET data_json = excluded.data_json'
-        )
-        .run(cid, JSON.stringify({ ...this.getCampaignSettings(cid), playMode: updates.playMode }));
-    }
+    if (updates.playMode) this.saveCampaignSettings(cid, { playMode: updates.playMode });
+    if (updates.visualStyle !== undefined) this.saveCampaignSettings(cid, { visualStyle: updates.visualStyle });
   }
 
-  private getCampaignSettings(campaignId: string): { playMode?: PlayMode } {
+  /** Aparência já definida de personagens, lugares e NPCs, para as ilustrações se manterem iguais. */
+  public getVisualCanon(campaignId: string): VisualCanon {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).visualCanon ?? { characters: {}, places: {}, others: {} };
+  }
+
+  public saveVisualCanon(campaignId: string, visualCanon: VisualCanon): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { visualCanon });
+  }
+
+  public getLatestPublicNarrationId(campaignId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT id FROM events WHERE campaign_id = ? AND type = 'narration' AND visibility = 'public' ORDER BY created_at DESC, rowid DESC LIMIT 1"
+      )
+      .get(campaignId);
+    return row ? toPlain<{ id: string }>(row).id : undefined;
+  }
+
+  private saveCampaignSettings(campaignId: string, patch: CampaignSettings): void {
+    this.db
+      .prepare(
+        'INSERT INTO campaign_settings (campaign_id, data_json) VALUES (?, ?) ON CONFLICT(campaign_id) DO UPDATE SET data_json = excluded.data_json'
+      )
+      .run(campaignId, JSON.stringify({ ...this.getCampaignSettings(campaignId), ...patch }));
+  }
+
+  private getCampaignSettings(campaignId: string): CampaignSettings {
     const row = this.db.prepare('SELECT data_json FROM campaign_settings WHERE campaign_id = ?').get(campaignId);
     return row ? JSON.parse(toPlain<{ data_json: string }>(row).data_json) : {};
   }

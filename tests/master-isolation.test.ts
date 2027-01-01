@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GameDatabase } from '../server/src/db/database.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
+import { trimNarration } from '../server/src/ai/responseEvaluator.js';
 import { BRIEF_TOOL } from '../server/src/ai/sceneBrief.js';
 import { retrieveCampaignMemory } from '../server/src/memory/memoryEngine.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
@@ -10,7 +11,9 @@ import type { AIGenerateParams } from '../server/src/ai/types.js';
 type Tool = [string, Record<string, unknown>];
 const SECRET = 'O prefeito Aldric entregou os moradores ao culto da Lua Pálida.';
 let db: GameDatabase;
-afterEach(() => db?.close());
+afterEach(() => {
+  try { db?.close(); } catch { /* teste sem banco próprio */ }
+});
 
 /** `master` devolve ferramentas ou texto; `narrator` escreve; `audit` é a conferência. Tudo em ordem, repetindo o último. */
 function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narrator: string[]; audit?: Record<string, unknown>[] }, names = ['Kael', 'Lyra']) {
@@ -34,6 +37,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
     async generate(req: AIGenerateParams) {
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
+      if (req.toolChoice === 'judge_actions') return base;
       if (req.toolChoice) return { ...base, toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...(script.audit ? next(script.audit) : {}) } }] };
       if (/array JSON de 3 strings|RESUMIDOR/.test(all)) return { ...base, text: '[]' };
       if (all.startsWith('Você é o NARRADOR')) {
@@ -88,6 +92,16 @@ describe('Quem escreve a cena não conhece os segredos', () => {
     expect(t.seen.narrator[0]).not.toContain('Lua Pálida');
   });
 
+  it('ferramentas escritas como texto: aproveita o roteiro e joga fora o plano secreto', async () => {
+    const plan = JSON.stringify({ worldBible: 'Um nome inédito: Zorvath' });
+    const t = table({ master: [{ text: `update_narrative_plan ${plan}\ndirect_scene ${JSON.stringify(brief()[1])}` }, { text: `\`\`\`json\n${plan}\n\`\`\`` }], narrator: [SCENE] });
+    await t.act('Kael', 'Empurro a porta');
+    expect(t.seen.narrator[0]).toContain('- Kael empurra a porta e ela cede.');
+    await t.act('Kael', 'Espio o corredor');
+    expect(t.seen.narrator[1]).toContain('Kael tenta: Espio o corredor');
+    expect(t.seen.narrator.join()).not.toContain('Zorvath');
+  });
+
   it('texto que aparece na tela sem passar pelo narrador não conta segredo', async () => {
     const t = table({ master: [{ tools: [['update_scene', { suggestedActions: ['Atacar o vigia do culto no telhado da capela'] }], brief()] }], narrator: [SCENE] });
     await t.act('Kael', 'Empurro a porta');
@@ -102,11 +116,15 @@ describe('Quem escreve a cena não conhece os segredos', () => {
 });
 
 describe('Política de publicação', () => {
-  it('quando o Mestre insiste em decidir pelo jogador, sai só a frase errada', async () => {
+  it('a frase cortada não deixa um "Ele" solto na seguinte', () => {
+    expect(trimNarration('Kael vai até o poço. Ele se abaixa devagar. A névoa fecha sobre a borda de pedra e um balde vazio range na corda enquanto Marta fecha a janela da taverna.', ['Kael vai até o poço.'])).toBe('A névoa fecha sobre a borda de pedra e um balde vazio range na corda enquanto Marta fecha a janela da taverna.');
+  });
+
+  it('quando o narrador decide pelo jogador, sai só a frase errada, sem gastar outra ida à IA', async () => {
     const t = table({ master: [{ tools: [brief()] }], narrator: [`${SCENE} Kael decide fugir.`] });
     expect((await t.act('Kael', 'Empurro a porta'))?.content).toBe(SCENE);
     expect(t.trace().outcome).toBe('trimmed');
-    expect(t.seen.narrator).toHaveLength(2);
+    expect(t.seen.narrator).toHaveLength(1);
   });
 
   it('sem cena que preste depois do corte, vale o resultado oficial', async () => {

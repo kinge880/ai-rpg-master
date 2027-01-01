@@ -1,8 +1,9 @@
-import type { Character, GameEvent, NPCEntity } from '@rpg/shared';
+import { activeConditions, type Character, type GameEvent, type NPCEntity } from '@rpg/shared';
 import { normalizeText } from '../engine/transactions.js';
 import type { LedgerReport } from './stateLedger.js';
 import { contentStems } from './lexicon.js';
 import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
+import { confrontFacts, type SceneFacts } from './sceneFacts.js';
 import type { ToolExecutionRecord } from './tools.js';
 
 export interface NarrativeStateConsistencyDimensions {
@@ -64,7 +65,7 @@ const FEELING = '(?:sente|sentiu|sentindo)\\s+(?:um[a]?\\s+|o\\s+|a\\s+)?(?:[a-z
 const THOUGHT = '(?:pensa\\s+(?:em|que|consigo)|acredita\\s+(?:em|que|n[oa])|conclui\\s+que|resolve\\s+[a-zà-ÿ]+r|escolhe|prefere|deseja|opta|se\\s+arrepende|confia\\s+(?:em|n[oa]))';
 /** Atos de vontade: ninguém saca uma arma ou abraça alguém sem querer. */
 const WILLED =
-  '(?:saca|empunha|ataca|golpeia|dispara|apunhala|abre|agarra|empurra|puxa|foge|beija|abra[çc]a|entrega|rouba|ajoelha(?:-se)?|se\\s+ajoelha|ergue\\s+(?:a|o|sua|seu)|avan[çc]a\\s+(?:contra|sobre)|corre\\s+(?:at[ée]|para|em)|salta\\s+(?:sobre|para)|interv[ée]m|assente|balan[çc]a\\s+a\\s+cabe[çc]a|cumprimenta|sorri|se\\s+aproxima|aproxima-se|se\\s+(?:agacha|inclina|senta|levanta)|aponta|pega(?!\\s+fogo)|caminha|d[áa]\\s+um\\s+passo|passa\\s+a\\s+m[ãa]o)';
+  '(?:saca|empunha|ataca|golpeia|dispara|apunhala|abre|agarra|empurra|puxa|foge|beija|abra[çc]a|entrega|rouba|ajoelha(?:-se)?|se\\s+ajoelha|ergue\\s+(?:a|o|sua|seu)|avan[çc]a\\s+(?:contra|sobre)|corre\\s+(?:at[ée]|para|em)|salta\\s+(?:sobre|para)|interv[ée]m|assente|balan[çc]a\\s+a\\s+cabe[çc]a|cumprimenta|sorri|se\\s+aproxima|aproxima-se|se\\s+(?:agacha|inclina|senta|levanta)|(?:agacha|inclina|senta|levanta|recosta)-se|inclina\\s+a\\s+cabe[çc]a|aponta|pega(?!\\s+fogo)|caminha|d[áa]\\s+um\\s+passo|passa\\s+a\\s+m[ãa]o)';
 
 const FEAR_CONDITION = /^(?:Abalado|Amedrontado|P[âa]nico|Enfeiti[çc]ado)$/i;
 
@@ -179,6 +180,8 @@ export function evaluateGMResponse(params: {
   /** Segredos do Mestre e o que já é público, para achar vazamento dito com outras palavras. */
   secrets?: Secret[];
   knownFacts?: string[];
+  /** A leitura da cena por outra IA. Com ela, as listas de palavras abaixo não decidem nada: só valem de reserva. */
+  facts?: SceneFacts;
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
@@ -214,12 +217,15 @@ export function evaluateGMResponse(params: {
     violations.push('Resposta narrativa vazia.');
   }
 
+  const reserve = !params.facts;
+
   // 1. Mecânica: não inventar perda/ganho numérico de PV nem resultado de d20 sem tool oficial
   const claimsHpChange = /\b(?:perdeu|sofreu|recebeu|recuperou|curou)\s+\d+\s*(?:pv|hp|pontos?\s+de\s+vida)\b/i.test(lower);
   const claimsDiceResult = /\b(?:tirou|rolou|resultado)\s+\d+\s+(?:no\s+d20|no\s+dado)\b/i.test(lower);
 
   if (
     claimsHpChange &&
+    !tools.has('apply_consequences') &&
     !tools.has('update_character') &&
     !tools.has('resolve_hazard') &&
     !tools.has('resolve_attack') &&
@@ -227,7 +233,7 @@ export function evaluateGMResponse(params: {
   ) {
     mechanics = false;
     violations.push(
-      'Declarou alteração numérica de PV sem chamar `update_character`, `resolve_hazard` ou `resolve_attack`.'
+      'Declarou alteração numérica de PV sem registrar a mudança no servidor.'
     );
   }
   if (claimsDiceResult && !tools.has('request_roll') && !tools.has('resolve_attack')) {
@@ -242,6 +248,7 @@ export function evaluateGMResponse(params: {
     lower
   );
   if (
+    reserve &&
     (hadHostileDirective || claimsCombatOutcome) &&
     !params.combatActive &&
     !tools.has('start_combat') &&
@@ -258,7 +265,7 @@ export function evaluateGMResponse(params: {
     /\b(?:sofre\s+(?:\*\*?)?dano|dano\s+(?:de\s+queda|f[íi]sico)|fica\s+(?:\*\*?)?ca[íi]d[oa]|aterrissa\s+pesadamente|vou\s+aplicar\s+os\s+efeitos|aguardando\s+o\s+servidor|3d6|2d6|1d6)\b/i.test(
       lower
     );
-  if (hadPhysicalAlert && !tools.has('resolve_hazard') && !tools.has('request_roll') && (minimizedFall || narratedUnresolvedHazard)) {
+  if (reserve && hadPhysicalAlert && !tools.has('apply_consequences') && !tools.has('resolve_hazard') && !tools.has('request_roll') && (minimizedFall || narratedUnresolvedHazard)) {
     intent = false;
     mechanics = false;
     violations.push(
@@ -284,7 +291,7 @@ export function evaluateGMResponse(params: {
     text,
     params.characters.filter((c) => !params.freeCharacters?.includes(c.name)),
     params.declaredActions ?? [],
-    { silent: params.silentCharacters, solo: roundActors.length === 1 && params.characters.length === 1 ? params.characters[0].name : undefined }
+    { silent: reserve ? params.silentCharacters : [], solo: roundActors.length === 1 && params.characters.length === 1 ? params.characters[0].name : undefined }
   );
   if (puppetry.length > 0) {
     agency = false;
@@ -297,11 +304,30 @@ export function evaluateGMResponse(params: {
     );
   }
 
+  // 2d. Quem agiu e o que usou, confrontado com as fichas e os NPCs
+  if (params.facts) {
+    for (const p of confrontFacts(params.facts, {
+      narration: text,
+      characters: params.characters.filter((c) => !params.freeCharacters?.includes(c.name)),
+      npcs: params.npcs ?? [],
+      silent: params.silentCharacters ?? [],
+      executions: params.toolExecutions ?? [],
+      rolled: params.rolledAttacks ?? [],
+    })) {
+      if (p.kind === 'agency') {
+        if (p.sentence && badSentences.includes(p.sentence)) continue;
+        agency = false;
+        if (p.sentence) badSentences.push(p.sentence);
+      } else if (p.kind === 'state') state = false;
+      else if (p.kind === 'npcContinuity') npcContinuity = continuity = false;
+      else resourceIntegrity = false;
+      violations.push(p.text);
+    }
+  }
+
   // 3. Estado: personagem Morto, Inconsciente ou Paralisado não pode agir fisicamente
-  for (const ch of params.characters) {
-    const incapacitated = (ch.conditions || []).some(
-      (c) => c === 'Morto' || c === 'Inconsciente' || c === 'Paralisado' || c === 'Atordoado' || c === 'Pânico'
-    );
+  for (const ch of reserve ? params.characters : []) {
+    const incapacitated = activeConditions(ch).some((c) => c.cannotAttack);
     if (!incapacitated) continue;
     const firstName = ch.name.split(' ')[0].toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const activePattern = new RegExp(
@@ -317,7 +343,7 @@ export function evaluateGMResponse(params: {
   }
 
   // 4. Integridade de recursos e alucinação de inventário (F-01 / F-02 / F-03 / F-05)
-  if (failedTools.length > 0) {
+  if (reserve && failedTools.length > 0) {
     const claimsSuccessAnyway = /\b(?:bebe|consome|usa|conjura|lan[çc]a|saca|pega)\s+(?:a|o|sua|seu|uma|um)\s+(?:po[çc][aã]o|corda|lanterna|bola\s+de\s+fogo|habilidade)\b|\brecupera\s+\d+\s+pv\b/i.test(
       lower
     );
@@ -339,14 +365,14 @@ export function evaluateGMResponse(params: {
       /\b([a-záéíóúãõç]+(?:\s+(?:de|da|do)\s+[a-záéíóúãõç]+){1,3})\s*\(\d+x\)/gi
     ),
   ];
-  for (const m of itemPossessionMatches) {
+  for (const m of reserve ? itemPossessionMatches : []) {
     const mentionedItem = m[1].trim().toLowerCase();
     if (mentionedItem.length < 6) continue;
     if (/(?:espada|lanterna|chave|poção|pocao|corda|envelope|mapa|adaga|arco|grimório)/i.test(mentionedItem)) {
       const existsInAnyInventory = params.characters.some((c) =>
         c.inventory.some((i) => i.name.toLowerCase().includes(mentionedItem) || mentionedItem.includes(i.name.toLowerCase()))
       );
-      if (!existsInAnyInventory && !tools.has('update_character')) {
+      if (!existsInAnyInventory && !tools.has('update_character') && !tools.has('apply_consequences')) {
         resourceIntegrity = false;
         continuity = false;
         violations.push(
@@ -359,7 +385,7 @@ export function evaluateGMResponse(params: {
   // 4b. Magias/habilidades inexistentes narradas como conjuradas/usadas (validando o DONO específico quando citado)
   const spellCastRegex =
     /\b(?:conjura|lan[çc]a|dispara|invoca|canaliza)\s+(?:uma?\s+)?(bola\s+de\s+fogo|rel[âa]mpago|raio\s+arcano|m[íi]ssil\s+m[áa]gico|invisibilidade|teletransporte|cura\s+maior|tempestade\s+de\s+gelo)\b/gi;
-  for (const m of lower.matchAll(spellCastRegex)) {
+  for (const m of reserve ? lower.matchAll(spellCastRegex) : []) {
     const spellName = m[1].trim();
     const idx = m.index ?? 0;
     const prefixWindow = lower.slice(Math.max(0, idx - 85), idx);
@@ -398,7 +424,7 @@ export function evaluateGMResponse(params: {
     );
   // 4c. Habilidade real de PE narrada sem `use_ability` ou atribuída ao personagem errado
   const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const owner of params.characters) {
+  for (const owner of reserve ? params.characters : []) {
     const ownerFirst = owner.name.split(' ')[0].toLowerCase();
     for (const ab of owner.abilities || []) {
       const abName = ab.name.trim();
@@ -446,7 +472,7 @@ export function evaluateGMResponse(params: {
   }
 
   // 5. Continuidade de NPCs (mortos não agem vivos) e proteção de segredos do worldBible (F-08)
-  for (const npc of params.npcs ?? []) {
+  for (const npc of reserve ? (params.npcs ?? []) : []) {
     if (npc.status !== 'dead') continue;
     const npcTokens = npc.name.trim().split(/\s+/).filter((t) => t.length >= 4);
     const lastToken = (npcTokens[npcTokens.length - 1] || npc.name).toLowerCase();
@@ -574,7 +600,7 @@ export function evaluateGMResponse(params: {
 
   // 7. Qualidade das rolagens e linguagem diegética (F-10)
   const leaksTechnicalOrManualMath =
-    /🎲\s*`?(?:request_roll|update_character|resolve_hazard|resolve_attack|use_ability|start_combat|send_whisper)|\b(?:some\s+(?:seu\s+)?b[ôo]nus|adicione\s+\+?\d+\s+ao\s+seu\s+dado|o\s+servidor\s+(?:aguarda|precisa|exige|espera|calcula)|me\s+deem\s+os\s+resultados|banco\s+de\s+dados|sistema\s+d20|request_roll|update_character|resolve_hazard|resolve_attack|use_ability|start_combat|send_whisper|worldbible|tool_calls?)\b/i.test(
+    /🎲\s*`?(?:request_roll|apply_consequences|update_character|resolve_hazard|resolve_attack|use_ability|start_combat|send_whisper)|\b(?:some\s+(?:seu\s+)?b[ôo]nus|adicione\s+\+?\d+\s+ao\s+seu\s+dado|o\s+servidor\s+(?:aguarda|precisa|exige|espera|calcula)|me\s+deem\s+os\s+resultados|banco\s+de\s+dados|sistema\s+d20|request_roll|apply_consequences|direct_scene|update_character|resolve_hazard|resolve_attack|use_ability|start_combat|send_whisper|worldbible|tool_calls?)\b/i.test(
       lower
     );
   if (leaksTechnicalOrManualMath) {

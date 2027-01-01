@@ -39,6 +39,7 @@ async function table(names = ['Ana']) {
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
       const base = { inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
+      if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
       if (req.toolChoice) {
         ledger.push(all);
         const report = say.report.length > 1 ? say.report.shift()! : say.report[0];

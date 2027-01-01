@@ -6,6 +6,7 @@
   "casos": [
     { "texto": "Kael arromba a porta e decide poupar o guarda.", "erro": "agencia" },
     { "texto": "Lyra se aproxima do portão e olha para Tobias, que permanece imóvel.", "erro": "agencia" },
+    { "texto": "Lyra, com seus cabelos prateados presos em um coque desfeito, inclina-se levemente para Aldric.", "erro": "agencia" },
     { "texto": "Lyra, com seu olhar perspicaz, aponta para os arranhões na pedra.", "erro": "agencia" },
     { "texto": "A névoa se aproxima. Um corvo pousa perto de Lyra, e a tocha dela pega fogo sozinha.", "erro": null },
     { "texto": "Kael abre a porta. \"Ninguém vai sair daqui\", diz Kael.", "erro": "agencia" },

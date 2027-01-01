@@ -9,7 +9,7 @@ const OUTCOME: Record<TurnOutcome, { label: string; why: string; tone: string }>
   failed: { label: 'Falhou', why: 'A IA não respondeu.', tone: 'text-ember' },
 };
 const STAGE: Record<TurnTraceStep['stage'], string> = {
-  direcao: 'Mestre decide', narracao: 'Narrador escreve', reescrita: 'Nova versão', conferencia: 'Confere a ficha', avaliacao: 'Avaliação',
+  direcao: 'Mestre decide', arbitro: 'Julga as ações', narracao: 'Narrador escreve', reescrita: 'Nova versão', conferencia: 'Confere a ficha', avaliacao: 'Avaliação',
 };
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1).replace('.', ',')} s`;
 

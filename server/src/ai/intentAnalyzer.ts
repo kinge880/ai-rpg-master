@@ -67,7 +67,7 @@ export function parseFallHeightMeters(text: string): number | null {
 
 const ACTIONS: Array<[IntentAction, RegExp]> = [
   ['attack', /(?<![\p{L}])(?:atac[oa]r?|atacamos|atac[áa]-l[oa]s?|atacando|golpe(?:i[oa]|amos|ar|ando)|dispar(?:[oa]r?|ando)|esfaque(?:i[oa]|ar)|embosc[oa]r?|apunhal[oa]r?|mat(?:o|ar|[áa]-l[oa]s?)|cort[oa]\s+(?:o|a)|decepo|degol[oa]|(?:dou|acerto|desfiro)\s+(?:um|uma|o|dois|duas)\s+(?:soco|golpe|chute|espadada|facada|flechada|tiro)|(?:fa[çc]o|desfiro|dou)\s+(?:dois|duas|2)\s+(?:ataques|golpes|tiros)|lan[çc]o\s+(?:um\s+)?(?:ataque|golpe|feiti[çc]o\s+ofensivo)|parto\s+para\s+cima|(?:atiro|jogo|arremesso|lan[çc]o)\s+(?:um|uma|o|a|minha|meu)\s+(?:flecha|dardo|adaga|faca|lan[çc]a|machado)(?=\s+(?:n[oa]s?|em|contra)\s)(?!\s+n[oa]\s+(?:ch[ãa]o|po[çc]o|rio|lago|mesa|[áa]gua|parede|porta)))(?![\p{L}])/iu],
-  ['leap', /(?<![\p{L}])(?:me\s+jog(?:o|ar)|me\s+atir(?:o|ar)|pul(?:o|a|ar|ando)|salt(?:o|a|ar|ando)|despenco|atirar-se)(?![\p{L}])/iu],
+  ['leap', /(?<![\p{L}])(?:me\s+jog(?:o|ar)|me\s+(?:atir(?:o|ar)|lan[çc](?:o|ar)|solt(?:o|ar))|pul(?:o|a|ar|ando)|salt(?:o|a|ar|ando)|despenco|atirar-se)(?![\p{L}])/iu],
   ['steal', /(?<![\p{L}])(?:furt|roub|surrupi|bato\s+a\s+carteira)/iu],
   ['social', /(?<![\p{L}])(?:convenc|persuad|amea[çc]|intimid|engan|negoci|pe[çc]o|pergunt|digo|falo|conto|grito|converso|cumpriment|mint[oa])/iu],
   ['magic', /(?<![\p{L}])(?:conjur|invoc|lan[çc]o\s+(?:um|uma|o|a)?\s*(?:magia|feiti[çc]o|bola\s+de\s+fogo))/iu],
@@ -81,7 +81,7 @@ const NOT_DONE = /(?<![\p{L}])(?:n[ãa]o|nem|nunca|jamais|sem)\s+(?:(?:vou|quero
 const STOPPED = /(?<![\p{L}])(?:antes\s+de|quase|(?:desist|recus|evit|deix|hesit)[\p{L}]*\s+(?:(?:de|em)\s+)?|a\s+ponto\s+de|prestes\s+a)\s*(?:me\s+|o\s+|a\s+)?$/iu;
 const WEIGHING = /(?<![\p{L}])(?:parece\s+que|ser[aá]\s+que|e\s+se|talvez|supondo|hipoteticamente|imagin[eo]|penso\s+em|pensando\s+em|cogito|algu[eé]m|ele|ela|eles|elas)(?![\p{L}])/iu;
 const FEIGNED = /(?<![\p{L}])(?:finj[oa]|fingir|fingindo|blef[oa]|mint[oa]|simul[oa]|amea[çc][oa]r?|convenc\w*|persuad\w*)(?![\p{L}])/iu;
-const IDIOM = /(?<![\p{L}])(?:pul[oa]|salt[oa])\s+(?:de\s+(?:alegria|felicidade|susto)|da\s+cama|corda)(?![\p{L}])/iu;
+const IDIOM = /(?<![\p{L}])(?:pul[oa]|salt[oa])\s+(?:de\s+(?:alegria|felicidade|susto)|da\s+cama|corda)(?![\p{L}])|(?<![\p{L}])me\s+(?:jogo|atiro|lan[çc]o)\s+(?:no\s+ch[ãa]o(?!\s+d)|para\s+(?:tr[áa]s|o\s+lado)|atr[áa]s|de\s+lado|n[oa]s?\s+(?:cama|bra[çc]os|sof[áa]))/iu;
 /** Quem impede, pede ou proíbe fala do ato de outra pessoa. */
 const PREVENTED = /(?<![\p{L}])(?:impe[çc]o|pro[íi]bo|seguro|pe[çc]o|imploro|convenço|mando|digo)\s.*(?:de|(?:para|pra)\s+n[ãa]o)\s+(?:me\s+|o\s+|a\s+)?$/iu;
 const READY = /(?<![\p{L}])(?:pront[oa]s?|preparad[oa]s?|dispost[oa]s?)\s+(?:para|pra|a)\s*$/iu;
@@ -146,22 +146,6 @@ export function readIntents(text: string, actor?: string): StructuredIntent[] {
   return out;
 }
 
-/** O Mestre leu a mesma fala. Ele só corrige o servidor quando diz que algo NÃO aconteceu e o servidor não tinha certeza. */
-export function reconcileIntents(
-  server: StructuredIntent[],
-  master: Array<{ actor?: string; action?: string; modality?: string }>
-): { intents: StructuredIntent[]; disagreements: string[] } {
-  const disagreements: string[] = [];
-  const intents = server.map((i) => {
-    if (i.modality !== 'done' || !HARMFUL.includes(i.action)) return i;
-    const read = master.find((m) => m.action === i.action && (!m.actor || !i.actor || normalizeText(m.actor) === normalizeText(i.actor)));
-    if (!read?.modality || read.modality === 'done' || read.modality === i.modality) return i;
-    disagreements.push(`${i.actor ?? 'Jogador'}: servidor leu "${i.action}" como feito, Mestre leu como ${read.modality}.`);
-    return i.certainty < 0.7 ? { ...i, modality: read.modality as IntentModality } : i;
-  });
-  return { intents, disagreements };
-}
-
 /**
  * Analisa a intenção real do jogador evitando falsos positivos em negações,
  * hipóteses, observações de terceiros, falas citadas, blefes e ações compostas.
@@ -222,8 +206,7 @@ export function analyzeIntent(text: string, _currentScene = ''): AnalyzedIntent 
     !isEnemyCharge &&
     !isExplicitLowJump &&
     (/\b(?:me\s+jogo|pulo|pular|salto|saltar|sem\s+a?\s*corda|despenco|atirar-se)\b/i.test(lower) ||
-      (/\b(?:po[çc]o|precip[ií]cio|telhado|muralha|penhasco|andaime|parapeito|muro|abismo)\b/i.test(lower) &&
-        /\b(?:jogo|pulo|pular|salto|saltar|cair|caindo|sem\s+corda|solto)\b/i.test(lower)));
+      (parsedHeight !== null && did('leap')));
 
   const leaps = intents.filter((i) => i.action === 'leap');
   const hasPhysicalRisk =

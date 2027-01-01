@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import type { Ability, Character, CombatState, TacticalMapView } from '@rpg/shared';
-import { abilityEffect, abilityReach, canReach, characterSpeed, isHealingItem, planApproach, weaponReach } from '@rpg/shared';
+import type { Ability, Character, CombatState, InventoryItem, ItemUse, TacticalMapView } from '@rpg/shared';
+import { abilityEffect, abilityReach, canReach, characterSpeed, itemUse, planApproach, weaponReach } from '@rpg/shared';
 import { FlaskConical, Footprints, HeartPulse, Shield, Sparkles, Swords, X, Zap } from 'lucide-react';
 import { ENEMY_STATUS } from '../components/TacticalMap';
 
@@ -26,6 +26,9 @@ interface Card {
   blocked?: boolean;
   act: () => void;
 }
+
+const USE_WORDS: Partial<Record<ItemUse['what'], string>> = { hp: 'Vida', pe: 'Energia', xp: 'Experiência', gold: 'Dinheiro' };
+const useLabel = (u: ItemUse) => `${u.change === 'gain' ? 'Dá' : 'Tira'} ${u.name ?? USE_WORDS[u.what] ?? 'um efeito'}`;
 
 const squares = (n: number) => (n === 1 ? '1 casa' : `${n} casas`);
 
@@ -91,6 +94,14 @@ export const ActionCards: React.FC<ActionCardsProps> = ({ me, combat, map, onAct
     return { ...base, icon: Footprints, gain: effect.note, note: 'Sem gastar a vez', act: use() };
   };
 
+  const fromItem = (i: InventoryItem): Card[] => {
+    const use = itemUse(i);
+    if (!use) return [];
+    const left = i.quantity > 1 ? `, tem ${i.quantity}` : '';
+    if (use.what === 'hp' && use.change === 'gain') return [healing(i.name, FlaskConical, `Cura${left}`)];
+    return [{ key: i.id, title: i.name, icon: FlaskConical, gain: `${useLabel(use)}${left}`, note: 'Em você', act: () => onAct(`Uso ${i.name}`) }];
+  };
+
   const advance = target?.path.status === 'far' && target.path.cost > 0 ? target.path : undefined;
   const offers: Card[] = [
     ...(advance ? [{ key: 'andar', title: 'Aproximar', icon: Footprints, gain: `Rumo a ${target.name}`, note: `Anda ${squares(advance.cost)}`, act: () => onMove(advance.x, advance.y) }] : []),
@@ -99,7 +110,7 @@ export const ActionCards: React.FC<ActionCardsProps> = ({ me, combat, map, onAct
       : []),
     ...(target && weapons.length === 0 ? [{ key: 'punhos', title: 'Punhos', icon: Swords, gain: '1d4 de dano', ...strike(1), act: () => onAct(`Ataco ${target.name}`) }] : []),
     ...me.abilities.map(fromAbility),
-    ...me.inventory.filter(isHealingItem).map((i) => healing(i.name, FlaskConical, `Cura${i.quantity > 1 ? `, tem ${i.quantity}` : ''}`)),
+    ...me.inventory.flatMap(fromItem),
     { key: 'defesa', title: 'Defesa total', icon: Shield, gain: '+4 na defesa', note: 'Gasta a vez', act: onDefend },
   ];
   const cards = offers.map((c) => (c.cost !== undefined && c.cost > me.peCurrent ? { ...c, blocked: true, note: 'Sem energia' } : c));

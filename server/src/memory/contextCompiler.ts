@@ -454,6 +454,7 @@ export function compileGMContext(
   const narrator = compileNarrationContext({
     campaign,
     characters: chars,
+    quiet: combat?.active || lastScene === recentEvents.length - 1 ? [] : chars.filter((c) => !recentEvents.slice(lastScene + 1).some((e) => e.actorName === c.name)).map((c) => c.name),
     npcs: npcsAround,
     combat,
     factLines: worldFactLines(facts),

@@ -14,6 +14,8 @@ const clip = (text: string | undefined, max: number) => {
 export function compileNarrationContext(source: {
   campaign: CampaignSummaryInfo;
   characters: Character[];
+  /** Quem não fez nada nesta rodada: aparece só pelo nome, para o narrador não ter o que inventar. */
+  quiet?: string[];
   npcs: NPCEntity[];
   combat?: CombatState;
   factLines: string[];
@@ -40,7 +42,7 @@ export function compileNarrationContext(source: {
     '',
     '=== PERSONAGENS DOS JOGADORES ===',
     ...source.characters.map(
-      (c) =>
+      (c) => source.quiet?.includes(c.name) ? `- ${c.name}: presente, em silêncio nesta rodada.` :
         `- ${c.name}, ${c.race}, ${c.archetype}. ${clip(c.appearance, 160)} ${c.hpCurrent <= 0 ? 'Caído, sem vida para lutar.' : c.hpCurrent <= c.hpMax / 2 ? 'Ferido.' : ''}${
           c.conditions.length ? ` Condições: ${c.conditions.join(', ')}.` : ''
         } Carrega: ${c.inventory.map((i) => i.name).join(', ') || 'nada'}.`

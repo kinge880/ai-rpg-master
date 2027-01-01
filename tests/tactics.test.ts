@@ -176,7 +176,7 @@ describe('Habilidades sem dano', () => {
     expect(t.token('Lobo').effects).toMatchObject([{ reflexos: -2 }]);
     app.world.updateCharacterState({ campaignId: t.id, characterName: 'Kael', addItem: { name: 'Poção de Cura Menor', type: 'consumable' }, hpDelta: -8 });
     const hp = t.sheet().hpCurrent;
-    expect(app.world.useHealingItem({ campaignId: t.id, characterName: 'Kael', itemName: 'Poção de Cura Menor' }).ok).toBe(true);
+    expect(app.world.useItem({ campaignId: t.id, characterName: 'Kael', itemName: 'Poção de Cura Menor' }).ok).toBe(true);
     expect(t.sheet().hpCurrent).toBeGreaterThan(hp);
     expect(t.sheet().inventory.some((i) => i.name.includes('Poção'))).toBe(false);
   });

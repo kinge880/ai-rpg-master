@@ -847,10 +847,15 @@ export class GameDatabase {
     }
   }
 
+  private writing = false;
+
   /** Executa gravações relacionadas como uma só: se algo falhar, nada fica salvo. */
   public runInTransaction<T>(campaignId: string, job: () => T): T {
     assertCampaignId(campaignId);
+    // Dentro de outra gravação, faz parte dela: ou tudo fica salvo, ou nada.
+    if (this.writing) return job();
     this.db.exec('BEGIN IMMEDIATE');
+    this.writing = true;
     try {
       const result = job();
       this.db.exec('COMMIT');
@@ -862,6 +867,8 @@ export class GameDatabase {
         // already rolled back
       }
       throw err;
+    } finally {
+      this.writing = false;
     }
   }
 

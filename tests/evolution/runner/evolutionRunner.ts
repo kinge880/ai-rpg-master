@@ -23,8 +23,8 @@ export const arg = (name: string, fallback = '') => {
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
 export async function loadRules(): Promise<any> {
-  const at = (f: string) => import(pathToFileURL(path.join(HERE, 'server/dist/ai', f)).href);
-  return { ...(await at('responseEvaluator.js')), ...(await at('secrets.js')) };
+  const at = (f: string) => import(pathToFileURL(path.join(HERE, 'server/dist', f)).href);
+  return { ...(await at('ai/responseEvaluator.js')), ...(await at('ai/secrets.js')), ...(await at('engine/transactions.js')) };
 }
 
 async function playTurn(t: Table, model: Model, scenario: Scenario, index: number): Promise<TurnResult> {
@@ -57,8 +57,9 @@ async function playTurn(t: Table, model: Model, scenario: Scenario, index: numbe
 export async function playScenario(root: string, model: Model, scenario: Scenario, seed: number, rules: any): Promise<ScenarioRun> {
   const t = await openTable(root, scenario.party);
   model.seed = seed;
-  t.ai.registerCustomProvider('mock', model.provider);
-  t.db.updateAIConfig({ defaultProvider: 'mock' });
+  // Com o nome de um provedor de verdade: no de teste ('mock') o jogo desliga parte das regras.
+  t.ai.registerCustomProvider('gemini', model.provider);
+  t.db.updateAIConfig({ defaultProvider: 'gemini' });
   // Um modelo aberto sem placa de vídeo passa do prazo do jogo; aqui o que se mede é o que ele escreve.
   t.ai.generateWithTimeout = (_p: unknown, req: unknown) => model.provider.generate(req);
   scenario.setup?.(t);
@@ -117,6 +118,10 @@ async function main() {
     runs: [],
     summary: {},
   };
+  // Para refazer só algumas situações sem perder as outras.
+  const kept: ScenarioRun[] = flag('juntar') ? JSON.parse(fs.readFileSync(path.join(REPORTS, `${label}.json`), 'utf8')).runs : [];
+  const redo = (r: ScenarioRun) => list.some((s) => s.id === r.id) && r.seed <= Number(arg('seeds', '1'));
+  report.runs.push(...kept.filter((r) => !redo(r)));
   for (let seed = 1; seed <= Number(arg('seeds', '1')); seed++) {
     for (const scenario of list) {
       const run = await playScenario(root, model, scenario, seed, rules);

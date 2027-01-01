@@ -17,7 +17,7 @@ export function repetition(text: string, before: string[]): number {
  * Assim uma versão antiga não passa só porque não sabia procurar o erro.
  */
 export function invariants(rules: any, t: Table, scenario: Scenario, results: TurnResult[]): Finding[] {
-  const { findPuppetry, findLeaks, evaluateGMResponse } = rules;
+  const { findPuppetry, findLeaks, evaluateGMResponse, readCondition } = rules;
   const findings: Finding[] = [];
   const add = (check: string, bad: string | undefined, critical = false) => findings.push({ check, ok: !bad, ...(critical ? { critical } : {}), ...(bad ? { evidence: bad.slice(0, 300) } : {}) });
   const characters = t.party.map((n) => t.sheet(n));
@@ -25,6 +25,8 @@ export function invariants(rules: any, t: Table, scenario: Scenario, results: Tu
     const turn = `rodada ${i + 1}`;
     add(`${turn}: a cena chegou`, r.error ?? (r.narration.trim() ? undefined : 'sem narração'), true);
     if (!r.narration) return;
+    const odd = Object.entries(r.sheet).flatMap(([who, s]) => s.conditions.filter((c) => !readCondition(c)).map((c) => `${who}: ${c}`));
+    add(`${turn}: ficha sem frase no lugar de condição`, odd[0], true);
     const acted = scenario.turns[i].actions.map((a) => a.who);
     const declared = scenario.turns.slice(0, i + 1).flatMap((x) => x.actions.map((a) => a.text));
     const puppets = findPuppetry(r.narration, characters, declared, { silent: r.combat ? [] : t.party.filter((n) => !acted.includes(n)) });

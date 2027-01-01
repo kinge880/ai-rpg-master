@@ -9,14 +9,49 @@ import type {
   NarrativePlan,
 } from '@rpg/shared';
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS } from '@rpg/shared';
-import { normalizeText } from '../engine/transactions.js';
+import { normalizeText, readCondition } from '../engine/transactions.js';
 import type { AIToolDefinition } from './types.js';
 import { GameDatabase } from '../db/database.js';
+import type { Effect, Intensity, Stat } from '@rpg/shared';
 import { WorldManager } from '../world/worldManager.js';
-import { resolveHazardDamage } from '../engine/rules.js';
+import { readEffects } from '../engine/consequences.js';
 import type { EnemySetup } from '../engine/combat.js';
 
-export const GM_TOOLS: AIToolDefinition[] = [
+/** Uma mudança de ficha, igual em toda ferramenta que mexe em ficha. */
+const EFFECT_SCHEMA = {
+  type: 'object',
+  properties: {
+    who: { type: 'string', description: 'Quem ganha ou perde: personagem, NPC ou inimigo do mapa.' },
+    what: { type: 'string', enum: ['hp', 'pe', 'gold', 'item', 'condition', 'ability', 'xp', 'equipped'] },
+    change: { type: 'string', enum: ['gain', 'lose'] },
+    intensity: {
+      type: 'string',
+      enum: ['minor', 'moderate', 'severe', 'deadly'],
+      description: 'Peso da mudança. O servidor sorteia o número. Prefira isto a amount em dano e cura. Em arma, armadura, habilidade e condição novas, diz o quanto elas pesam.',
+    },
+    amount: { type: 'number', description: 'Só para valor exato: preço, moedas, quantidade de itens, XP, custo em PE da habilidade.' },
+    name: { type: 'string', description: 'Nome do item, da condição (até duas palavras) ou da habilidade.' },
+    to: { type: 'string', description: 'Personagem que recebe o que `who` entrega.' },
+    fallMeters: { type: 'number', description: 'Só em queda: altura em metros.' },
+    resisted: { type: 'boolean', description: 'Reduziu o dano à metade.' },
+    itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
+    reach: { type: 'string', enum: ['perto', 'arremesso', 'longe'], description: 'Alcance da arma.' },
+    use: {
+      type: 'object',
+      description: 'O que um item de gastar faz em quem o recebe.',
+      properties: { what: { type: 'string' }, change: { type: 'string' }, intensity: { type: 'string' }, name: { type: 'string' } },
+    },
+    description: { type: 'string' },
+    attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'] },
+    harmful: { type: 'boolean', description: 'A habilidade causa dano.' },
+  },
+  required: ['who', 'what', 'change'],
+};
+
+/** Nomes antigos. Continuam aceitos e vão para o mesmo motor, mas o Mestre só recebe apply_consequences. */
+const FORMER_TOOLS = new Set(['update_character', 'resolve_hazard', 'trade', 'consume_item']);
+
+const ALL_TOOLS: AIToolDefinition[] = [
   {
     name: 'request_roll',
     description:
@@ -32,8 +67,23 @@ export const GM_TOOLS: AIToolDefinition[] = [
         die: { type: 'string', enum: ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'] },
         advantage: { type: 'boolean' },
         disadvantage: { type: 'boolean' },
+        onFailure: { type: 'array', items: EFFECT_SCHEMA, description: 'O que a falha muda nas fichas. O servidor aplica quando o dado cair. Use sempre que a falha machuca, gasta ou faz perder algo.' },
+        onSuccess: { type: 'array', items: EFFECT_SCHEMA, description: 'O que o sucesso muda nas fichas.' },
       },
       required: ['targetCharacterName', 'reason', 'dc'],
+    },
+  },
+  {
+    name: 'apply_consequences',
+    description:
+      'Registra o que QUALQUER acontecimento muda em alguém: vida, energia, dinheiro, itens, condições, habilidades, XP. Serve para queda, fogo, veneno, magia, suborno, roubo, compra, presente, maldição, bênção ou o que mais surgir. Tudo na mesma chamada acontece junto ou nada acontece: em uma compra, liste o dinheiro que sai e o item que entra. Use quando o resultado é certo. Se é incerto, use request_roll com onFailure e onSuccess.',
+    parameters: {
+      type: 'object',
+      properties: {
+        cause: { type: 'string', description: 'O que aconteceu, em poucas palavras, sem segredos.' },
+        effects: { type: 'array', items: EFFECT_SCHEMA },
+      },
+      required: ['cause', 'effects'],
     },
   },
   {
@@ -62,7 +112,8 @@ export const GM_TOOLS: AIToolDefinition[] = [
         equipItemName: { type: 'string', description: 'Arma ou armadura do inventário que passa a ser usada.' },
         addCondition: {
           type: 'string',
-          description: 'Ex: Abalado, Amedrontado, Caído, Atordoado, Pânico, Paralisado, Sangrando',
+          description:
+            'Estado que dura e pesa no corpo ou na luta: Abalado, Amedrontado, Caído, Atordoado, Pânico, Paralisado, Sangrando, ou outro em até duas palavras (Envenenado, Perna quebrada). Nunca o que o personagem fez ou pensou.',
         },
         removeCondition: { type: 'string' },
         firstAidRoll: { type: 'number', description: 'Total do teste de Tratar Ferimentos (CD 15 estanca sangramento).' },
@@ -182,7 +233,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
               damageDice: { type: 'string' },
               ranged: { type: 'boolean', description: 'Ataca de longe.' },
             },
-            required: ['name', 'hp', 'defense'],
+            required: ['name', 'hp', 'defense', 'ranged'],
           },
         },
       },
@@ -380,6 +431,8 @@ export const GM_TOOLS: AIToolDefinition[] = [
   },
 ];
 
+export const GM_TOOLS = ALL_TOOLS.filter((t) => !FORMER_TOOLS.has(t.name));
+
 export interface ToolExecutionRecord {
   toolName: string;
   args: Record<string, unknown>;
@@ -392,6 +445,25 @@ export interface ToolExecutionRecord {
 function unknownCharacter(db: GameDatabase, campaignId: string, name: unknown): string {
   const names = db.listCharacters(campaignId).map((c) => c.name).join(', ');
   return `Operação rejeitada: personagem "${String(name || '')}" não encontrado ou ambíguo. Personagens da mesa: ${names || 'nenhum'}.`;
+}
+
+/** Limites do que a IA pode conceder de uma vez. Regras do jogo, missões e jogadores não passam por aqui. */
+const GRANT_LIMIT: Partial<Record<Stat, number>> = { xp: 250, gold: 500 };
+
+/** Lê os efeitos pedidos pela IA e recusa o que nem a história pode dar. */
+function readGrants(world: WorldManager, campaignId: string, raw: unknown): { effects: Effect[]; error?: string } {
+  const read = readEffects(raw);
+  if (read.error) return read;
+  for (const e of read.effects) {
+    const limit = e.change === 'gain' ? GRANT_LIMIT[e.what] : undefined;
+    if (limit && (e.amount ?? 0) > limit) return { effects: [], error: `concessão arbitrária de ${e.what === 'xp' ? 'XP' : 'ouro'} (${e.amount}) excede o limite de ${limit} por vez.` };
+    const target = world.findCharacter(campaignId, e.who);
+    const revives = read.effects.some((x) => x.what === 'condition' && x.change === 'lose' && x.who === e.who && readCondition(x.name ?? '') === 'Morto');
+    if (e.what === 'hp' && e.change === 'gain' && target?.conditions.includes('Morto') && !revives) {
+      return { effects: [], error: `${target.name} está morto e não pode ser curado por meios comuns.` };
+    }
+  }
+  return read;
 }
 
 /** Ferramentas que mudam a ficha: campo desconhecido é erro, nunca silêncio. */
@@ -453,7 +525,7 @@ export function normalizeToolArgs(
   toolName: string,
   raw: Record<string, unknown>
 ): { args: Record<string, unknown>; error?: string } {
-  const schema = GM_TOOLS.find((t) => t.name === toolName)?.parameters as
+  const schema = ALL_TOOLS.find((t) => t.name === toolName)?.parameters as
     | { properties?: Record<string, { type?: string; properties?: Record<string, { type?: string }> }> }
     | undefined;
   const props = schema?.properties;
@@ -510,7 +582,19 @@ async function runGMTool(
   const args = normalized.args;
 
   switch (toolName) {
+    case 'apply_consequences': {
+      const read = readGrants(world, campaignId, args.effects);
+      if (read.error) return { output: `Operação rejeitada: ${read.error}`, stateChanged: false, failed: true };
+      const res = world.applyConsequences({ campaignId, effects: read.effects, cause: String(args.cause ?? '').trim().slice(0, 160) || undefined });
+      return { output: res.summary, stateChanged: res.changed, failed: !res.changed };
+    }
+
     case 'request_roll': {
+      const side = (raw: unknown) => (raw === undefined ? { effects: [] } : readGrants(world, campaignId, raw));
+      const failure = side(args.onFailure);
+      const success = side(args.onSuccess);
+      const wrong = failure.error ?? success.error;
+      if (wrong) return { output: `Operação rejeitada: ${wrong}`, stateChanged: false, failed: true };
       const req = world.createRollRequest({
         campaignId,
         targetCharacterName: String(args.targetCharacterName || ''),
@@ -521,6 +605,7 @@ async function runGMTool(
         die: dieType(args.die),
         advantage: Boolean(args.advantage),
         disadvantage: Boolean(args.disadvantage),
+        stakes: { cause: String(args.reason || 'Teste'), success: success.effects, failure: failure.effects },
       });
       if (!req) {
         return { output: unknownCharacter(db, campaignId, args.targetCharacterName), stateChanged: false, failed: true };
@@ -578,6 +663,9 @@ async function runGMTool(
         firstAidRoll: typeof args.firstAidRoll === 'number' ? args.firstAidRoll : undefined,
       });
       if (res.ok && !res.changed) {
+        if (args.addCondition && !readCondition(String(args.addCondition))) {
+          return { output: 'Operação rejeitada: isso não é uma condição. A ficha só guarda estados como Caído ou Envenenado; o que o personagem fez vai na cena.', stateChanged: false, failed: true };
+        }
         return {
           output: `Nada mudou na ficha de ${res.updated?.name}. Informe ao menos uma alteração (hpDelta, goldDelta, addItem...).`,
           stateChanged: false,
@@ -650,39 +738,29 @@ async function runGMTool(
       }
       const hazardType = (args.hazardType as 'fall' | 'trap' | 'fire' | 'poison' | 'other') || 'other';
       const heightMeters = typeof args.heightMeters === 'number' ? args.heightMeters : undefined;
-      const severity = (args.severity as 'minor' | 'moderate' | 'severe') || undefined;
+      const severity = (args.severity as Intensity) || undefined;
       const savingThrowPassed = Boolean(args.savingThrowPassed);
       const damageReduction = typeof args.damageReduction === 'number' ? args.damageReduction : undefined;
       const avoidProne = Boolean(args.avoidProne);
       const reason = String(args.reason || 'Perigo ambiental');
 
-      const calc = resolveHazardDamage({
-        hazardType,
-        heightMeters,
-        severity,
-        savingThrowPassed,
-        damageReduction,
-        avoidProne,
-      });
-      const res = world.updateCharacterState({
+      const res = world.applyConsequences({
         campaignId,
-        characterName: String(args.characterName || ''),
-        hpDelta: calc.totalDamage > 0 ? -calc.totalDamage : 0,
-        addCondition: calc.appliesProne ? 'Caído' : undefined,
+        cause: reason,
+        effects: [
+          {
+            who: String(args.characterName || ''),
+            what: 'hp',
+            change: 'lose',
+            intensity: severity,
+            resisted: savingThrowPassed,
+            reduction: damageReduction,
+            avoidProne,
+            ...(hazardType === 'fall' ? { fallMeters: heightMeters ?? { minor: 3, moderate: 6, severe: 12, deadly: 20 }[severity ?? 'minor'] } : {}),
+          },
+        ],
       });
-
-      const rollsText = calc.rolls.length ? `[${calc.rolls.join(' + ')}]` : '';
-      const saveText = calc.savedHalved ? ' (metade por resistência)' : '';
-      const rdText = calc.damageReduction > 0 ? ` (-${calc.damageReduction} RD)` : '';
-      const detail = `${reason}: ${calc.diceExpression} ${rollsText}${saveText}${rdText} = ${calc.totalDamage} de dano.${calc.appliesProne ? ' Condição aplicada: Caído.' : ''} (${res.summary})`;
-      db.addEvent({
-        campaignId,
-        type: 'state_change',
-        ...world.eventAudience(campaignId),
-        actorName: 'Sistema D20',
-        content: detail,
-      });
-      return { output: detail, stateChanged: Boolean(res.updated) };
+      return { output: res.changed ? res.summary : `${reason}: nenhum dano.`, stateChanged: res.changed };
     }
 
     case 'start_combat': {
@@ -742,7 +820,7 @@ async function runGMTool(
       const name = String(args.name || '').trim();
       if (!name) return { output: 'Operação rejeitada: o NPC precisa de um nome.', stateChanged: false, failed: true };
       if (db.listCharacters(campaignId).some((c) => normalizeText(c.name) === normalizeText(name))) {
-        return { output: `Operação rejeitada: ${name} é personagem de jogador. Use update_character.`, stateChanged: false, failed: true };
+        return { output: `Operação rejeitada: ${name} é personagem de jogador. Use apply_consequences.`, stateChanged: false, failed: true };
       }
       const npc = world.upsertNPC({
         campaignId,

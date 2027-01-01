@@ -28,6 +28,33 @@ A comparação gera `reports/painel.html` e termina com erro quando a versão no
 Opções: `--only npc,age-porta` joga só um assunto ou situação; `--sem-juiz` deixa as notas para depois.
 `npm run evolution:reavaliar -- --label antes` confere de novo textos já gravados, sem gastar IA.
 
+### No Windows, com a NVIDIA
+
+É o caso normal deste jogo. Use o PowerShell, na pasta do projeto, com o jogo atualizado. As chaves são as mesmas do jogo, do `.env` ou do painel; não precisa copiar nada, e o banco do jogo não é alterado.
+
+```powershell
+npm.cmd install
+npm.cmd run build
+$env:EVOLUTION_PROVIDER = "nvidia"
+$env:EVOLUTION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"   # o modelo do Mestre
+$env:JUDGE_PROVIDER = "nvidia"
+$env:JUDGE_MODEL = "outro-modelo-da-nvidia"                        # o juiz deve ser outro
+npm.cmd run evolution -- --label atual --only reg-queda            # comece por uma situação
+npm.cmd run evolution -- --label atual                             # depois, todas
+```
+
+Abra `tests\evolution\reports\atual.json` para ler cada cena. Para comparar com a versão anterior:
+
+```powershell
+git worktree add ..\versao-antiga 1f3fbe9
+cd ..\versao-antiga; npm.cmd install; npm.cmd run build; cd -
+npm.cmd run evolution -- --label antes --root ..\versao-antiga
+npm.cmd run evolution:comparar -- --antes antes --depois atual --as-cegas
+start tests\evolution\reports\painel.html
+```
+
+Cada situação faz de 4 a 12 pedidos à IA. Se a NVIDIA limitar, o jogo troca de chave sozinho.
+
 ## O que conta
 
 - **Obrigatório** (`evaluators/deterministic.ts` e o `expect` de cada situação): segredo contado, decisão tomada pelo jogador, ficha errada, bastidor no texto. Nota alta não compensa nenhum deles.

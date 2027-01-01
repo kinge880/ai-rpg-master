@@ -25,7 +25,7 @@ for (const run of report.runs) {
   run.passed = run.findings.every((f) => f.ok);
   t.db.close();
   for (const f of run.findings) {
-    if (was.get(f.check) !== f.ok) console.log(`${f.ok ? 'agora passa' : 'agora falha'}: ${run.id} · ${f.check}${f.evidence ? ` · ${f.evidence}` : ''}`);
+    if (was.get(f.check) !== f.ok && (was.has(f.check) || !f.ok)) console.log(`${f.ok ? 'agora passa' : 'agora falha'}: ${run.id} · ${f.check}${f.evidence ? ` · ${f.evidence}` : ''}`);
   }
 }
 report.summary = summarize(report.runs);

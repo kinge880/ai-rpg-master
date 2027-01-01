@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { Effect } from '@rpg/shared';
 import type { GeneratedPremise } from '../ai/premiseGenerator.js';
 import type {
   AdminXRayState,
@@ -27,7 +28,6 @@ import type {
 import {
   ATTRIBUTE_LABELS,
   ATTR_SCORE_CAP,
-  CONDITION_RULES,
   ENEMY_SPEED,
   EQUIPMENT_CATALOG,
   SKILLS,
@@ -36,7 +36,7 @@ import {
   abilityReach,
   canReach,
   characterSpeed,
-  isHealingItem,
+  itemUse,
   planApproach,
   reachable,
   scoreToModifier,
@@ -65,55 +65,18 @@ import {
   normalizeText,
   transferCharacterGold,
   useCharacterAbility,
+  readCondition,
 } from '../engine/transactions.js';
+import { UNKNOWN_WEAPON_DAMAGE, applyEffects, rollHarm } from '../engine/consequences.js';
 
 /** Dano de quem ataca sem arma equipada. */
 const UNARMED_DAMAGE = '1d4';
-/** Dano de uma arma que não consta no catálogo de regras. */
-const UNKNOWN_WEAPON_DAMAGE = '1d6';
 
 const timed = (effects: TimedEffect[] | undefined, key: 'attack' | 'reflexos') => (effects ?? []).reduce((sum, e) => sum + (e[key] ?? 0), 0);
 const withEffect = (effects: TimedEffect[] | undefined, next: TimedEffect) => [...(effects ?? []).filter((e) => e.name !== next.name), next];
 const list = (names: string[]) => names.join(', ').replace(/, ([^,]+)$/, ' e $1');
 
 type NewItem = Partial<InventoryItem> & { name: string };
-const ITEM_TYPES: InventoryItem['type'][] = ['weapon', 'armor', 'consumable', 'quest', 'misc'];
-
-function canonicalCondition(name: string): string {
-  const target = normalizeText(name);
-  return Object.keys(CONDITION_RULES).find((c) => normalizeText(c) === target) ?? name.trim();
-}
-
-/** Acrescenta o item à ficha com as estatísticas oficiais; a primeira arma ou armadura já fica equipada. */
-function withItem(char: Character, item: NewItem): Character {
-  const quantity = item.quantity ?? 1;
-  const key = normalizeText(item.name);
-  if (char.inventory.some((i) => normalizeText(i.name) === key)) {
-    return {
-      ...char,
-      inventory: char.inventory.map((i) =>
-        normalizeText(i.name) === key ? { ...i, quantity: i.quantity + quantity } : i
-      ),
-    };
-  }
-  const stats = Object.entries(EQUIPMENT_CATALOG).find(([name]) => normalizeText(name) === key)?.[1];
-  const type = stats?.type ?? ITEM_TYPES.find((t) => t === item.type) ?? 'misc';
-  const wearable = type === 'weapon' || type === 'armor';
-  const added: InventoryItem = {
-    ...(type === 'weapon' ? { damageDice: UNKNOWN_WEAPON_DAMAGE } : {}),
-    // Um item que troca de mãos mantém o que tem de próprio.
-    ...item,
-    ...stats,
-    id: crypto.randomUUID(),
-    name: item.name.trim(),
-    type,
-    quantity,
-    description: item.description ?? 'Item obtido na aventura.',
-    equipped: undefined,
-    ...(wearable ? { equipped: !char.inventory.some((i) => i.type === type && i.equipped) } : {}),
-  };
-  return { ...char, inventory: [...char.inventory, added] };
-}
 
 function invalidQuantity(quantity: number | undefined): boolean {
   return quantity !== undefined && (!Number.isInteger(quantity) || quantity <= 0);
@@ -283,6 +246,8 @@ export class WorldManager {
     die?: DieType;
     advantage?: boolean;
     disadvantage?: boolean;
+    /** O que muda na ficha em cada resultado. O servidor aplica sozinho quando o dado cai. */
+    stakes?: DiceRollRequest['stakes'];
   }): DiceRollRequest | undefined {
     const char = this.findCharacter(params.campaignId, params.targetCharacterName);
     if (!char) return undefined;
@@ -300,6 +265,7 @@ export class WorldManager {
       die: params.die ?? 'd20',
       advantage: params.advantage,
       disadvantage: params.disadvantage,
+      ...(params.stakes && (params.stakes.success.length || params.stakes.failure.length) ? { stakes: params.stakes } : {}),
       ...(this.secretTurns.has(params.campaignId) ? { isPrivate: true } : {}),
       resolved: false,
     };
@@ -392,8 +358,19 @@ export class WorldManager {
       content: `${result.characterName} rolou ${result.die.toUpperCase()} para "${result.reason}": ${result.total} (Natural ${result.natural})`,
       metadata: result as unknown as Record<string, unknown>,
     });
+    this.settleStakes(req, check.degree ?? (check.total >= (req?.dc ?? 0) ? 'success' : 'failure'));
 
     return { result, event };
+  }
+
+  /** O que estava em jogo acontece sem passar de novo pela IA: sucesso com custo cobra metade do preço da falha. */
+  private settleStakes(req: DiceRollRequest | undefined, degree: DiceRollResult['degree']): void {
+    if (!req?.stakes || !degree) return;
+    const costly = degree === 'partial_success';
+    const won = costly || degree === 'success' || degree === 'critical_success';
+    const price = costly ? req.stakes.failure.filter((e) => e.what === 'hp' && e.change === 'lose').map((e) => ({ ...e, resisted: true })) : [];
+    const effects = won ? [...req.stakes.success, ...price] : req.stakes.failure;
+    if (effects.length > 0) this.applyConsequences({ campaignId: req.campaignId, effects, cause: req.stakes.cause });
   }
 
   public updateCharacterState(params: {
@@ -413,173 +390,142 @@ export class WorldManager {
     firstAidRoll?: number;
     healerLevel?: number;
   }): { updated?: Character; ok: boolean; failed?: boolean; changed?: boolean; summary: string } {
-    let char = this.findCharacter(params.campaignId, params.characterName);
-    if (!char) {
-      return { ok: false, failed: true, summary: `Personagem "${params.characterName}" não encontrado.` };
+    const char = this.findCharacter(params.campaignId, params.characterName);
+    if (!char) return { ok: false, failed: true, summary: `Personagem "${params.characterName}" não encontrado.` };
+    if (params.addItem && (!params.addItem.name?.trim() || invalidQuantity(params.addItem.quantity))) {
+      return { ok: false, failed: true, summary: 'Operação rejeitada: item sem nome ou com quantidade inválida.' };
     }
-
-    // A ficha só tem números inteiros.
-    params = { ...params };
-    for (const key of ['hpDelta', 'peDelta', 'xpDelta', 'goldDelta'] as const) {
-      if (params[key] !== undefined) params[key] = Number.isFinite(params[key]) ? Math.round(params[key]!) : 0;
-    }
-    const before = char;
-    const changes: string[] = [];
-    const addCondition = params.addCondition ? canonicalCondition(params.addCondition) : undefined;
-    const removeCondition = params.removeCondition ? canonicalCondition(params.removeCondition) : undefined;
-
-    if (typeof params.hpDelta === 'number' && params.hpDelta !== 0) {
-      char = applyHpChange(char, params.hpDelta);
-      changes.push(`HP ${params.hpDelta > 0 ? '+' : ''}${params.hpDelta} (${char.hpCurrent}/${char.hpMax})`);
-    }
-    if (typeof params.peDelta === 'number' && params.peDelta !== 0) {
-      if (params.peDelta < 0 && char.peCurrent + params.peDelta < 0) {
-        return {
-          ok: false,
-          failed: true,
-          summary: `Operação rejeitada: "${char.name}" possui ${char.peCurrent} PE, insuficiente para gastar ${Math.abs(params.peDelta)} PE.`,
-        };
-      }
-      char = applyPeChange(char, params.peDelta);
-      changes.push(`PE ${params.peDelta > 0 ? '+' : ''}${params.peDelta} (${char.peCurrent}/${char.peMax})`);
-    }
-    if (typeof params.xpDelta === 'number' && params.xpDelta > 0) {
-      const res = applyXpChange(char, params.xpDelta);
-      char = res.character;
-      changes.push(`+${params.xpDelta} XP${res.leveledUp ? ` (SUBIU PARA NÍVEL ${char.level}!)` : ''}`);
-    }
-    if (typeof params.goldDelta === 'number' && params.goldDelta !== 0) {
-      const goldTx = transferCharacterGold(char, params.goldDelta);
-      if (!goldTx.ok || !goldTx.character) {
-        return { ok: false, failed: true, summary: goldTx.reason };
-      }
-      char = goldTx.character;
-      changes.push(`Ouro ${params.goldDelta > 0 ? '+' : ''}${params.goldDelta} (${char.gold} PO)`);
-    }
-    if (params.addItem) {
-      const qty = params.addItem.quantity ?? 1;
-      if (!params.addItem.name?.trim() || invalidQuantity(params.addItem.quantity)) {
-        return { ok: false, failed: true, summary: 'Operação rejeitada: item sem nome ou com quantidade inválida.' };
-      }
-      char = withItem(char, params.addItem);
-      changes.push(`+Item: ${params.addItem.name}${qty > 1 ? ` (x${qty})` : ''}`);
-    }
-    if (params.removeItemName) {
-      const itemTx = consumeInventoryItem(char, params.removeItemName, 1);
-      if (!itemTx.ok || !itemTx.character) {
-        return { ok: false, failed: true, summary: itemTx.reason };
-      }
-      char = itemTx.character;
-      changes.push(`-Item: ${itemTx.consumedItem?.name ?? params.removeItemName}`);
-    }
-    if (params.equipItemName) {
-      const found = findByName(char.inventory, params.equipItemName);
-      if (found.status !== 'found' || (found.entry.type !== 'weapon' && found.entry.type !== 'armor')) {
-        return {
-          ok: false,
-          failed: true,
-          summary: `Operação rejeitada: "${char.name}" não possui arma ou armadura "${params.equipItemName}".`,
-        };
-      }
-      const target = found.entry;
-      if (!target.equipped) {
-        char = {
-          ...char,
-          inventory: char.inventory.map((i) =>
-            i.id === target.id ? { ...i, equipped: true } : i.type === target.type ? { ...i, equipped: false } : i
-          ),
-        };
-        changes.push(`Equipado: ${target.name}`);
-      }
-    }
-    if (addCondition === 'Morto' && !char.conditions.includes('Morto')) {
-      // Morte declarada leva o PV ao limite: a ficha nunca mostra um morto com vida.
-      char = applyHpChange(char, -(char.hpMax + Math.abs(char.deathThreshold ?? 0) + Math.abs(char.hpCurrent)));
-      changes.push(`HP ${char.hpCurrent}/${char.hpMax}`);
-    } else if (addCondition && !char.conditions.includes(addCondition)) {
-      char = { ...char, conditions: [...char.conditions, addCondition] };
-      changes.push(`+Condição: ${addCondition}`);
-    }
-    if (removeCondition && char.conditions.includes(removeCondition)) {
-      if (char.hpCurrent <= 0 && (removeCondition === 'Morto' || removeCondition === 'Inconsciente')) {
-        return {
-          ok: false,
-          failed: true,
-          summary: `Operação rejeitada: ${char.name} está com ${char.hpCurrent} PV; recupere PV antes de remover "${removeCondition}".`,
-        };
-      }
-      char = { ...char, conditions: char.conditions.filter((c) => c !== removeCondition) };
-      changes.push(`-Condição: ${removeCondition}`);
-    } else if (removeCondition === 'Morto' && before.conditions.includes('Morto')) {
-      changes.push('-Condição: Morto');
-    }
-    if (params.stance) {
-      char = { ...char, stance: params.stance };
-      changes.push(`Postura: ${params.stance}`);
-    }
-    if (params.tickBleeding) {
-      const bleed = tickBleeding(char);
-      char = bleed.character;
-      if (bleed.bled) changes.push(`Sangramento (-1 PV, atual: ${char.hpCurrent})`);
+    const who = char.name;
+    /** Um número com sinal vira ganho ou perda. A ficha só tem números inteiros. */
+    const delta = (what: Effect['what'], n?: number): Effect[] => {
+      const whole = Number.isFinite(n) ? Math.round(n!) : 0;
+      return whole === 0 ? [] : [{ who, what, change: whole > 0 ? 'gain' : 'lose', amount: Math.abs(whole) }];
+    };
+    const named = (what: Effect['what'], change: Effect['change'], name?: string): Effect[] => (name ? [{ who, what, change, name }] : []);
+    const effects: Effect[] = [
+      ...delta('hp', params.hpDelta),
+      ...delta('pe', params.peDelta),
+      ...delta('xp', params.xpDelta),
+      ...delta('gold', params.goldDelta),
+      ...(params.addItem ? [{ who, what: 'item' as const, change: 'gain' as const, name: params.addItem.name, amount: params.addItem.quantity, item: params.addItem }] : []),
+      ...named('item', 'lose', params.removeItemName),
+      ...named('equipped', 'gain', params.equipItemName),
+      ...named('condition', 'gain', params.addCondition),
+      ...named('condition', 'lose', params.removeCondition),
+      ...named('stance', 'gain', params.stance),
+    ];
+    if (params.tickBleeding && char.conditions.includes('Sangrando') && !char.conditions.includes('Morto')) {
+      effects.push({ who, what: 'hp', change: 'lose', amount: 1, bloodless: true, label: `Sangramento (-1 PV, atual: ${char.hpCurrent - 1})` });
     }
     if (typeof params.firstAidRoll === 'number') {
       const aid = applyFirstAid(params.healerLevel ?? 1, char, params.firstAidRoll);
-      char = aid.character;
-      if (aid.success) {
-        changes.push(`Primeiros Socorros (+${aid.healed} PV, Sangramento estancado)`);
-      } else {
-        changes.push('Primeiros Socorros falhou (CD 15)');
-      }
+      if (aid.success) effects.push({ who, what: 'hp', change: 'gain', amount: aid.healed, label: `Primeiros Socorros (+${aid.healed} PV, Sangramento estancado)` });
+      else if (effects.length === 0) return { ok: true, updated: char, changed: true, summary: `${char.name}: Primeiros Socorros falhou (CD 15)` };
     }
+    const res = this.applyConsequences({ campaignId: params.campaignId, effects, origin: 'update_character' });
+    const updated = this.findCharacter(params.campaignId, char.name);
+    return { ok: res.ok, ...(res.ok ? { updated } : { failed: true }), changed: res.changed, summary: res.ok && !res.changed ? `${char.name}: sem alterações` : res.summary };
+  }
 
-    char = syncCharacterDefenses(char);
-    this.db.saveCharacter(char);
-
-    // Sync token HP if tactical map exists
-    const tMap = this.db.getTacticalMap(params.campaignId);
-    if (tMap) {
-      const updatedTokens = tMap.tokens.map((t) =>
-        t.characterId === char!.id ? { ...t, hpCurrent: char!.hpCurrent, hpMax: char!.hpMax } : t
-      );
-      this.db.saveTacticalMap(params.campaignId, { ...tMap, tokens: updatedTokens });
+  /**
+   * A única porta por onde uma ficha muda. Quem chama diz o que mudou e por quê, em texto livre; o motor valida,
+   * sorteia o que faltar e grava tudo junto. Se uma parte é impossível, nada acontece.
+   */
+  public applyConsequences(params: {
+    campaignId: string;
+    effects: Effect[];
+    cause?: string;
+    /** Nome do pedido que aparece na conferência da narração. */
+    origin?: string;
+    /** Frase do registro quando a lista de mudanças não é a melhor forma de contar. */
+    describe?: (before: Character[], after: Character[]) => string;
+  }): { ok: boolean; changed: boolean; summary: string; clerical?: boolean } {
+    const { campaignId, cause } = params;
+    const party = this.db.listCharacters(campaignId).map((c) =>
+      // Fichas antigas guardavam frases inteiras no lugar de condições.
+      c.conditions.some((x) => !readCondition(x)) ? { ...c, conditions: c.conditions.filter((x) => readCondition(x)) } : c
+    );
+    const isHero = (name: string) => findByName(party, name).status === 'found';
+    const map = this.db.getCombat(campaignId)?.active ? this.db.getTacticalMap(campaignId) : undefined;
+    const heroes: Effect[] = [];
+    const foes: Array<{ token: TacticalToken; effect: Effect }> = [];
+    const others: Array<{ npc: NPCEntity; effect: Effect }> = [];
+    for (const effect of params.effects) {
+      const foe = isHero(effect.who) ? undefined : findByName((map?.tokens ?? []).filter((t) => !t.characterId), effect.who);
+      const npc = isHero(effect.who) || foe?.status === 'found' ? undefined : findByName(this.db.listNPCs(campaignId), effect.who);
+      if (foe?.status === 'found') foes.push({ token: foe.entry, effect });
+      else if (npc?.status === 'found') others.push({ npc: npc.entry, effect });
+      else heroes.push(effect);
     }
+    const res = applyEffects(party, heroes);
+    if (!res.ok) return { ok: false, changed: false, summary: res.reason! };
 
-    const fate = this.describeFate(before, char);
-    const died = char.conditions.includes('Morto');
-    if (died && !before.conditions.includes('Morto')) {
-      const { targetPlayerId: playerId } = this.eventAudience(params.campaignId);
-      addWorldFact(this.db, params.campaignId, { kind: 'death', text: `${char.name} morreu.`, people: [char.name], playerId });
-    } else if (!died && before.conditions.includes('Morto')) closeDeath(this.db, params.campaignId, char.name);
-    const summary = `${char.name}: ${changes.join(', ') || 'sem alterações'}${fate ? `. ${fate}` : ''}`;
-    if (changes.length > 0) {
-      this.db.addEvent({
-        campaignId: params.campaignId,
-        type: 'state_change',
-        ...this.eventAudience(params.campaignId),
-        actorName: char.name,
-        content: summary,
-        metadata: {
-          ...registered('update_character', {
-            characterName: char.name,
-            hpDelta: char.hpCurrent - before.hpCurrent || params.hpDelta,
-            goldDelta: params.goldDelta,
-            addItem: params.addItem && { name: params.addItem.name },
-            removeItemName: params.removeItemName,
-            addCondition,
-            removeCondition,
-          }),
-          ...(char.level > before.level ? { card: 'level_up', detail: `${char.name} chegou ao nível ${char.level}` } : {}),
-        },
+    const before = party.filter((c) => res.changes.has(c.id));
+    const after = res.sheets.filter((c) => res.changes.has(c.id));
+    const lines: string[] = [];
+    this.db.runInTransaction(campaignId, () => {
+      const fates = this.commitSheets(campaignId, before, after);
+      const told = params.describe?.(before, after);
+      after.forEach((c, i) => {
+        const mine = res.settled.filter((e) => e.who === c.name);
+        const summary = `${c.name}: ${res.changes.get(c.id)!.join(', ')}${fates[i] ? `. ${fates[i]}` : ''}`;
+        if (!told) lines.push(summary);
+        const text = told ?? (cause ? `${cause}: ${summary}` : summary);
+        if (told && i > 0) return;
+        this.db.addEvent({
+          campaignId,
+          type: 'state_change',
+          ...this.eventAudience(campaignId),
+          actorName: c.name,
+          content: text,
+          metadata: {
+            ...registered(params.origin ?? 'apply_consequences', { effects: told ? res.settled : mine }),
+            ...(c.level > before[i].level ? { card: 'level_up', detail: `${c.name} chegou ao nível ${c.level}` } : {}),
+          },
+        });
+        const loot = mine.filter((e) => e.change === 'gain' && ['gold', 'xp', 'item'].includes(e.what)).map((e) => (e.what === 'item' ? e.name : `${e.amount} ${e.what === 'gold' ? 'PO' : 'XP'}`));
+        if (!told && loot.length > 0 && !this.secretTurns.has(campaignId)) this.addFightLoot(campaignId, `${c.name}: ${loot.join(', ')}`);
       });
-      const loot = [
-        (params.goldDelta ?? 0) > 0 ? `${params.goldDelta} PO` : '',
-        (params.xpDelta ?? 0) > 0 ? `${params.xpDelta} XP` : '',
-        params.addItem ? params.addItem.name : '',
-      ].filter(Boolean);
-      if (loot.length > 0 && !this.secretTurns.has(params.campaignId)) this.addFightLoot(params.campaignId, `${char.name}: ${loot.join(', ')}`);
+      if (told) lines.push(told);
+      for (const { token, effect } of foes) {
+        if (effect.what !== 'hp') continue;
+        const amount = effect.change === 'lose' ? rollHarm(effect).amount : effect.amount ?? rollDiceExpression('1d8+2').total;
+        const now = this.updateTacticalMapToken(campaignId, token.id, { hpDelta: effect.change === 'lose' ? -amount : amount })?.tokens.find((t) => t.id === token.id);
+        lines.push(`${token.name}: PV ${effect.change === 'lose' ? '-' : '+'}${amount} (${now?.hpCurrent}/${now?.hpMax})${now && now.hpCurrent <= 0 ? '. Caiu.' : ''}`);
+      }
+      for (const { npc, effect } of others) {
+        const dies = (effect.what === 'condition' && effect.change === 'gain' && readCondition(effect.name ?? '') === 'Morto') || (effect.what === 'hp' && effect.change === 'lose' && effect.intensity === 'deadly');
+        if (!dies) continue;
+        this.upsertNPC({ campaignId, name: npc.name, role: npc.role, publicSummary: npc.publicSummary, status: 'dead' });
+        lines.push(`${npc.name} MORREU.`);
+      }
+    });
+    const rolls = res.rolls.length ? ` (${res.rolls.join('; ')})` : '';
+    const changed = lines.length > 0;
+    if (!changed) {
+      const why = res.skipped[0] ?? (others.length || foes.length ? 'quem não tem ficha só muda na cena' : '');
+      return { ok: true, changed, clerical: true, summary: why ? `Nada mudou na ficha: ${why}.` : 'Nada mudou na ficha.' };
     }
+    return { ok: true, changed, summary: `${cause ? `${cause}: ` : ''}${lines.join('. ')}${rolls}` };
+  }
 
-    return { ok: true, updated: char, changed: changes.length > 0, summary };
+  /** Grava as fichas e tudo o que acompanha: defesas, peça no mapa, morte registrada no mundo. Devolve o destino de cada um. */
+  private commitSheets(campaignId: string, before: Character[], after: Character[]): string[] {
+    return after.map((sheet, i) => {
+      const char = syncCharacterDefenses(sheet);
+      this.db.saveCharacter(char);
+      const map = this.db.getTacticalMap(campaignId);
+      if (map?.tokens.some((t) => t.characterId === char.id)) {
+        this.db.saveTacticalMap(campaignId, { ...map, tokens: map.tokens.map((t) => (t.characterId === char.id ? { ...t, hpCurrent: char.hpCurrent, hpMax: char.hpMax } : t)) });
+      }
+      const died = char.conditions.includes('Morto');
+      const wasDead = before[i].conditions.includes('Morto');
+      if (died && !wasDead) {
+        const { targetPlayerId: playerId } = this.eventAudience(campaignId);
+        addWorldFact(this.db, campaignId, { kind: 'death', text: `${char.name} morreu.`, people: [char.name], playerId });
+      } else if (!died && wasDead) closeDeath(this.db, campaignId, char.name);
+      return this.describeFate(before[i], char);
+    });
   }
 
   /** O que o grupo ganha até a cena seguinte à luta entra no resumo dela. */
@@ -749,68 +695,33 @@ export class WorldManager {
       return refuse('Operação rejeitada: informe o item negociado.');
     }
 
-    let giver = char;
-    let receiver: Character | undefined;
-    let goldReceived = 0;
-    let itemLabel = itemName;
-    if (params.action === 'buy') {
-      if (params.gold === undefined) return refuse('Operação rejeitada: informe o preço total da compra.');
-      const paid = transferCharacterGold(char, -gold);
-      if (!paid.ok || !paid.character) return refuse(paid.reason);
-      giver = withItem(paid.character, {
-        name: itemName,
-        type: params.itemType,
-        description: params.description,
-        quantity,
-      });
-    } else {
-      if (params.action === 'give') {
-        receiver = this.findCharacter(params.campaignId, params.recipientName ?? '');
-        if (!receiver) return refuse(`Operação rejeitada: destinatário "${params.recipientName ?? ''}" não encontrado.`);
-        if (receiver.id === char.id) return refuse('Operação rejeitada: o destinatário é o próprio personagem.');
-      }
-      let moved: InventoryItem | undefined;
-      if (itemName) {
-        const taken = consumeInventoryItem(giver, itemName, quantity);
-        if (!taken.ok || !taken.character) return refuse(taken.reason);
-        giver = taken.character;
-        moved = taken.consumedItem;
-        itemLabel = moved?.name ?? itemName;
-      }
-      if (receiver) {
-        const paid = transferCharacterGold(giver, -gold);
-        if (!paid.ok || !paid.character) return refuse(paid.reason);
-        giver = paid.character;
-        receiver = { ...receiver, gold: receiver.gold + gold };
-        if (moved) receiver = withItem(receiver, { ...moved, quantity });
-      } else {
-        if (gold > 500) return refuse('Operação rejeitada: a venda excede o limite de 500 PO.');
-        goldReceived = gold;
-        giver = { ...giver, gold: giver.gold + gold };
-      }
-    }
-
-    const label = itemLabel ? `${quantity}x ${itemLabel}` : '';
-    const summary =
-      params.action === 'buy'
-        ? `${char.name} comprou ${label} por ${gold} PO (${char.gold} -> ${giver.gold} PO).`
-        : params.action === 'sell'
-        ? `${char.name} vendeu ${label} por ${goldReceived} PO (${char.gold} -> ${giver.gold} PO).`
-        : `${char.name} entregou ${[label, gold > 0 ? `${gold} PO` : ''].filter(Boolean).join(' e ')} a ${receiver!.name}.`;
-
-    this.db.runInTransaction(params.campaignId, () => {
-      this.db.saveCharacter(syncCharacterDefenses(giver));
-      if (receiver) this.db.saveCharacter(syncCharacterDefenses(receiver));
-      this.db.addEvent({
-        campaignId: params.campaignId,
-        type: 'state_change',
-        ...this.eventAudience(params.campaignId),
-        actorName: char.name,
-        content: summary,
-        metadata: registered('trade', { characterName: char.name, action: params.action, itemName: itemLabel || undefined, gold, recipientName: receiver?.name }),
-      });
+    const { campaignId } = params;
+    const receiver = params.action === 'give' ? this.findCharacter(campaignId, params.recipientName ?? '') : undefined;
+    if (params.action === 'give' && !receiver) return refuse(`Operação rejeitada: destinatário "${params.recipientName ?? ''}" não encontrado.`);
+    if (params.action === 'buy' && params.gold === undefined) return refuse('Operação rejeitada: informe o preço total da compra.');
+    if (params.action === 'sell' && gold > 500) return refuse('Operação rejeitada: a venda excede o limite de 500 PO.');
+    const who = char.name;
+    const buying = params.action === 'buy';
+    const effects: Effect[] = [
+      ...(gold > 0 || receiver ? [{ who, what: 'gold' as const, change: params.action === 'sell' ? ('gain' as const) : ('lose' as const), amount: gold, to: receiver?.name }] : []),
+      ...(itemName
+        ? [{ who, what: 'item' as const, change: buying ? ('gain' as const) : ('lose' as const), name: itemName, amount: quantity, to: receiver?.name, ...(buying ? { item: { type: params.itemType, description: params.description } } : {}) }]
+        : []),
+    ];
+    const sold = itemName && !buying ? findByName(char.inventory, itemName) : undefined;
+    const label = itemName ? `${quantity}x ${sold?.status === 'found' ? sold.entry.name : itemName}` : '';
+    const res = this.applyConsequences({
+      campaignId,
+      effects,
+      origin: 'trade',
+      describe: (before, after) => {
+        const purse = `(${before.find((c) => c.id === char.id)?.gold} -> ${after.find((c) => c.id === char.id)?.gold} PO)`;
+        return receiver
+          ? `${who} entregou ${[label, gold > 0 ? `${gold} PO` : ''].filter(Boolean).join(' e ')} a ${receiver.name}.`
+          : `${who} ${buying ? 'comprou' : 'vendeu'} ${label} por ${gold} PO ${purse}.`;
+      },
     });
-    return { ok: true, summary };
+    return { ok: res.ok, summary: res.summary };
   }
 
   public consumeCharacterItem(params: {
@@ -827,20 +738,16 @@ export class WorldManager {
     if (!actCheck.ok) {
       return { ok: false, summary: actCheck.reason };
     }
-    const tx = consumeInventoryItem(char, params.itemName, params.quantity ?? 1);
-    if (!tx.ok || !tx.character) {
-      return { ok: false, summary: tx.reason };
-    }
-    this.db.saveCharacter(tx.character);
-    this.db.addEvent({
+    const quantity = params.quantity ?? 1;
+    const tx = consumeInventoryItem(char, params.itemName, quantity);
+    if (!tx.ok) return { ok: false, summary: tx.reason };
+    const res = this.applyConsequences({
       campaignId: params.campaignId,
-      type: 'state_change',
-      ...this.eventAudience(params.campaignId),
-      actorName: tx.character.name,
-      content: tx.reason,
-      metadata: registered('consume_item', { characterName: char.name, itemName: tx.consumedItem?.name ?? params.itemName }),
+      effects: [{ who: char.name, what: 'item', change: 'lose', name: params.itemName, amount: quantity }],
+      origin: 'consume_item',
+      describe: () => tx.reason,
     });
-    return { ok: true, updated: tx.character, summary: tx.reason };
+    return { ok: res.ok, updated: this.findCharacter(params.campaignId, char.name), summary: res.summary };
   }
 
   /** Cura de habilidade ou poção: um quarto da vida ou o dado, o que for maior. Estanca sangramento. */
@@ -870,25 +777,35 @@ export class WorldManager {
     return map && a && b && !canReach(map, a, b, reach) ? `${to.name} está longe. Chegue ${reach > 1 ? 'mais perto' : 'ao lado'} primeiro.` : undefined;
   }
 
-  /** Bebe ou dá uma poção de cura: gasta o item e recupera a vida na mesma operação. */
-  public useHealingItem(params: { campaignId: string; characterName: string; itemName: string; targetName?: string; check?: boolean }): { ok: boolean; summary: string } {
+  /** Usa um item da mochila: gasta uma unidade e aplica o que ele faz, em quem for, na mesma operação. */
+  public useItem(params: { campaignId: string; characterName: string; itemName: string; targetName?: string; check?: boolean }): { ok: boolean; summary: string } {
+    const { campaignId } = params;
     const refuse = (summary: string) => ({ ok: false, summary });
-    const char = this.findCharacter(params.campaignId, params.characterName);
+    const char = this.findCharacter(campaignId, params.characterName);
     if (!char) return refuse('Personagem não encontrado.');
     const act = checkCharacterCanAct(char);
     if (!act.ok) return refuse(act.reason);
     const found = findByName(char.inventory, params.itemName);
-    if (found.status !== 'found' || !isHealingItem(found.entry)) return refuse(`"${params.itemName}" não é uma poção de cura da sua mochila.`);
-    const target = params.targetName ? this.findCharacter(params.campaignId, params.targetName) : char;
-    const no = this.cannotHeal(target, params.targetName ?? '') ?? this.tooFarToTouch(params.campaignId, char, target!);
+    const use = found.status === 'found' ? itemUse(found.entry) : undefined;
+    if (found.status !== 'found' || !use) return refuse(`"${params.itemName}" não é um item de uso da sua mochila.`);
+    const item = found.entry;
+    const heals = use.what === 'hp' && use.change === 'gain';
+    const target = params.targetName ? this.findCharacter(campaignId, params.targetName) : char;
+    const foe = !target && params.targetName ? findByName((this.db.getTacticalMap(campaignId)?.tokens ?? []).filter((t) => t.hpCurrent > 0), params.targetName) : undefined;
+    if (!target && foe?.status !== 'found') return refuse(`"${params.targetName}" não está aqui.`);
+    const no = target ? ((heals ? this.cannotHeal(target, target.name) : undefined) ?? this.tooFarToTouch(campaignId, char, target)) : undefined;
     if (no) return refuse(no);
     if (params.check) return { ok: true, summary: '' };
-    const used = this.consumeCharacterItem({ campaignId: params.campaignId, characterName: char.name, itemName: found.entry.name });
+    const used = this.consumeCharacterItem({ campaignId, characterName: char.name, itemName: item.name });
     if (!used.ok) return used;
-    const fresh = this.findCharacter(params.campaignId, target!.name)!;
-    const { amount, summary } = this.heal(params.campaignId, fresh, '1d8', 2);
-    this.score(params.campaignId, `char-${char.id}`, { healed: amount });
-    return { ok: true, summary: `${char.name} usou ${found.entry.name}. ${summary}` };
+    if (heals && use.amount === undefined && target) {
+      const { amount, summary } = this.heal(campaignId, this.findCharacter(campaignId, target.name)!, '1d8', 2);
+      this.score(campaignId, `char-${char.id}`, { healed: amount });
+      return { ok: true, summary: `${char.name} usou ${item.name}. ${summary}` };
+    }
+    const who = target?.name ?? (foe?.status === 'found' ? foe.entry.name : '');
+    const res = this.applyConsequences({ campaignId, cause: item.name, effects: [{ ...use, who }] });
+    return { ok: true, summary: `${char.name} usou ${item.name}. ${res.changed ? res.summary : 'Nada mudou.'}` };
   }
 
   /**
@@ -1186,10 +1103,9 @@ export class WorldManager {
     let fate = '';
     if (attackRes.hit) {
       if (targetChar) {
-        const updatedTarget = applyHpChange(targetChar, -attackRes.damage);
-        this.db.saveCharacter(updatedTarget);
-        nextTargetHp = updatedTarget.hpCurrent;
-        fate = this.describeFate(targetChar, updatedTarget);
+        const hurt = applyEffects([targetChar], [{ who: targetChar.name, what: 'hp', change: 'lose', amount: attackRes.damage }]).sheets;
+        nextTargetHp = hurt[0].hpCurrent;
+        [fate] = this.commitSheets(params.campaignId, [targetChar], hurt);
       } else {
         nextTargetHp = Math.max(0, nextTargetHp - attackRes.damage);
       }

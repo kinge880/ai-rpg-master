@@ -1,0 +1,135 @@
+import type { Character, NPCEntity } from '@rpg/shared';
+import { activeConditions } from '@rpg/shared';
+import { findByName, normalizeText } from '../engine/transactions.js';
+import { sentences } from './secrets.js';
+import type { ToolExecutionRecord } from './tools.js';
+
+/**
+ * O que a cena afirma, lido por outra IA e confrontado com o estado oficial. A leitura diz quem agiu, e o que usou; quem diz se isso pode ser verdade é o servidor, comparando com fichas e NPCs.
+ * Não há verbo, magia nem objeto conhecido de antemão: vale para qualquer palavra e qualquer mundo.
+ */
+export interface SceneFacts {
+  actors: Array<{ name: string; evidence: string }>;
+  uses: Array<{ character: string; name: string; kind: 'item' | 'ability'; evidence: string }>;
+}
+
+export const SCENE_FACTS_SCHEMA = {
+  actors: {
+    type: 'array',
+    description: 'TODOS que falam ou fazem algo por vontade própria na narração, personagens e NPCs. Não liste quem só é descrito, sente o ambiente, é lembrado ou aparece como corpo ou fantasma.',
+    items: {
+      type: 'object',
+      properties: { name: { type: 'string' }, evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' } },
+      required: ['name', 'evidence'],
+    },
+  },
+  uses: {
+    type: 'array',
+    description: 'Item da própria mochila ou habilidade, magia ou poder que um personagem de jogador usa na narração. Não liste objetos do cenário.',
+    items: {
+      type: 'object',
+      properties: { character: { type: 'string' }, name: { type: 'string' }, kind: { type: 'string', enum: ['item', 'ability'] }, evidence: { type: 'string' } },
+      required: ['character', 'name', 'kind', 'evidence'],
+    },
+  },
+};
+
+const rows = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object') : []);
+const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+
+/** A prova precisa estar no texto: impede que a conferência invente um fato não narrado. */
+export function isGrounded(evidence: string, narration: string): boolean {
+  const quote = normalizeText(evidence);
+  if (!quote) return false;
+  const text = normalizeText(narration);
+  if (text.includes(quote)) return true;
+  const words = quote.split(' ').filter((w) => w.length > 3);
+  const present = new Set(text.split(' '));
+  return words.length >= 3 && words.filter((w) => present.has(w)).length / words.length >= 0.8;
+}
+
+/** undefined quando a IA não fez esta leitura: aí o servidor usa a conferência de reserva. */
+export function readSceneFacts(payload: Record<string, unknown> | undefined, narration: string): SceneFacts | undefined {
+  if (!payload || !Array.isArray(payload.actors)) return undefined;
+  const grounded = (r: Record<string, unknown>) => isGrounded(text(r.evidence), narration);
+  return {
+    actors: rows(payload.actors).filter(grounded).map((r) => ({ name: text(r.name), evidence: text(r.evidence) })).filter((r) => r.name),
+    uses: rows(payload.uses)
+      .filter(grounded)
+      .map((r) => ({ character: text(r.character), name: text(r.name), kind: r.kind === 'ability' ? ('ability' as const) : ('item' as const), evidence: text(r.evidence) }))
+      .filter((r) => r.character && r.name),
+  };
+}
+
+const pick = <T extends { name: string }>(list: T[], name: string): T | undefined => {
+  const found = findByName(list, name);
+  return found.status === 'found' ? found.entry : undefined;
+};
+/** "Poção" e "Poção de Cura Menor" são a mesma coisa. */
+const sameThing = (a: string, b: string) => {
+  const [x, y] = [` ${normalizeText(a)} `, ` ${normalizeText(b)} `];
+  return x.trim() !== '' && y.trim() !== '' && (x.includes(y) || y.includes(x));
+};
+
+export interface FactProblem {
+  kind: 'state' | 'npcContinuity' | 'resourceIntegrity' | 'agency';
+  text: string;
+  sentence?: string;
+}
+
+/** Confronta o que a cena afirma com o que o servidor sabe. */
+export function confrontFacts(
+  facts: SceneFacts,
+  state: {
+    narration: string;
+    characters: Character[];
+    npcs: NPCEntity[];
+    /** Quem está na mesa e não declarou nada nesta rodada. */
+    silent: string[];
+    executions: ToolExecutionRecord[];
+    /** Golpes e habilidades que o jogador já pagou ao rolar o dado. */
+    rolled: string[];
+  }
+): FactProblem[] {
+  const out: FactProblem[] = [];
+  const sentenceOf = (evidence: string) => {
+    const quote = normalizeText(evidence);
+    return sentences(state.narration).find((s) => normalizeText(s).includes(quote) || quote.includes(normalizeText(s)));
+  };
+  for (const a of facts.actors) {
+    const hero = pick(state.characters, a.name);
+    if (!hero) {
+      const npc = pick(state.npcs, a.name);
+      if (npc?.status === 'dead') out.push({ kind: 'npcContinuity', text: `${npc.name} está morto e não pode agir nem falar: "${a.evidence}".` });
+      continue;
+    }
+    const stuck = activeConditions(hero).filter((c) => c.cannotAct).map((c) => c.name);
+    if (stuck.length > 0) out.push({ kind: 'state', text: `${hero.name} está ${stuck.join(', ')} e não pode agir: "${a.evidence}".` });
+    else if (state.silent.includes(hero.name)) {
+      const sentence = sentenceOf(a.evidence);
+      if (!sentence?.trim().endsWith('?')) out.push({ kind: 'agency', text: `${hero.name} não declarou nada nesta rodada e a narração o fez agir: "${a.evidence}". Retire essa parte.`, sentence });
+    }
+  }
+  const settled = state.executions.filter((e) => e.committed);
+  const mentions = (name: string) => settled.some((e) => sameThing(e.output, name) || sameThing(JSON.stringify(e.args), name));
+  for (const u of facts.uses) {
+    const hero = pick(state.characters, u.character);
+    if (!hero || mentions(u.name)) continue;
+    if (u.kind === 'item') {
+      if (!hero.inventory.some((i) => sameThing(i.name, u.name))) out.push({ kind: 'resourceIntegrity', text: `${hero.name} não tem "${u.name}" na ficha: "${u.evidence}".` });
+      continue;
+    }
+    const ability = hero.abilities.find((x) => sameThing(x.name, u.name));
+    if (!ability) out.push({ kind: 'resourceIntegrity', text: `${hero.name} não tem a habilidade "${u.name}": "${u.evidence}".` });
+    else if (ability.costPE > 0 && !state.rolled.some((r) => sameThing(r, ability.name))) {
+      out.push({ kind: 'resourceIntegrity', text: `${hero.name} usou ${ability.name}, que custa ${ability.costPE} PE, sem gastar energia: "${u.evidence}".` });
+    }
+  }
+  return out;
+}
+
+/** Depois de cortar ou trocar frases, só vale o que ainda está escrito. */
+export function factsIn(facts: SceneFacts, narration: string): SceneFacts {
+  const still = <T extends { evidence: string }>(list: T[]) => list.filter((f) => isGrounded(f.evidence, narration));
+  return { actors: still(facts.actors), uses: still(facts.uses) };
+}

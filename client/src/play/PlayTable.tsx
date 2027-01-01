@@ -23,7 +23,7 @@ import { RollStage } from './RollStage';
 import { ThemeVote } from './ThemeVote';
 
 export interface PlayActions {
-  sendAction: (text: string) => void;
+  sendAction: (text: string, secret?: boolean) => void;
   tableTalk: (text: string) => void;
   rollDice: (roll: { requestId?: string; die?: DieType; attribute?: AttributeKey; reason?: string }) => void;
   setStance: (stance: 'normal' | 'defensive' | 'total_defense') => void;

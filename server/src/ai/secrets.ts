@@ -68,7 +68,10 @@ export function dropSentences(text: string, bad: string[]): string {
     .split(/\n/)
     .map((line) => {
       const parts = sentences(line);
-      return parts.some((s) => gone.has(s)) ? parts.filter((s) => !gone.has(s)).join(' ') : line;
+      if (!parts.some((s) => gone.has(s))) return line;
+      // "Ele se abaixa" logo depois da frase cortada fala da mesma pessoa e ficaria solto.
+      let after = false;
+      return parts.filter((s) => (after = gone.has(s) || (after && /^(?:el[ea]s?|seus?|suas?)\s/i.test(s)), !after)).join(' ');
     })
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')

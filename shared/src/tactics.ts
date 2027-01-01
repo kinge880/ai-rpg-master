@@ -1,4 +1,4 @@
-import type { Ability, Character, InventoryItem, Scenery, TacticalTileType } from './types.js';
+import type { Ability, Character, InventoryItem, ItemUse, Scenery, TacticalTileType } from './types.js';
 import { EQUIPMENT_CATALOG } from './rules-data.js';
 
 /** Regras de movimento e alcance usadas pelo servidor, que decide, e pela tela, que mostra antes de tocar. */
@@ -99,7 +99,9 @@ export function abilityReach(ability: Ability, weapon?: Pick<InventoryItem, 'nam
   return ability.attribute && ['INT', 'SAB', 'CAR'].includes(ability.attribute) ? 6 : weaponReach(weapon);
 }
 
-export const isHealingItem = (i: Pick<InventoryItem, 'name' | 'type'>) => i.type === 'consumable' && /\b(cura|curativa|vida|vitalidade)\b/.test(plain(i.name));
+/** O que acontece ao usar o item. O nome só decide em itens guardados antes de existir este campo. */
+export const itemUse = (i: Pick<InventoryItem, 'name' | 'type' | 'use'>): ItemUse | undefined =>
+  i.use ?? (i.type === 'consumable' && /\b(cura|curativa|vida|vitalidade)\b/.test(plain(i.name)) ? { what: 'hp', change: 'gain', intensity: 'minor' } : undefined);
 
 /** Custo para chegar a cada casa livre. Água e perigo custam o dobro. */
 export function reachable(map: Grid, from: Cell & { id?: string }, budget: number, ignoreTokens = false): Map<string, number> {

@@ -90,8 +90,55 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
   return brief.beats.length > 0 || brief.npcs.length > 0 ? brief : undefined;
 }
 
-/** O Mestre respondeu com a cena pronta em vez do roteiro: o texto dele vira o roteiro. */
-export const briefFromDraft = (draft: string): SceneBrief => ({ intents: [], beats: [draft.trim()], npcs: [], reveals: [], hook: '', pace: 'normal' });
+/** Trechos { ... } completos de um texto, mesmo com chaves dentro de aspas. Um bloco cortado no meio vai até o fim. */
+function jsonBlocks(draft: string): Array<{ from: number; to: number }> {
+  const out: Array<{ from: number; to: number }> = [];
+  let depth = 0, from = 0, quoted = false;
+  for (let i = 0; i < draft.length; i++) {
+    const c = draft[i];
+    if (depth > 0 && c === '\\') i++;
+    else if (depth > 0 && c === '"') quoted = !quoted;
+    else if (!quoted && c === '{' && depth++ === 0) from = i;
+    else if (!quoted && c === '}' && depth > 0 && --depth === 0) out.push({ from, to: i + 1 });
+  }
+  return depth > 0 ? [...out, { from, to: draft.length }] : out;
+}
+
+/** Procura o roteiro em qualquer nível do que o modelo escreveu. */
+function findBrief(value: unknown, depth = 0): SceneBrief | undefined {
+  if (!value || typeof value !== 'object' || depth > 5) return undefined;
+  const own = !Array.isArray(value) && 'beats' in value ? readBrief(value as Record<string, unknown>) : undefined;
+  if (own) return own;
+  for (const inner of Object.values(value)) {
+    const found = findBrief(inner, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * O Mestre respondeu sem chamar o roteiro: ou escreveu a cena pronta, ou escreveu as ferramentas como texto.
+ * No segundo caso só o roteiro é aproveitado; o resto é plano secreto e nunca chega ao narrador.
+ */
+export function briefFromDraft(draft: string, actions: string[] = []): SceneBrief {
+  const blocks = jsonBlocks(draft);
+  let prose = '';
+  let at = 0;
+  for (const b of blocks) {
+    prose += draft.slice(at, b.from);
+    at = b.to;
+    try {
+      const found = findBrief(JSON.parse(draft.slice(b.from, b.to)));
+      if (found) return found;
+    } catch {
+      // JSON quebrado: fica de fora
+    }
+  }
+  prose = (prose + draft.slice(at)).replace(/```\w*/g, '').trim();
+  // Sobra como "update_scene: , direct_scene:" não é cena.
+  const beats = blocks.length > 0 && prose.length < 120 ? actions : prose ? [prose] : actions;
+  return { intents: [], beats, npcs: [], reveals: [], hook: '', pace: 'normal' };
+}
 
 export const briefFrom = (res: AIGenerateResult): SceneBrief | undefined =>
   readBrief(res.toolCalls.find((t) => t.name === BRIEF_TOOL.name)?.arguments);
@@ -111,7 +158,7 @@ export function sanitizeBrief(brief: SceneBrief, secrets: Secret[], known: strin
 }
 
 /** O roteiro em linguagem de narrador. */
-export function briefLines(brief: SceneBrief, results: string[], refused: string[]): string {
+export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = []): string {
   const pace = { rapido: 'Ritmo rápido: frases curtas, um ou dois parágrafos.', normal: 'Ritmo normal.', lento: 'Ritmo lento: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
   return [
     '[ROTEIRO DA CENA]',
@@ -128,6 +175,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${r}`).join('\n')}`] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     pace,
+    ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),
     'Escreva agora a narração, e só ela.',
   ].join('\n');
 }

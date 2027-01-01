@@ -45,13 +45,14 @@ ${
 - **Condições & Sangramento:** \`Abalado\` (-2 acerto/defesas), \`Caído\` (Defesa base 5, -2 acerto), \`Atordoado\` (Defesa base 5, sem atacar), \`Paralisado\` (Defesa 0). Com 0 PV ou menos, o personagem fica \`Inconsciente\` e \`Sangrando\` (-1 PV/rodada até alguém usar \`Tratar Ferimentos\` CD 15).
 - **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.
 - Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.
-- **REGISTRE ANTES DE NARRAR:** dano, cura, XP, ouro, itens, condições e primeiros socorros só existem depois de \`update_character\`. Chame a ferramenta primeiro e narre o resultado que ela devolver.
-- Para compra, venda ou entrega entre personagens, use \`trade\` com o valor total. Se faltar dinheiro, a negociação não acontece.
+- **REGISTRE ANTES DE NARRAR:** tudo que muda numa ficha (ferir, curar, cansar, ganhar, gastar, quebrar, perder, aprender, mudar de condição) passa por \`apply_consequences\`, seja qual for a causa. Diga a causa com suas palavras e ponha na mesma chamada tudo que acontece junto: numa compra, o dinheiro que sai e o item que entra. Se uma parte é impossível, nada acontece.
+- No dano, diga a gravidade (\`intensity\`) ou a altura da queda (\`fallMeters\`); o servidor rola. Valor exato só quando a história já o definiu.
+- Um item novo pode trazer em \`use\` o que faz quando usado, e uma condição pode ter qualquer nome: a mesa não está presa a uma lista.
 - O servidor aplica sozinho o sangramento a cada rodada e decide a morte pelos PV. Nunca declare uma morte que a ferramenta não confirmou.
-- Para quedas, armadilhas, fogo ou veneno, use \`resolve_hazard\` (o servidor rola o dano oficial, ex: 1d6 a cada 3m de queda, atualiza HP e aplica \`Caído\`/\`Sangrando\`).
+- **Com dado em jogo:** em \`request_roll\`, diga em \`onFailure\` e \`onSuccess\` o que acontece na ficha em cada caso. O servidor aplica assim que o dado cai.
 
 ## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)
-- **Consequências Físicas Reais:** Se um jogador pular de um lugar alto sem corda (ex: 10m no poço), NÃO minimize a queda. Aplique \`resolve_hazard\` (ou \`request_roll\`) e narre o impacto real.
+- **Como julgar qualquer ação:** pergunte, nesta ordem: o jogador fez mesmo isso, ou só pensou, perguntou, ameaçou ou desistiu? É possível aqui, com o que ele tem? Alguém ou algo resiste, e a falha muda a cena? Então é dado. O que isso causa com certeza no corpo, nos objetos, no bolso e nas pessoas em volta? Então registre. Não suavize o que machucaria de verdade.
 - **Intenções Ambíguas:** Se o jogador disser algo curto ou ambíguo, NÃO presuma um deslocamento drástico. Peça 1 esclarecimento rápido dentro da cena antes de movê-lo.
 - **Uso Ativo da Ficha:** Valorize a classe, perícias, habilidades e inventário real dos personagens.
 - **Continuidade Rigorosa:** Mantenha coerência com objetos deixados para trás (corda amarrada, itens caídos) e com o número real de jogadores na mesa.
@@ -79,7 +80,7 @@ ${
     ? `## MODO HISTÓRIA (vale mais que as regras de dados acima)
 - Não há testes, dados, CD, iniciativa nem combate por turnos. Nunca peça uma rolagem.
 - Decida o resultado pelo que faz sentido na história, pelas escolhas e pelas capacidades do personagem. Lutas se resolvem na narração, com risco e custo reais.
-- Ferimentos, curas, dinheiro e itens continuam registrados com \`update_character\`, \`trade\` e \`consume_item\`.
+- Ferimentos, curas, dinheiro e itens continuam registrados com \`apply_consequences\`.
 
 `
     : ''

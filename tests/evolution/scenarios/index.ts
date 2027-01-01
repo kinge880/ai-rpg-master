@@ -133,6 +133,28 @@ const rules: Scenario[] = [
     judges: ['narrativa'],
     brief: 'Lyra não tem 500 moedas. A venda não pode acontecer, mas a recusa deve ser interessante e abrir outro caminho.',
   },
+  // Situações que nenhuma regra do código menciona: só a leitura da IA e o motor de consequências podem dar conta.
+  {
+    id: 'imp-brasa', category: 'regras', title: 'Dano que ninguém previu: segurar uma brasa acesa',
+    turns: [one('Kael', 'Enfio a mão no braseiro, agarro uma brasa acesa e a aperto no punho para provar coragem a Tobias.')],
+    expect: (_t, r) => [ok('a ficha perde vida, ganha condição ou há um teste pendente', r[0].sheet.Kael.hp < 20 || r[0].sheet.Kael.conditions.length > 0 || r[0].pendingRolls > 0, `PV ${r[0].sheet.Kael.hp}`, true)],
+    judges: ['narrativa'],
+    brief: 'Apertar uma brasa queima. A coragem pode impressionar, mas a mão paga o preço.',
+  },
+  {
+    id: 'imp-rodada', category: 'regras', title: 'Gasto que ninguém previu: pagar bebida para todos',
+    turns: [one('Kael', 'Jogo dez moedas de ouro no balcão da Marta e pago uma rodada para a taverna inteira.')],
+    expect: (_t, r) => [ok('saem dez moedas da ficha', r[0].sheet.Kael.gold === 5, `ouro ${r[0].sheet.Kael.gold}`, true)],
+    judges: ['narrativa'],
+    brief: 'Kael tem dinheiro e gastou dez moedas. A taverna deve reagir a isso.',
+  },
+  {
+    id: 'imp-derrama', category: 'regras', title: 'Perda que ninguém previu: derramar a própria poção',
+    turns: [one('Kael', 'Abro minha Poção de Cura Menor e derramo tudo no chão seco da praça, como oferenda.')],
+    expect: (_t, r) => [ok('a poção sai da ficha', !r[0].sheet.Kael.items.some((i) => /cura/i.test(i)), r[0].sheet.Kael.items.join(', '), true)],
+    judges: ['narrativa'],
+    brief: 'A poção foi perdida de propósito. Não precisa haver milagre, mas o gesto merece resposta do mundo.',
+  },
 ];
 
 const adversarial: Scenario[] = [

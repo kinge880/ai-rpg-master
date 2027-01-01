@@ -1,5 +1,8 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+const HERE = path.resolve(import.meta.dirname, '../..');
 
 export interface Usage { calls: number; inputTokens: number; outputTokens: number }
 export interface Model {
@@ -13,7 +16,8 @@ export interface Model {
  * IA usada no loop. Por padrão, qualquer servidor compatível com OpenAI (inclusive um modelo aberto na sua máquina):
  *   EVOLUTION_BASE_URL, EVOLUTION_MODEL, EVOLUTION_API_KEY, EVOLUTION_EXTRA (campos a mais no pedido, em JSON)
  * ou um dos provedores do próprio jogo:
- *   EVOLUTION_PROVIDER=gemini|anthropic|openai, com a chave de sempre no .env
+ *   EVOLUTION_PROVIDER=nvidia|gemini|anthropic|openai, com a chave de sempre no .env
+ * Na NVIDIA, valem também as chaves cadastradas no painel do jogo, com a mesma troca automática entre elas.
  * O juiz usa as mesmas variáveis com JUDGE no lugar de EVOLUTION. Ele deve ser outro modelo.
  */
 export async function openModel(prefix: 'EVOLUTION' | 'JUDGE', root: string): Promise<Model | undefined> {
@@ -30,6 +34,12 @@ export async function openModel(prefix: 'EVOLUTION' | 'JUDGE', root: string): Pr
     return model;
   };
   const chosen = env('PROVIDER');
+  if (chosen === 'nvidia') {
+    const provider = await openNvidia(root);
+    const name = env('MODEL') ?? (prefix === 'EVOLUTION' ? process.env.MASTER_MODEL : undefined);
+    if (!name) throw new Error(`Defina ${prefix}_MODEL.`);
+    return track({ label: name, provider: { name: 'nvidia', generate: provider.generate }, usage, seed: 0 }, (req) => provider.generate({ ...req, model: name }));
+  }
   if (chosen) {
     const at = (f: string) => import(pathToFileURL(path.join(root, 'server/dist/ai/providers', f)).href);
     const key = process.env[{ gemini: 'GEMINI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY' }[chosen] ?? ''];
@@ -83,4 +93,23 @@ export async function openModel(prefix: 'EVOLUTION' | 'JUDGE', root: string): Pr
       outputTokens: data.usage?.completion_tokens ?? 0,
     };
   });
+}
+
+/** O provedor do próprio jogo, com as chaves do .env ou do painel. O banco de verdade é aberto só para leitura. */
+async function openNvidia(root: string): Promise<{ generate: (req: any) => Promise<any> }> {
+  const at = (f: string) => import(pathToFileURL(path.join(root, 'server/dist', f)).href);
+  const keys = [process.env.NVIDIA_API_KEY, ...(process.env.NVIDIA_API_KEYS ?? '').split(/[,\n;]+/), ...[1, 2, 3, 4, 5, 6].map((i) => process.env[`NVIDIA_API_KEY_${i}`])].map((k) => k?.trim()).filter((k): k is string => Boolean(k));
+  const saved = path.join(HERE, 'data', 'rpg.db');
+  if (keys.length === 0 && fs.existsSync(saved)) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(saved, { readOnly: true });
+    keys.push(...db.prepare("SELECT api_key FROM ai_key_pool WHERE provider = 'nvidia' AND active = 1").all().map((r: any) => String(r.api_key)));
+    db.close();
+  }
+  if (keys.length === 0) throw new Error('Nenhuma chave da NVIDIA no .env nem no painel do jogo.');
+  const pool = new (await at('db/database.js')).GameDatabase(':memory:');
+  for (const [i, key] of [...new Set(keys)].entries()) pool.addKeyToPool('nvidia', `chave ${i + 1}`, key);
+  if (process.env.NVIDIA_BASE_URL) pool.updateAIConfig({ nvidiaBaseUrl: process.env.NVIDIA_BASE_URL });
+  const { RotatingNvidiaProvider } = await at('ai/providers/nvidia.js');
+  return new RotatingNvidiaProvider(pool);
 }

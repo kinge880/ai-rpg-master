@@ -15,6 +15,8 @@ export interface SceneMood {
 }
 
 const MAX_SEGMENT = 240;
+/** O primeiro trecho é curto: a fala começa assim que ele fica pronto, sem esperar o parágrafo. */
+const FIRST_SEGMENT = 110;
 
 /** Variação por frase: é o que tira a leitura do tom único. */
 function inflection(sentence: string): { rate: number; pitch: number } {
@@ -64,5 +66,21 @@ export function directNarration(params: {
     }
     if (openKey) out[out.length - 1].pauseMs = Math.max(out[out.length - 1].pauseMs, 520);
   }
-  return out;
+  return shortStart(out);
+}
+
+/** Separa o começo da fala em uma vírgula ou, sem ela, em um espaço, para o primeiro som sair logo. */
+function shortStart(segments: SpeechSegment[]): SpeechSegment[] {
+  const first = segments[0];
+  if (!first || first.text.length <= FIRST_SEGMENT) return segments;
+  const head = first.text.slice(0, FIRST_SEGMENT);
+  const sentence = Math.max(...[...head.matchAll(/[.!?…]["”»]?(?=\s)/g)].map((m) => m.index + m[0].length), 0);
+  const clause = Math.max(...[...head.matchAll(/[,;:—](?=\s)/g)].map((m) => m.index + 1), 0);
+  const cut = sentence >= 30 ? sentence : clause >= 30 ? clause : 0;
+  if (!cut) return segments;
+  return [
+    { ...first, text: first.text.slice(0, cut).trim(), pauseMs: cut === sentence ? 160 : 40 },
+    { ...first, text: first.text.slice(cut).trim() },
+    ...segments.slice(1),
+  ];
 }

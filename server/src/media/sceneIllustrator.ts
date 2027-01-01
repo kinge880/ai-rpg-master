@@ -67,7 +67,8 @@ function remember(known: Record<string, string>, fresh: Record<string, string>):
 
 const SYSTEM = `You are the art director of an RPG. Read the final narration and describe ONE single moment to illustrate: the last important visible moment.
 Return ONLY JSON:
-{"scene":"30-55 English words: who does what, where, key objects, creatures, light, weather, camera framing","characters":["exact names of player characters visible in that moment"],"characterLooks":{"Name":"English look, max 30 words"},"place":"place name","placeLook":"English look of the place, max 25 words","others":{"NPC or creature name":"English look, max 20 words"}}
+{"scene":"20-35 English words: who does what, where, key objects, creatures, light, camera framing","characters":["exact names of player characters visible in that moment"],"characterLooks":{"Name":"English look, max 25 words"},"place":"place name","placeLook":"English look of the place, max 12 words","others":{"NPC or creature name":"English look, max 12 words"}}
+Players wait for this answer: compact JSON, no extra text, and leave out every field that would be empty.
 RULES:
 - Draw only what the narration says. Never add people, creatures or buildings that are not there.
 - "characters": only player characters who are really in the moment. If the narration addresses the whole group, list all of them. If none appears, use [].
@@ -119,6 +120,7 @@ export async function buildScenePrompt(
               `Known places: ${JSON.stringify(canon.places)}`,
               `Known people and creatures: ${JSON.stringify(canon.others)}`,
               `Narration:\n${narration.slice(-2500)}`,
+              'Answer with the JSON only. The narration is in Portuguese, but the image model reads only ENGLISH: translate every value of scene, characterLooks, placeLook and others to English. Keep only the names as they are.',
             ].join('\n'),
           },
         ],
@@ -175,9 +177,9 @@ export async function buildScenePrompt(
 
   const prompt = [
     sceneText,
-    looks.length > 0 ? `Characters: ${looks.map((l, i) => `${visible[i].name} (${l})`).join('; ')}` : '',
-    others.length > 0 ? `Also present: ${others.map(([n, l]) => `${n} (${l})`).join('; ')}` : '',
     placeLook ? `Setting: ${placeLook}` : '',
+    looks.length > 0 ? `Characters, fully clothed in practical adventuring clothes: ${looks.map((l, i) => `${visible[i].name} (${l})`).join('; ')}` : '',
+    others.length > 0 ? `Also present: ${others.map(([n, l]) => `${n} (${l})`).join('; ')}` : '',
   ]
     .filter(Boolean)
     .join('. ');

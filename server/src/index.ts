@@ -3,7 +3,7 @@ import type https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import compress from '@fastify/compress';
@@ -165,6 +165,14 @@ export async function createAppServer(options?: {
   };
 }
 
+function gpuMemoryMb(): number {
+  try {
+    return Number(execFileSync('nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 5000 }).split('\n')[0]);
+  } catch {
+    return 0;
+  }
+}
+
 const isDirectRun =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
@@ -246,7 +254,13 @@ if (isDirectRun) {
       }
     }
 
-    if (isLocalVoiceInstalled()) {
+    const imageCfg = app.db.getInternalAIConfig();
+    if (imageCfg.imageProvider === 'comfyui') void new ImageGenerator().warmUpComfy(imageCfg);
+
+    // Medido em uma RTX 3060 de 12 GB: a voz ocupa cerca de 6 GB e, com o ComfyUI aberto, uma imagem passou de 3 s para mais de 2 minutos.
+    const roomForBoth = imageCfg.imageProvider !== 'comfyui' || gpuMemoryMb() >= 16_000;
+    if (isLocalVoiceInstalled() && !roomForBoth) console.log('[Voz] A placa não comporta voz e imagens juntas: a voz vem da internet enquanto o ComfyUI estiver ligado.');
+    if (isLocalVoiceInstalled() && roomForBoth) {
       app.db.adoptLocalVoice();
       if (app.db.getInternalAIConfig().voiceProvider === 'local') startLocalVoice();
     }

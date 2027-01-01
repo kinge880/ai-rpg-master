@@ -100,6 +100,15 @@ export const save = (name: string, data: unknown) => {
   fs.writeFileSync(path.join(REPORTS, name), `${JSON.stringify(data, null, 2)}\n`);
 };
 
+/** O PC de quem joga pode não ter git, ou ter a pasta baixada em zip. */
+function versionOf(root: string): string {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch {
+    return 'sem-git';
+  }
+}
+
 async function main() {
   const root = path.resolve(arg('root', HERE));
   const label = arg('label', 'atual');
@@ -111,7 +120,7 @@ async function main() {
   const started = Date.now();
   const report: Report = {
     label,
-    commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root }).toString().trim(),
+    commit: versionOf(root),
     model: model.label,
     startedAt: new Date().toISOString(),
     ms: 0,

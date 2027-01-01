@@ -153,7 +153,7 @@ export class ImageGenerator {
       if (cfg.imageProvider === 'comfyui') {
         try {
           return await this.runComfyTxt2Img(
-            `${prompt}, character portrait, ${opts.style ?? DEFAULT_STYLE}, clear lighting`,
+            `${prompt}, fully clothed, character portrait, ${opts.style ?? DEFAULT_STYLE}, clear lighting`,
             640,
             768,
             cfg,
@@ -167,12 +167,32 @@ export class ImageGenerator {
     });
   }
 
+  /**
+   * A primeira imagem depois de ligar o ComfyUI levou mais de 100 s, porque o modelo ainda vai do disco para a placa.
+   * Uma imagem pequena no início faz essa espera acontecer antes da primeira cena.
+   */
+  public async warmUpComfy(cfg: ImageGenConfig): Promise<void> {
+    const started = Date.now();
+    while (!(await this.listComfyCheckpoints(cfg.comfyuiUrl)).online) {
+      if (Date.now() - started > 180_000) return console.warn('[Imagem] O ComfyUI não abriu em 3 minutos.');
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    try {
+      const url = await this.runComfyTxt2Img('a lantern on a wooden table', 512, 512, cfg, 1, 240_000);
+      fs.rmSync(path.join(this.mediaDir, path.basename(url)), { force: true });
+      console.log(`[Imagem] ComfyUI pronto em ${Math.round((Date.now() - started) / 1000)}s.`);
+    } catch (err) {
+      console.warn('[Imagem] O ComfyUI não aqueceu:', err instanceof Error ? err.message : err);
+    }
+  }
+
   private async runComfyTxt2Img(
     positivePrompt: string,
     width: number,
     height: number,
     cfg: ImageGenConfig,
-    seed: number
+    seed: number,
+    limitMs = 60_000
   ): Promise<string> {
     const base = cfg.comfyuiUrl.replace(/\/+$/, '');
     let ckpt = cfg.comfyuiCheckpoint;
@@ -216,7 +236,7 @@ export class ImageGenerator {
       '7': {
         class_type: 'CLIPTextEncode',
         inputs: {
-          text: 'text, watermark, signature, blurry, deformed, low quality, modern UI',
+          text: 'nudity, nsfw, bare breasts, cleavage, bare midriff, lingerie, bikini armor, text, watermark, signature, blurry, deformed, low quality, modern UI',
           clip: ['4', 1],
         },
       },
@@ -242,7 +262,7 @@ export class ImageGenerator {
     const { prompt_id } = (await queueRes.json()) as { prompt_id: string };
 
     // Até 60s: a primeira carga na VRAM leva de 15 a 25s. Consulta curta para não somar atraso à cena.
-    const deadline = Date.now() + 60_000;
+    const deadline = Date.now() + limitMs;
     let filename = '';
     let subfolder = '';
     let type = 'output';

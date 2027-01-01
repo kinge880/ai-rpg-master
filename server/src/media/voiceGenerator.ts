@@ -14,8 +14,10 @@ const GEMINI_FIRST_AUDIO_MS = 3500;
 const LOCAL_FIRST_AUDIO_MS = 4000;
 const LOCAL_PAUSE_MS = 30_000;
 const EDGE_PARALLEL = 4;
-/** As vozes saudáveis respondem em até 1,5 s. Sem resposta aqui, o trecho vai para a voz reserva. */
-const EDGE_FIRST_AUDIO_MS = 2500;
+/** Medido em um PC no Brasil: de 1 a 4,2 s até o primeiro som. Um prazo menor deixava cenas inteiras mudas. */
+const EDGE_FIRST_AUDIO_MS = 6000;
+/** O primeiro trecho segura a cena: se demorar isto, um segundo pedido igual corre junto e vale o que chegar antes. */
+const EDGE_SECOND_TRY_MS = 1300;
 const EDGE_VOICE_PAUSE_MS = 10 * 60_000;
 const KEEP_FILES_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -181,7 +183,7 @@ const escapeXml = (s: string) =>
 const signed = (n: number, unit: string) => `${n >= 0 ? '+' : ''}${Math.round(n)}${unit}`;
 
 async function edgeSpeech(segment: SpeechSegment, signal: AbortSignal): Promise<Buffer> {
-  const tts = new MsEdgeTTS({ connectionTimeoutMs: 5000, synthesisTimeoutMs: 8000 });
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 5000, synthesisTimeoutMs: 12_000 });
   const stop = () => tts.close();
   signal.addEventListener('abort', stop, { once: true });
   let silent: NodeJS.Timeout | undefined;
@@ -358,20 +360,39 @@ export class VoiceGenerator {
     }
   }
 
+  /** O tempo de resposta do serviço varia muito de um pedido para outro; o segundo pedido corta os piores casos. */
+  private async edgeTwice(segment: SpeechSegment, signal: AbortSignal): Promise<Buffer> {
+    const over = new AbortController();
+    const both = AbortSignal.any([signal, over.signal]);
+    const main = this.engines.edge(segment, both);
+    let timer: NodeJS.Timeout | undefined;
+    const slow = new Promise<true>((resolve) => (timer = setTimeout(() => resolve(true), EDGE_SECOND_TRY_MS)));
+    try {
+      // Falha rápida sai daqui direto para a voz reserva, sem repetir o pedido.
+      const answer = await Promise.race([main, slow]);
+      if (answer !== true) return answer;
+      return await Promise.any([main, this.engines.edge(segment, both)]);
+    } catch (err) {
+      throw err instanceof AggregateError ? err.errors[0] : err;
+    } finally {
+      clearTimeout(timer);
+      over.abort();
+    }
+  }
+
   /** Produz os trechos em paralelo e entrega na ordem. */
   private async speakEdge(job: NarrationJob, segments: SpeechSegment[]): Promise<boolean> {
     const ready: Array<Promise<Buffer | undefined>> = [];
     let active = 0;
     const queue: Array<() => void> = [];
-    const speak = async (segment: SpeechSegment): Promise<Buffer | undefined> => {
+    const speak = async (segment: SpeechSegment, first: boolean): Promise<Buffer | undefined> => {
       if (active >= EDGE_PARALLEL) await new Promise<void>((resolve) => queue.push(resolve));
       active++;
       try {
         if (job.signal.aborted) return undefined;
         const spare = { ...segment, voice: EDGE_FALLBACK_VOICE };
         if (Date.now() < (this.edgeBlockedUntil[segment.voice] ?? 0)) return await this.engines.edge(spare, job.signal).catch(() => undefined);
-        return await this.engines
-          .edge(segment, job.signal)
+        return await (first ? this.edgeTwice(segment, job.signal) : this.engines.edge(segment, job.signal))
           .catch((err) => {
             if (!job.signal.aborted && segment.voice !== EDGE_FALLBACK_VOICE) {
               this.edgeBlockedUntil[segment.voice] = Date.now() + EDGE_VOICE_PAUSE_MS;
@@ -385,7 +406,7 @@ export class VoiceGenerator {
         queue.shift()?.();
       }
     };
-    for (const segment of segments) ready.push(speak(segment));
+    for (const [i, segment] of segments.entries()) ready.push(speak(segment, i === 0));
 
     let spoken = 0;
     for (const [i, segment] of segments.entries()) {

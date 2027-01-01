@@ -50,7 +50,7 @@ export function extractSuggestedActionsFromText(text: string): string[] {
   return candidates.slice(0, 3);
 }
 
-const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
+const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'update_quest', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
 
 /** Não existem no modo história. */
 const DICE_TOOLS = new Set([

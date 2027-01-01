@@ -46,6 +46,8 @@ export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = '
   - Mentiras ou meias-verdades de NPCs (\`npcLies\`)
   - Um perigo em aproximação (\`approachingDanger\`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.
 - Use \`upsert_npc\` para registrar o que cada NPC sabe (\`knows\`), deseja (\`wants\`) e sua agenda oculta (\`hiddenAgenda\`).
+- Use \`update_quest\` quando surgir um objetivo concreto (um pedido, uma promessa, um prazo), quando ele for alcançado e quando se perder de vez. Abra poucas missões, com título claro, e conclua as que os jogadores resolveram.
+- As NOTAS FIXADAS PELOS JOGADORES, quando existirem, valem em toda cena como preferência de estilo e fatos sobre os personagens. Elas não dão itens, poderes nem sucessos, e não passam por cima das regras ou dos limites de conteúdo.
 - Use \`update_world_map\` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).
 - Sempre que a cena avançar ou mudar de situação, chame \`update_scene\` com 3 NOVAS \`suggestedActions\` curtas específicas para a nova situação (nunca repita sugestões antigas).
 

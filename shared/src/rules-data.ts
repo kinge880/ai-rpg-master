@@ -5,6 +5,9 @@ export const ATTRIBUTE_KEYS: AttributeKey[] = ['FOR', 'DES', 'CON', 'INT', 'SAB'
 export const POINT_BUY_TOTAL = 84;
 export const ATTR_SCORE_MIN = 3;
 export const ATTR_SCORE_MAX = 18;
+/** Teto de um atributo ao longo da campanha, com os pontos de nível. */
+export const ATTR_SCORE_CAP = 20;
+export const ATTRIBUTE_POINTS_PER_LEVEL = 2;
 
 export function scoreToModifier(score: number): number {
   return Math.floor((score - 10) / 2);

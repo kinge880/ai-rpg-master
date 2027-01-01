@@ -92,6 +92,9 @@ export interface PublicEventMetadataDTO {
   readonly degree?: string;
   readonly reason?: string;
   readonly audioUrl?: string;
+  readonly card?: string;
+  readonly detail?: string;
+  readonly reward?: string;
 }
 
 export interface PublicEventDTO {
@@ -380,7 +383,7 @@ function toPublicEventMetadataDTO(e: GameEvent): PublicEventMetadataDTO | undefi
     for (const key of ['total', 'natural', 'dc'] as const) if (typeof raw[key] === 'number') out[key] = raw[key];
     for (const key of ['die', 'degree', 'reason'] as const) if (typeof raw[key] === 'string') out[key] = raw[key];
   }
-  if (typeof raw.audioUrl === 'string') out.audioUrl = raw.audioUrl;
+  for (const key of ['audioUrl', 'card', 'detail', 'reward'] as const) if (typeof raw[key] === 'string') out[key] = raw[key];
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

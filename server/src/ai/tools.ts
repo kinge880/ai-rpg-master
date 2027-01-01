@@ -1,3 +1,4 @@
+import { changeQuest, rewardFromArgs } from '../play/quests.js';
 import type {
   AttributeKey,
   CampaignPhase,
@@ -301,13 +302,12 @@ export const GM_TOOLS: AIToolDefinition[] = [
   {
     name: 'update_scene',
     description:
-      'Atualiza a cena atual, atmosfera, objetivos visíveis, tensão (1 a 5) e até 3 sugestões curtas de ação.',
+      'Atualiza a cena atual, atmosfera, tensão (1 a 5) e até 3 sugestões curtas de ação.',
     parameters: {
       type: 'object',
       properties: {
         currentScene: { type: 'string' },
         atmosphere: { type: 'string' },
-        objectives: { type: 'array', items: { type: 'string' } },
         tensionLevel: { type: 'number' },
         suggestedActions: {
           type: 'array',
@@ -315,6 +315,23 @@ export const GM_TOOLS: AIToolDefinition[] = [
           description: 'Até 3 sugestões curtas de ação para os jogadores.',
         },
       },
+    },
+  },
+  {
+    name: 'update_quest',
+    description:
+      'Abre, conclui ou encerra uma missão do grupo. Ao concluir, o servidor entrega XP, ouro e item a cada personagem: nunca repita essa recompensa com update_character.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'complete', 'fail'] },
+        title: { type: 'string', description: 'Título curto. Para concluir ou encerrar, use o título exato da missão aberta.' },
+        description: { type: 'string', description: 'Uma frase com o que fazer. Só ao abrir.' },
+        rewardXp: { type: 'number', description: 'De 25 a 150 por personagem.' },
+        rewardGold: { type: 'number', description: 'PO por personagem, até 200.' },
+        rewardItem: { type: 'string', description: 'Um item que faça sentido na história.' },
+      },
+      required: ['action', 'title'],
     },
   },
   {
@@ -704,7 +721,9 @@ export async function executeGMTool(
       db.updateCampaignMeta(campaignId, {
         currentScene: args.currentScene ? String(args.currentScene) : undefined,
         atmosphere: args.atmosphere ? String(args.atmosphere) : undefined,
-        objectives: Array.isArray(args.objectives) ? args.objectives.map(String) : undefined,
+        // Com missões abertas, os objetivos visíveis são os títulos delas.
+        objectives:
+          Array.isArray(args.objectives) && db.getQuests(campaignId).length === 0 ? args.objectives.map(String) : undefined,
         tensionLevel: typeof args.tensionLevel === 'number' ? Math.max(1, Math.min(5, args.tensionLevel)) : undefined,
         suggestedActions: Array.isArray(args.suggestedActions)
           ? args.suggestedActions.map(String).slice(0, 3)
@@ -712,6 +731,17 @@ export async function executeGMTool(
       });
 
       return { output: 'Cena atualizada.', stateChanged: true };
+    }
+
+    case 'update_quest': {
+      const action = args.action === 'complete' || args.action === 'fail' ? args.action : 'start';
+      const res = changeQuest(db, world, campaignId, {
+        action,
+        title: String(args.title || ''),
+        description: args.description ? String(args.description) : undefined,
+        reward: rewardFromArgs(args),
+      });
+      return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
     }
 
     case 'log_journal': {

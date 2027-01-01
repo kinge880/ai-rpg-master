@@ -75,6 +75,8 @@ export interface Character {
   gold: number;
   avatarColor: string;
   portraitUrl?: string;
+  /** Pontos ganhos ao subir de nível e ainda não gastos em atributos. */
+  attributePoints?: number;
 }
 
 export interface Player {
@@ -338,6 +340,29 @@ export interface ExplorationRoundState {
   totalOnlinePlayers: number;
 }
 
+export interface QuestReward {
+  xp?: number;
+  gold?: number;
+  item?: string;
+}
+
+export interface Quest {
+  id: string;
+  title: string;
+  description?: string;
+  status: 'active' | 'done' | 'failed';
+  reward: QuestReward;
+  createdAt: string;
+  endedAt?: string;
+}
+
+/** Algo que o Mestre deve lembrar em todas as cenas, escrito por quem joga. */
+export interface GmNote {
+  id: string;
+  text: string;
+  author: string;
+}
+
 export interface CampaignPublicState {
   campaign: CampaignSummaryInfo;
   players: Player[];
@@ -355,6 +380,10 @@ export interface CampaignPublicState {
   themeVote?: ThemeVoteState;
   activeAIProvider?: AIProviderName;
   showSuggestedActions?: boolean;
+  quests?: Quest[];
+  gmNotes?: GmNote[];
+  /** A última rodada ainda pode ser desfeita ou respondida de novo. */
+  canRevert?: boolean;
 }
 
 export interface AdminXRayState {

@@ -214,6 +214,8 @@ export function compileGMContext(
     return clean.length > max ? `${clean.slice(0, max)}…` : clean;
   };
   const skillNames = new Map(SKILLS.map((s) => [s.id, s.name]));
+  const quests = db.getQuests(campaignId).filter((q) => q.status === 'active');
+  const notes = db.getGmNotes(campaignId);
   const tier1Lines = [
     `=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===`,
     `Título: ${campaign.title} | Tema: ${campaign.theme} | Cena: ${campaign.currentScene} | Tensão: ${campaign.tensionLevel}/5`,
@@ -222,7 +224,10 @@ export function compileGMContext(
     ...(campaign.contentLimits
       ? [`LIMITES DE CONTEÚDO (obrigatórios, nunca apareçam na cena nem em sugestões): ${campaign.contentLimits}`]
       : []),
-    `Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`,
+    ...(quests.length
+      ? [`Missões abertas: ${quests.map((q) => `"${q.title}"${q.description ? ` (${q.description})` : ''}`).join(' | ')}`]
+      : [`Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`]),
+    ...(notes.length ? [`NOTAS FIXADAS PELOS JOGADORES: ${notes.map((n) => `${n.author}: ${n.text}`).join(' | ')}`] : []),
     `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
     '',
     `=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===`,

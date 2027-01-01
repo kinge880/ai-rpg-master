@@ -178,6 +178,14 @@ function indexExecutions(world: WorldManager, campaignId: string, executions: To
     if (a.removeItemName) set(who, `loss:${itemKey(a.removeItemName)}`);
     if (a.addCondition) set(who, `cond:${itemKey(a.addCondition)}`);
     if (a.removeCondition) set(who, `uncond:${itemKey(a.removeCondition)}`);
+    if (ex.toolName === 'update_quest' && a.action === 'complete' && ex.committed) {
+      // A recompensa já foi entregue a todos, com os valores que a própria missão guardava.
+      const reward = world.questReward(campaignId, String(a.title ?? ''));
+      for (const name of world.characterNames(campaignId)) {
+        if (reward?.gold) set(name, 'gold');
+        if (reward?.item) set(name, `gain:${itemKey(reward.item)}`);
+      }
+    }
     if (ex.toolName === 'resolve_hazard') set(who, 'damage');
     if (ex.toolName === 'consume_item') set(who, `loss:${itemKey(a.itemName)}`);
     if (ex.toolName === 'resolve_attack') {

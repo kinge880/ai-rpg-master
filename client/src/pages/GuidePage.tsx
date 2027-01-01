@@ -55,10 +55,14 @@ export const GuidePage: React.FC = () => (
           <p>Vida em zero derruba o personagem, que precisa de socorro. Energia paga as habilidades especiais. As duas voltam com itens e descanso: diga ao Mestre que o grupo quer parar. Um respiro recupera parte, uma noite recupera tudo, mas o perigo não espera. Em combate não dá para descansar.</p>
         </Topic>
         <Topic title="Missões, experiência e nível">
-          <p>Missões dão experiência, ouro e itens. Ao subir de nível você ganha 2 pontos para melhorar atributos na ficha.</p>
+          <p>Missões dão experiência, ouro e itens. Ao subir de nível você ganha 2 pontos para melhorar atributos e escolhe uma habilidade nova entre três, na ficha.</p>
+        </Topic>
+        <Topic title="O Mestre se esqueceu de algo">
+          <p>No Códice, a aba <strong>Mundo</strong> lista promessas, dívidas, alianças e mortes. Corrija o que estiver errado e fixe o que não pode ser esquecido. Cada item mostra quem sabe, e quem não estava lá não comenta.</p>
         </Topic>
         <Topic title="Não gostei do rumo da cena">
           <p>Jogando sozinho, toque em <strong>Outra versão</strong> para o Mestre narrar de novo, ou em <strong>Desfazer</strong> para mudar o que você fez. Só não vale depois de rolar um dado. Em grupo, quem decide é o anfitrião.</p>
+          <p>Se a cena incomodar, toque em <strong>Parar a cena</strong>, em Ajustes. A mesa inteira para, ninguém fica sabendo quem pediu, e o Mestre pode mudar de assunto.</p>
           <p>Para algo permanente, como “cenas curtas” ou “sem aranhas”, use os lembretes ao Mestre, em Ajustes.</p>
         </Topic>
         <Topic title="Modo RPG e modo história">

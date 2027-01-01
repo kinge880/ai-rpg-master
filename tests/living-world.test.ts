@@ -1,0 +1,230 @@
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { io, type Socket } from 'socket.io-client';
+import { ARCHETYPES, LEVEL_ABILITIES, abilityEffect, abilityOffers, type CampaignPublicState } from '@rpg/shared';
+import { createAppServer, type AppServerInstance } from '../server/src/index.js';
+import { compileGMContext } from '../server/src/memory/contextCompiler.js';
+import { addWorldFact, recordWorldNews, worldFactLines } from '../server/src/world/worldFacts.js';
+import { createCharacterFromInput } from '../server/src/engine/rules.js';
+import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
+
+let app: AppServerInstance;
+let open = false;
+let sockets: Socket[] = [];
+afterEach(async () => {
+  for (const s of sockets) s.close();
+  sockets = [];
+  if (open) await app.close();
+  open = false;
+});
+
+type Report = { facts?: unknown[]; settled?: number[]; leaks?: unknown[] };
+
+async function table(names = ['Ana']) {
+  app = await createAppServer({ dbPath: ':memory:', serveStatic: false });
+  open = true;
+  const id = app.db.createCampaign({ title: 'Maré' }).id;
+  app.db.updateCampaignMeta(id, { phase: 'active', currentScene: 'Cais' });
+  app.db.updateAIConfig({ defaultProvider: 'mock', imageProvider: 'off' });
+  const players = names.map((name) => {
+    const p = app.db.joinPlayer(id, name);
+    app.db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: p.id, name, race: 'Humano', archetypeId: 'vanguard' }));
+    return p;
+  });
+  const say = { narration: ['O vento sopra no cais.'], report: [{}] as Report[] };
+  const asked: string[] = [];
+  const ledger: string[] = [];
+  app.ai.registerCustomProvider('mock', {
+    name: 'mesa',
+    async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
+      const base = { inputTokens: 1, outputTokens: 1 };
+      const all = req.messages.map((m) => m.content).join('\n');
+      if (req.toolChoice) {
+        ledger.push(all);
+        const report = say.report.length > 1 ? say.report.shift()! : say.report[0];
+        return { ...base, text: '', toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...report } }] };
+      }
+      asked.push(all);
+      return { ...base, toolCalls: [], text: say.narration.length > 1 ? say.narration.shift()! : say.narration[0] };
+    },
+  } as never);
+  const act = async (content: string, name = names[0]) => {
+    app.db.addEvent({ campaignId: id, type: 'player_action', visibility: 'public', actorName: name, content });
+    return app.ai.runGMTurn(id);
+  };
+  const npc = (name: string, extra = {}) => app.world.upsertNPC({ campaignId: id, name, role: 'Ferreiro', publicSummary: 'Homem de braços largos.', ...extra });
+  return { id, players, say, asked, ledger, act, npc, facts: () => app.db.getWorldFacts(id) };
+}
+
+describe('O que o mundo sabe', () => {
+  const promise = { kind: 'promise', text: 'Ana prometeu devolver o martelo a Borin.', people: ['Ana', 'Borin'], witnesses: ['Borin', 'Fantasma'], evidence: 'prometo devolver o martelo' };
+
+  it('guarda a promessa com quem viu, leva ao Mestre e encerra quando se cumpre', async () => {
+    const t = await table();
+    t.npc('Borin');
+    t.say.narration = ['Borin entrega o martelo com um resmungo e volta para a forja.'];
+    t.say.report = [{ facts: [promise] }, { settled: [1] }];
+    await t.act('Borin, prometo devolver o martelo amanhã.');
+    expect(t.facts()).toMatchObject([{ kind: 'promise', status: 'open', knownBy: ['Borin'] }]);
+    await t.act('Devolvo o martelo.');
+    expect(t.asked.at(-1)).toContain('Promessa: Ana prometeu devolver o martelo a Borin. (sabem: Borin)');
+    expect(t.ledger.at(-1)).toContain('1. Ana prometeu devolver o martelo');
+    expect(t.facts()).toMatchObject([{ status: 'closed' }]);
+  });
+
+  it('recusa fato que a cena não conta e não repete o mesmo fato', async () => {
+    const t = await table();
+    t.say.report = [{ facts: [{ ...promise, evidence: 'o rei caiu do cavalo ontem' }] }];
+    await t.act('Olho o mar.');
+    expect(t.facts()).toHaveLength(0);
+    addWorldFact(app.db, t.id, { kind: 'promise', text: promise.text, people: ['Ana'] });
+    expect(addWorldFact(app.db, t.id, { kind: 'promise', text: 'Ana prometeu a Borin devolver o martelo.', people: ['Ana'] })).toBeUndefined();
+  });
+
+  it('NPC que não estava lá e comenta o segredo faz a cena ser reescrita, uma vez', async () => {
+    const t = await table();
+    t.npc('Borin');
+    t.npc('Mira');
+    recordWorldNews(app.db, t.id, { settled: [], facts: [{ kind: 'secret', text: 'Borin forjou a coroa falsa.', people: ['Borin'], witnesses: [], evidence: '' }] });
+    const leak = { npc: 'Mira', fact: 1, evidence: 'Mira pergunta pela coroa falsa' };
+    t.say.narration = ['Mira pergunta pela coroa falsa e sorri de canto.', 'Mira pergunta pelo tempo e sorri de canto.'];
+    t.say.report = [{ leaks: [leak] }, {}];
+    const res = await t.act('Cumprimento Mira.');
+    expect(res.narrationEvent?.content).toBe('Mira pergunta pelo tempo e sorri de canto.');
+    // Quem sabe pode falar, e insistência da conferência não derruba a cena.
+    t.say.narration = ['Borin pergunta pela coroa falsa em voz baixa.'];
+    t.say.report = [{ leaks: [{ ...leak, npc: 'Borin', evidence: 'Borin pergunta pela coroa falsa' }] }];
+    expect((await t.act('Falo com Borin.')).narrationEvent?.content).toContain('Borin pergunta');
+    t.say.narration = ['Mira pergunta pela coroa falsa de novo.'];
+    t.say.report = [{ leaks: [{ ...leak, evidence: 'Mira pergunta pela coroa falsa' }] }];
+    expect((await t.act('Espero.')).narrationEvent?.content).toContain('Mira pergunta');
+  });
+
+  it('segredo de um jogador não chega aos outros nem à cena pública', async () => {
+    const t = await table(['Ana', 'Kael']);
+    addWorldFact(app.db, t.id, { kind: 'secret', text: 'O farol esconde um túnel.', people: [], playerId: t.players[0].id });
+    const context = (playerId?: string) =>
+      compileGMContext(app.db, t.id, undefined, { audience: playerId ? { mode: 'private', targetPlayerId: playerId } : { mode: 'public' } }).messages[0].content;
+    expect(context()).not.toContain('túnel');
+    expect(context(t.players[1].id)).not.toContain('túnel');
+    expect(context(t.players[0].id)).toContain('túnel');
+  });
+
+  it('morte entra sozinha, uma vez, e volta atrás se a pessoa vive', async () => {
+    const t = await table();
+    t.npc('Borin');
+    t.npc('Borin', { status: 'dead' });
+    t.npc('Borin', { status: 'dead' });
+    expect(t.facts()).toMatchObject([{ kind: 'death', text: 'Borin, Ferreiro, morreu.', status: 'open' }]);
+    expect(t.facts()[0].knownBy).toBeUndefined();
+    t.npc('Borin', { status: 'alive' });
+    expect(t.facts()[0].status).toBe('closed');
+  });
+
+  it('o que o grupo fixou vem primeiro e não cai com a lista cheia', async () => {
+    const t = await table();
+    addWorldFact(app.db, t.id, { kind: 'debt', text: 'Kael deve 30 moedas ao barqueiro.', people: [] });
+    app.db.saveWorldFacts(t.id, t.facts().map((f) => ({ ...f, pinned: true })));
+    for (let i = 0; i < 70; i++) addWorldFact(app.db, t.id, { kind: 'rumor', text: `zunzum${i} naquela${i} esquina${i} escura${i}`, people: [] });
+    expect(t.facts()).toHaveLength(60);
+    const lines = worldFactLines(t.facts());
+    expect(lines[1]).toContain('barqueiro');
+    expect(lines.join('').length).toBeLessThan(1500);
+  });
+});
+
+describe('Mundo em movimento', () => {
+  const danger = (title: string) => ({ title, description: `${title} se aproxima.`, progress: 1, maxProgress: 3, preventionClues: [] });
+  const plan = (id: string) => app.db.getCampaignSecrets(id).narrativePlan;
+
+  it('ameaça deixada para trás avança, vira boato e depois consequência', async () => {
+    const t = await table();
+    app.world.updateNarrativePlan(t.id, { approachingDanger: danger('Culto do Poço') });
+    app.world.updateNarrativePlan(t.id, { approachingDanger: { ...danger('Frota Negra'), maxProgress: 12 } });
+    expect(plan(t.id).distantThreats).toMatchObject([{ title: 'Culto do Poço', progress: 1 }]);
+    for (let i = 0; i < 4; i++) await t.act(`Ando ${i}.`);
+    expect(t.asked.join()).not.toContain('NOTÍCIA DE LONGE');
+    await t.act('Ouço a conversa.');
+    expect(t.asked.at(-1)).toContain('"Culto do Poço" avançou sem o grupo (2 de 3)');
+    await t.act('Sigo.');
+    expect(t.asked.at(-1)).not.toContain('NOTÍCIA DE LONGE');
+    for (let i = 0; i < 3; i++) await t.act(`Sigo ${i}.`);
+    expect(t.asked.at(-1)).toContain('Ninguém impediu "Culto do Poço"');
+    expect(plan(t.id).distantThreats ?? []).toEqual([]);
+    expect(plan(t.id).pendingConsequences.join()).toContain('Culto do Poço');
+  });
+
+  it('ameaça resolvida some; a mesma com outro nome não se duplica; a que volta continua de onde parou', async () => {
+    const t = await table();
+    const set = (p: object) => app.world.updateNarrativePlan(t.id, p);
+    set({ approachingDanger: danger('Culto do Poço') });
+    set({ approachingDanger: danger('O Culto do Poço desperta') });
+    expect(plan(t.id).distantThreats ?? []).toEqual([]);
+    set({ resolvedThreats: ['O Culto do Poço desperta'], approachingDanger: danger('Frota Negra') });
+    expect(plan(t.id).distantThreats ?? []).toEqual([]);
+    set({ approachingDanger: danger('Peste Cinzenta') });
+    app.db.updateCampaignSecrets(t.id, { narrativePlan: { ...plan(t.id), distantThreats: [{ ...plan(t.id).distantThreats![0], progress: 2 }] } });
+    set({ approachingDanger: { ...danger('Frota Negra'), progress: undefined } });
+    expect(plan(t.id)).toMatchObject({ approachingDanger: { title: 'Frota Negra', progress: 2 }, distantThreats: [{ title: 'Peste Cinzenta' }] });
+  });
+});
+
+describe('Habilidade nova ao subir de nível', () => {
+  it('toda opção causa dano ou tem efeito na ficha', () => {
+    for (const a of ARCHETYPES) expect(LEVEL_ABILITIES[a.name]).toHaveLength(6);
+    for (const a of Object.values(LEVEL_ABILITIES).flat()) expect(Boolean(a.damageDice) !== Boolean(abilityEffect(a)), a.name).toBe(true);
+  });
+
+  it('oferece três, aceita só uma delas e gasta a escolha', async () => {
+    const t = await table();
+    const me = () => app.world.findCharacter(t.id, 'Ana')!;
+    expect(app.world.learnAbility(t.id, 'Ana', abilityOffers(me())[0].id).ok).toBe(false);
+    app.world.updateCharacterState({ campaignId: t.id, characterName: 'Ana', xpDelta: 100 });
+    const offers = abilityOffers(me());
+    expect(offers).toHaveLength(3);
+    expect(app.world.learnAbility(t.id, 'Ana', 'ab-bola-de-fogo').ok).toBe(false);
+    expect(app.world.learnAbility(t.id, 'Ana', offers[1].id).ok).toBe(true);
+    expect(me().abilities.at(-1)!.name).toBe(offers[1].name);
+    expect(me().abilityPicks).toBe(0);
+    expect(abilityOffers(me()).map((a) => a.name)).not.toContain(offers[1].name);
+  });
+});
+
+describe('Pausa de conforto', () => {
+  it('para a mesa sem dizer quem foi e muda de assunto', async () => {
+    const t = await table(['Ana', 'Kael']);
+    await app.fastify.listen({ port: 0, host: '127.0.0.1' });
+    const url = `http://127.0.0.1:${(app.fastify.server.address() as AddressInfo).port}`;
+    const join = (i: number) => {
+      const seen = { state: undefined as CampaignPublicState | undefined, errors: [] as string[] };
+      const s = io(url, { auth: { campaignId: t.id, playerToken: t.players[i].sessionToken }, transports: ['websocket'] });
+      s.on('state:sync', (st) => (seen.state = st));
+      s.on('error:message', (m) => seen.errors.push(m));
+      sockets.push(s);
+      return Object.assign(seen, { emit: s.emit.bind(s) });
+    };
+    const until = async (ok: () => unknown) => {
+      const end = Date.now() + 3000;
+      while (!ok()) {
+        if (Date.now() > end) throw new Error(`não aconteceu: ${ok}`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    const [ana, kael] = [join(0), join(1)];
+    await until(() => ana.state && kael.state?.players.every((p) => p.online));
+    const before = app.db.listEvents(t.id, 50).length;
+    ana.emit('table:comfort_pause');
+    await until(() => ana.state!.comfortPause && kael.state!.comfortPause);
+    expect(app.db.listEvents(t.id, 50)).toHaveLength(before);
+    kael.emit('player:action', { text: 'Continuo.', actionId: 'a1' });
+    await until(() => kael.errors.length);
+    expect(kael.errors[0]).toBe('A mesa está em pausa.');
+    expect(t.asked).toHaveLength(0);
+    kael.emit('table:comfort_resume', { change: true, avoid: 'aranhas' });
+    await until(() => t.asked.length && app.db.listEvents(t.id, 50).some((e) => e.type === 'narration'));
+    expect(t.asked[0]).toContain('CORTE DE CENA');
+    expect(t.asked[0]).toContain('aranhas');
+    await until(() => !ana.state!.comfortPause);
+    expect(JSON.stringify(app.db.listEvents(t.id, 50))).not.toContain('pausa');
+  });
+});

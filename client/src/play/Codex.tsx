@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import type { CampaignPublicState, NPCAttitude } from '@rpg/shared';
-import { MessageCircle } from 'lucide-react';
+import type { CampaignPublicState, NPCAttitude, PublicNPC } from '@rpg/shared';
+import { ImagePlus, MessageCircle } from 'lucide-react';
+import { Portrait } from '../components/Portrait';
 import { storage } from '../lib/api';
+import { WorldFacts } from './WorldFacts';
 
 const ATTITUDE: Record<NPCAttitude, string> = {
   hostil: 'Hostil', inamavel: 'Desconfiado', indiferente: 'Neutro', amigavel: 'Amigável', prestativo: 'Leal',
@@ -24,16 +26,46 @@ const Relationship: React.FC<{ value: number; attitude?: NPCAttitude }> = ({ val
   );
 };
 
-export const Codex: React.FC<{ state: CampaignPublicState; onAct: (text: string) => void }> = ({ state, onAct }) => {
-  const [tab, setTab] = useState<'pessoas' | 'historia' | 'notas'>('pessoas');
+/** Retrato pedido na hora: a fila de imagens é uma só e a cena vem primeiro. */
+const Face: React.FC<{ npc: PublicNPC; onDraw: (id: string) => Promise<{ error?: string }> }> = ({ npc, onDraw }) => {
+  const [status, setStatus] = useState<{ busy?: boolean; error?: string }>({});
+  if (npc.portraitUrl) return null;
+  return (
+    <>
+      <button
+        type="button"
+        disabled={status.busy}
+        onClick={async () => {
+          setStatus({ busy: true });
+          setStatus(await onDraw(npc.id));
+        }}
+        className="btn btn-ghost mt-1 px-3"
+      >
+        <ImagePlus className="size-4" /> {status.busy ? 'Desenhando…' : 'Ver o rosto'}
+      </button>
+      {status.error && <p role="alert" className="basis-full pl-3 text-sm text-ember">{status.error}</p>}
+    </>
+  );
+};
+
+interface CodexProps {
+  state: CampaignPublicState;
+  onAct: (text: string) => void;
+  onDraw: (id: string) => Promise<{ error?: string }>;
+  onEditFact: React.ComponentProps<typeof WorldFacts>['onEdit'];
+  onDeleteFact: (id: string) => void;
+}
+
+export const Codex: React.FC<CodexProps> = ({ state, onAct, onDraw, onEditFact, onDeleteFact }) => {
+  const [tab, setTab] = useState<'pessoas' | 'mundo' | 'historia' | 'notas'>('pessoas');
   const notesKey = `rpg_notes_${state.campaign.roomCode}`;
   const [notes, setNotes] = useState(() => storage.read(notesKey));
   const { publicBriefing, contentLimits } = state.campaign;
 
   return (
     <div className="space-y-5">
-      <div role="tablist" aria-label="Códice" className="flex gap-2">
-        {([['pessoas', 'Pessoas'], ['historia', 'História'], ['notas', 'Minhas notas']] as const).map(([id, label]) => (
+      <div role="tablist" aria-label="Códice" className="flex flex-wrap gap-2">
+        {([['pessoas', 'Pessoas'], ['mundo', 'Mundo'], ['historia', 'História'], ['notas', 'Notas']] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className="chip">{label}</button>
         ))}
       </div>
@@ -43,18 +75,28 @@ export const Codex: React.FC<{ state: CampaignPublicState; onAct: (text: string)
           <ul className="divide-y divide-line">
             {state.publicNpcs.map((npc) => (
               <li key={npc.id} className="py-4 first:pt-0">
-                <h3 className="text-xl leading-tight">{npc.name}</h3>
-                <p className="text-sm text-slate-400">{[npc.role, STATUS[npc.status], npc.location].filter(Boolean).join(', ')}</p>
+                <div className="flex items-center gap-4">
+                  {npc.portraitUrl && <Portrait name={npc.name} url={npc.portraitUrl} className={`h-24 w-20 rounded-lg text-2xl ${npc.status === 'dead' ? 'grayscale' : ''}`} />}
+                  <div className="min-w-0">
+                    <h3 className="text-xl leading-tight">{npc.name}</h3>
+                    <p className="text-sm text-slate-400">{[npc.role, STATUS[npc.status], npc.location].filter(Boolean).join(', ')}</p>
+                  </div>
+                </div>
                 <p className="mt-1.5 text-sm text-slate-200">{npc.publicSummary}</p>
                 <Relationship value={npc.relationship} attitude={npc.attitude} />
+                <div className="-ml-3 flex flex-wrap">
                 {npc.status !== 'dead' && (
-                  <button type="button" onClick={() => onAct(`Procuro ${npc.name} para conversar sobre `)} className="btn btn-ghost -ml-3 mt-1 px-3"><MessageCircle className="size-4" /> Conversar</button>
+                  <button type="button" onClick={() => onAct(`Procuro ${npc.name} para conversar sobre `)} className="btn btn-ghost mt-1 px-3"><MessageCircle className="size-4" /> Conversar</button>
                 )}
+                <Face npc={npc} onDraw={onDraw} />
+                </div>
               </li>
             ))}
           </ul>
         ) : <p className="text-slate-300">Quem você encontrar na história aparece aqui.</p>
       )}
+
+      {tab === 'mundo' && <WorldFacts facts={state.worldFacts ?? []} onEdit={onEditFact} onDelete={onDeleteFact} />}
 
       {tab === 'historia' && (
         <div className="space-y-7">

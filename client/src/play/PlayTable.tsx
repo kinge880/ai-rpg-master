@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
-import { ArrowLeft, BookOpen, Flag, Heart, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X, Zap } from 'lucide-react';
+import { ArrowLeft, BookOpen, Flag, Hand, Heart, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X, Zap } from 'lucide-react';
 import { CharacterSheet } from '../components/CharacterSheet';
 import { TacticalMap } from '../components/TacticalMap';
 import { WorldMap } from '../components/WorldMap';
@@ -11,6 +11,7 @@ import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 import { storage } from '../lib/api';
 import { Chronicle } from './Chronicle';
 import { Codex } from './Codex';
+import { ComfortPause } from './ComfortPause';
 import { Composer } from './Composer';
 import { GmNotes } from './GmNotes';
 import { Quests } from './Quests';
@@ -34,6 +35,12 @@ export interface PlayActions {
   equipItem: (itemId: string) => void;
   dropItem: (itemId: string) => void;
   raiseAttribute: (attribute: AttributeKey) => void;
+  learnAbility: (abilityId: string) => void;
+  editFact: (id: string, change: { text?: string; pinned?: boolean; status?: 'open' | 'closed' }) => void;
+  deleteFact: (id: string) => void;
+  drawNpc: (id: string) => Promise<{ error?: string }>;
+  comfortPause: () => void;
+  comfortResume: (choice: { change: boolean; avoid?: string }) => void;
   undoTurn: () => void;
   retryTurn: () => void;
   trySceneAgain: () => void;
@@ -96,7 +103,7 @@ const Vital: React.FC<{ label: string; value: number; max: number; tone: string;
  */
 export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, lastRoll, errorMsg, actions, onLeave }) => {
   const scene = useSyncedScene(live);
-  useTableSound(scene.state);
+  useTableSound(scene.state, false, live.comfortPause);
   const state = scene.state ?? live;
   // Enquanto a cena termina de carregar, o Mestre continua "escrevendo".
   const gmTyping = writing || scene.preparing;
@@ -179,9 +186,9 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
   const quests = state.quests ?? [];
   const hasNews = useNews(state.campaign.roomCode, panel, {
     missoes: quests.map((q) => q.id.slice(0, 4) + q.status).join(),
-    codice: String(state.publicNpcs.length),
+    codice: `${state.publicNpcs.length}/${state.worldFacts?.length ?? 0}`,
   });
-  const marked = (id: Panel) => hasNews(id) || (id === 'mapa' && inCombat) || (id === 'ficha' && Boolean(me?.attributePoints));
+  const marked = (id: Panel) => hasNews(id) || (id === 'mapa' && inCombat) || (id === 'ficha' && Boolean(me?.attributePoints || me?.abilityPicks));
 
   const canRevert = Boolean(state.canRevert) && connected && !gmTyping && state.players.length === 1;
   const undo = () => {
@@ -190,8 +197,8 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
     actions.undoTurn();
   };
   const levelAction = (ev: GameEvent) =>
-    ev.metadata?.card === 'level_up' && ev.actorName === me?.name && me?.attributePoints ? (
-      <button type="button" onClick={() => setPanel('ficha')} className="btn btn-primary mt-3">Distribuir pontos</button>
+    ev.metadata?.card === 'level_up' && ev.actorName === me?.name && (me?.attributePoints || me?.abilityPicks) ? (
+      <button type="button" onClick={() => setPanel('ficha')} className="btn btn-primary mt-3">Evoluir o personagem</button>
     ) : undefined;
   const choices = state.showSuggestedActions === false || inCombat || pending || awaitedDice.length > 0 || shownRoll || !connected || state.campaign.phase !== 'active' || state.explorationRound?.actedPlayerIds.includes(state.myPlayerId)
     ? []
@@ -335,7 +342,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
             <h2 className="text-2xl">{PANELS.find((p) => p.id === panel)?.label}</h2>
             <button type="button" onClick={() => setPanel(null)} className="btn btn-ghost -mr-3"><X className="size-5" /><span className="sr-only">Voltar à história</span></button>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
+          <div key={panel} className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
             {panel === 'ficha' && me && (
               <div className="space-y-6">
                 <CharacterSheet
@@ -345,6 +352,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                   onEquip={actions.equipItem}
                   onDrop={actions.dropItem}
                   onRaise={actions.raiseAttribute}
+                  onLearn={actions.learnAbility}
                 />
                 {party.length > 0 && (
                   <section>
@@ -368,9 +376,14 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 <WorldMap worldMap={state.worldMap} onTravel={inCombat ? undefined : (place) => compose(`Vou para ${place}`)} />
               </div>
             )}
-            {panel === 'codice' && <Codex state={state} onAct={compose} />}
+            {panel === 'codice' && <Codex state={state} onAct={compose} onDraw={actions.drawNpc} onEditFact={actions.editFact} onDeleteFact={actions.deleteFact} />}
             {panel === 'ajustes' && (
               <div className="space-y-8">
+                <section>
+                  <h3 className="text-xl">Pausa de conforto</h3>
+                  <p className="mt-1 text-sm text-slate-300">Para a cena para todos, na hora. Ninguém fica sabendo quem pediu.</p>
+                  <button type="button" disabled={!connected} onClick={actions.comfortPause} className="btn btn-quiet mt-3 w-full"><Hand className="size-5" /> Parar a cena</button>
+                </section>
                 <GmNotes notes={state.gmNotes ?? []} onSave={actions.saveNote} onDelete={actions.deleteNote} />
                 <section>
                   <h3 className="text-xl">Leitura</h3>
@@ -418,6 +431,8 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
           </div>
         </aside>
       )}
+
+      {live.comfortPause && <ComfortPause onResume={actions.comfortResume} />}
 
       {/* No celular, tudo fica ao alcance do polegar e some com o teclado aberto: no Android a tela encolhe; no iPhone, só o foco avisa. */}
       <nav aria-label="Painéis" className="grid grid-cols-5 border-t border-line bg-night pb-[env(safe-area-inset-bottom)] [@media(max-height:600px)]:group-has-[textarea:focus]/mesa:hidden supports-[-webkit-touch-callout:none]:group-has-[textarea:focus]/mesa:hidden lg:hidden">

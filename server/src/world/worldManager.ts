@@ -31,6 +31,7 @@ import {
   EQUIPMENT_CATALOG,
   SKILLS,
   abilityEffect,
+  abilityOffers,
   abilityReach,
   canReach,
   characterSpeed,
@@ -40,6 +41,7 @@ import {
   scoreToModifier,
   weaponReach,
 } from '@rpg/shared';
+import { addWorldFact, alike, closeDeath } from './worldFacts.js';
 import { GameDatabase } from '../db/database.js';
 import { resolveCheck, rollDice, rollDiceExpression } from '../engine/dice.js';
 import {
@@ -112,6 +114,9 @@ function invalidQuantity(quantity: number | undefined): boolean {
   return quantity !== undefined && (!Number.isInteger(quantity) || quantity <= 0);
 }
 
+/** Mais que isto vira lista, não mundo vivo. */
+const MAX_DISTANT_THREATS = 3;
+
 export class WorldManager {
   /** Jogador que está em um turno secreto, por campanha: os registros desse turno são só dele. */
   private secretTurns = new Map<string, string>();
@@ -178,6 +183,7 @@ export class WorldManager {
       attitude: n.attitude ?? attitudeFromRelationship(n.relationship),
       location: n.location,
       status: n.status,
+      portraitUrl: n.portraitUrl,
     }));
 
     // Filter world map: hide details of undiscovered nodes
@@ -515,6 +521,11 @@ export class WorldManager {
     }
 
     const fate = this.describeFate(before, char);
+    const died = char.conditions.includes('Morto');
+    if (died && !before.conditions.includes('Morto')) {
+      const { targetPlayerId: playerId } = this.eventAudience(params.campaignId);
+      addWorldFact(this.db, params.campaignId, { kind: 'death', text: `${char.name} morreu.`, people: [char.name], playerId });
+    } else if (!died && before.conditions.includes('Morto')) closeDeath(this.db, params.campaignId, char.name);
     const summary = `${char.name}: ${changes.join(', ') || 'sem alterações'}${fate ? `. ${fate}` : ''}`;
     if (changes.length > 0) {
       this.db.addEvent({
@@ -580,6 +591,16 @@ export class WorldManager {
       })
     );
     return { ok: true, summary: `${name} ${score}` };
+  }
+
+  /** Troca a escolha de nível por uma das três habilidades oferecidas. */
+  public learnAbility(campaignId: string, characterName: string, abilityId: string): { ok: boolean; summary: string } {
+    const char = this.findCharacter(campaignId, characterName);
+    if (!char?.abilityPicks) return { ok: false, summary: 'Você não tem habilidade para escolher. A escolha chega ao subir de nível.' };
+    const ability = abilityOffers(char).find((a) => a.id === abilityId);
+    if (!ability) return { ok: false, summary: 'Essa habilidade não está entre as suas opções.' };
+    this.db.saveCharacter({ ...char, abilities: [...char.abilities, { ...ability }], abilityPicks: char.abilityPicks - 1 });
+    return { ok: true, summary: `${char.name} aprendeu ${ability.name}.` };
   }
 
   /** Frase oficial quando a mudança derruba ou mata o personagem. */
@@ -805,11 +826,11 @@ export class WorldManager {
   }
 
   /** Curar alguém em combate exige estar ao lado. */
-  private tooFarToTouch(campaignId: string, from: Character, to: Character): string | undefined {
+  private tooFarToTouch(campaignId: string, from: Character, to: Character, reach = 1): string | undefined {
     const map = this.db.getCombat(campaignId)?.active ? this.db.getTacticalMap(campaignId) : undefined;
     const a = map?.tokens.find((t) => t.characterId === from.id);
     const b = map?.tokens.find((t) => t.characterId === to.id);
-    return map && a && b && !canReach(map, a, b, 1) ? `${to.name} está longe. Chegue ao lado primeiro.` : undefined;
+    return map && a && b && !canReach(map, a, b, reach) ? `${to.name} está longe. Chegue ${reach > 1 ? 'mais perto' : 'ao lado'} primeiro.` : undefined;
   }
 
   /** Bebe ou dá uma poção de cura: gasta o item e recupera a vida na mesma operação. */
@@ -860,7 +881,7 @@ export class WorldManager {
     let apply = (): string => '';
     if (effect?.kind === 'heal') {
       const target = params.targetName ? this.findCharacter(campaignId, params.targetName) : char;
-      const no = this.cannotHeal(target, params.targetName ?? '') ?? this.tooFarToTouch(campaignId, char, target!);
+      const no = this.cannotHeal(target, params.targetName ?? '') ?? this.tooFarToTouch(campaignId, char, target!, effect.reach);
       if (no) return refuse(no);
       apply = () => {
         const { amount, summary } = this.heal(campaignId, this.findCharacter(campaignId, target!.name)!, '1d8', char.attributes.SAB);
@@ -1209,10 +1230,15 @@ export class WorldManager {
       attitude: undefined as unknown as NPCEntity['attitude'],
       location: params.location ?? existing?.location,
       status: params.status ?? existing?.status ?? 'alive',
+      ...(existing?.portraitUrl ? { portraitUrl: existing.portraitUrl } : {}),
     };
     npc.attitude = attitudeFromRelationship(npc.relationship);
 
     this.db.saveNPC(npc);
+    const { targetPlayerId: playerId } = this.eventAudience(params.campaignId);
+    if (npc.status === 'dead' && existing?.status !== 'dead') {
+      addWorldFact(this.db, params.campaignId, { kind: 'death', text: `${npc.name}, ${npc.role}, morreu.`, people: [npc.name], playerId });
+    } else if (npc.status === 'alive' && existing?.status === 'dead') closeDeath(this.db, params.campaignId, npc.name);
 
     try {
       const existingStatusMem = this.db
@@ -1308,14 +1334,27 @@ export class WorldManager {
     return nextMap;
   }
 
-  public updateNarrativePlan(campaignId: string, partial: Partial<NarrativePlan> & { worldBible?: string }): NarrativePlan {
+  public updateNarrativePlan(campaignId: string, input: Partial<NarrativePlan> & { worldBible?: string; resolvedThreats?: string[] }): NarrativePlan {
+    // As ameaças distantes são do servidor: o Mestre só as encerra pelo título.
+    const { resolvedThreats = [], distantThreats: _server, ...partial } = input;
     const current = this.db.getCampaignSecrets(campaignId);
+    const solved = (title: string) => resolvedThreats.some((t) => alike(t, title));
     const nextPlan: NarrativePlan = {
       ...current.narrativePlan,
       ...partial,
     };
+    let distant = (current.narrativePlan.distantThreats ?? []).filter((t) => !solved(t.title));
+    const left = current.narrativePlan.approachingDanger;
+    if (left && solved(left.title)) {
+      nextPlan.approachingDanger = undefined;
+    } else if (left && !left.triggered && partial.approachingDanger?.title && !alike(left.title, partial.approachingDanger.title, 0.5)) {
+      distant = [...distant, { ...left, roundsSinceAdvance: 0 }].slice(-MAX_DISTANT_THREATS);
+    }
     if (partial.approachingDanger) {
-      const prev = current.narrativePlan.approachingDanger;
+      // Um perigo que volta a rondar o grupo continua de onde estava.
+      const back = distant.find((t) => alike(t.title, partial.approachingDanger!.title ?? '', 0.8));
+      distant = distant.filter((t) => t !== back);
+      const prev = back ? { ...back, rumor: undefined } : current.narrativePlan.approachingDanger;
       const incoming = partial.approachingDanger;
       const same = Boolean(prev && normalizeText(prev.title) === normalizeText(incoming.title ?? prev.title));
       const maxProgress = Math.max(2, Number(incoming.maxProgress ?? (same ? prev!.maxProgress : 4)) || 4);
@@ -1333,6 +1372,7 @@ export class WorldManager {
         triggered: same ? prev!.triggered : false,
       };
     }
+    nextPlan.distantThreats = distant;
     this.db.updateCampaignSecrets(campaignId, {
       worldBible: partial.worldBible ?? current.worldBible,
       narrativePlan: nextPlan,
@@ -1343,19 +1383,57 @@ export class WorldManager {
   /** Uma rodada do grupo passou: a cada duas, o perigo avança; cheio e narrado, ele fica como concretizado. */
   public advanceDangerClock(campaignId: string, arrived: boolean): void {
     const { narrativePlan } = this.db.getCampaignSecrets(campaignId);
+    const distantThreats = narrativePlan.distantThreats?.map((t) => {
+      const waited = (t.roundsSinceAdvance ?? 0) + 1;
+      const moves = waited >= 4 && t.progress < t.maxProgress;
+      return { ...t, progress: t.progress + (moves ? 1 : 0), roundsSinceAdvance: moves ? 0 : waited, ...(moves ? { rumor: true } : {}) };
+    });
     const danger = narrativePlan.approachingDanger;
-    if (!danger || danger.triggered) return;
+    if (!danger || danger.triggered) {
+      if (distantThreats?.length) this.db.updateCampaignSecrets(campaignId, { narrativePlan: { ...narrativePlan, distantThreats } });
+      return;
+    }
     const rounds = (danger.roundsSinceAdvance ?? 0) + 1;
     const advances = !arrived && rounds >= 2 && danger.progress < danger.maxProgress;
     this.db.updateCampaignSecrets(campaignId, {
       narrativePlan: {
         ...narrativePlan,
+        ...(distantThreats ? { distantThreats } : {}),
         approachingDanger: {
           ...danger,
           triggered: arrived,
           progress: danger.progress + (advances ? 1 : 0),
           roundsSinceAdvance: advances ? 0 : rounds,
         },
+      },
+    });
+  }
+
+  /** A ameaça distante que avançou e ainda não virou assunto. Em combate, a notícia espera. */
+  public pendingRumor(campaignId: string): { title: string; hint: string } | undefined {
+    if (this.db.getCombat(campaignId)?.active) return undefined;
+    const threat = this.db.getCampaignSecrets(campaignId).narrativePlan.distantThreats?.find((t) => t.rumor);
+    if (!threat) return undefined;
+    const done = threat.progress >= threat.maxProgress;
+    return {
+      title: threat.title,
+      hint: done
+        ? `[NOTÍCIA DE LONGE] Ninguém impediu "${threat.title}" e aconteceu, longe daqui: ${threat.description} A notícia chega agora, por alguém ou algum sinal desta cena, com uma consequência concreta. Responda antes às ações dos jogadores.`
+        : `[NOTÍCIA DE LONGE] "${threat.title}" avançou sem o grupo (${threat.progress} de ${threat.maxProgress}): ${threat.description} Faça chegar um boato ou sinal disso, em uma ou duas frases, sem explicar tudo. Responda antes às ações dos jogadores.`,
+    };
+  }
+
+  /** A notícia chegou. A ameaça que se completou deixa de correr e vira consequência. */
+  public rumorTold(campaignId: string, title: string): void {
+    const { narrativePlan } = this.db.getCampaignSecrets(campaignId);
+    const threat = narrativePlan.distantThreats?.find((t) => t.title === title);
+    if (!threat) return;
+    const done = threat.progress >= threat.maxProgress;
+    this.db.updateCampaignSecrets(campaignId, {
+      narrativePlan: {
+        ...narrativePlan,
+        distantThreats: narrativePlan.distantThreats!.flatMap((t) => (t !== threat ? [t] : done ? [] : [{ ...t, rumor: false }])),
+        ...(done ? { pendingConsequences: [...narrativePlan.pendingConsequences, `${threat.title} aconteceu sem o grupo`].slice(-8) } : {}),
       },
     });
   }

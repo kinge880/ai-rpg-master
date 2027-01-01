@@ -467,6 +467,50 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
   },
 ];
 
+/** Habilidades que cada arquétipo aprende ao subir de nível, na ordem em que são oferecidas. */
+export const LEVEL_ABILITIES: Record<string, Ability[]> = {
+  'Guerreiro de Vanguarda': [
+    { id: 'ab-investida-pesada', name: 'Investida Pesada', costPE: 2, attribute: 'FOR', damageDice: '1d10+1', description: 'Avança e acerta o alvo com o peso do corpo inteiro.' },
+    { id: 'ab-escudo-do-grupo', name: 'Escudo do Grupo', costPE: 2, attribute: 'CON', description: 'Protege um aliado próximo: +3 em Reflexos por 1d4 rodadas.' },
+    { id: 'ab-passo-firme', name: 'Passo Firme', costPE: 1, attribute: 'DES', description: 'Anda de novo no mesmo turno, sem gastar a ação.' },
+    { id: 'ab-golpe-giratorio', name: 'Golpe Giratório', costPE: 3, attribute: 'FOR', damageDice: '2d8', description: 'Um arco largo, com toda a força, que causa dano alto.' },
+    { id: 'ab-vontade-de-ferro', name: 'Vontade de Ferro', costPE: 1, attribute: 'CON', description: '+5 em Vontade e +2 em Fortitude por 1d6 rodadas, sem gastar a ação.' },
+    { id: 'ab-olhar-de-ferro', name: 'Olhar de Ferro', costPE: 2, attribute: 'CAR', description: 'Inimigos a poucos passos ficam Abalados por 2 rodadas.' },
+  ],
+  'Ladino Infiltrador': [
+    { id: 'ab-finta', name: 'Finta', costPE: 1, attribute: 'DES', description: 'Engana um inimigo ao lado: a defesa dele cai 4, sem gastar a ação.' },
+    { id: 'ab-lamina-certeira', name: 'Lâmina Certeira', costPE: 2, attribute: 'DES', damageDice: '1d10+1', description: 'Um golpe só, no ponto exato.' },
+    { id: 'ab-cortina-de-fumaca', name: 'Cortina de Fumaça', costPE: 2, attribute: 'INT', description: 'Esconde você ou um aliado: +3 em Reflexos por 1d4 rodadas.' },
+    { id: 'ab-esquiva-felina', name: 'Esquiva Felina', costPE: 1, attribute: 'DES', description: '+4 em Reflexos até a próxima vez, sem gastar a ação.' },
+    { id: 'ab-chuva-de-laminas', name: 'Chuva de Lâminas', costPE: 3, attribute: 'DES', damageDice: '2d8', description: 'Vários golpes no mesmo alvo antes que ele reaja.' },
+    { id: 'ab-ameaca-sussurrada', name: 'Ameaça Sussurrada', costPE: 2, attribute: 'CAR', description: 'Inimigos a poucos passos ficam Abalados por 1d4 rodadas.' },
+  ],
+  'Arcanista Místico': [
+    { id: 'ab-raio-congelante', name: 'Raio Congelante', costPE: 2, attribute: 'INT', damageDice: '1d10+1', description: 'Um feixe de frio que fere a distância.' },
+    { id: 'ab-passo-dimensional', name: 'Passo Dimensional', costPE: 1, attribute: 'INT', description: 'Some e reaparece: anda de novo no mesmo turno, sem gastar a ação.' },
+    { id: 'ab-marca-arcana', name: 'Marca Arcana', costPE: 1, attribute: 'INT', description: 'Marca um alvo a distância: a defesa dele cai 3, sem gastar a ação.' },
+    { id: 'ab-veu-de-nevoa', name: 'Véu de Névoa', costPE: 2, attribute: 'SAB', description: 'Envolve você ou um aliado: +4 em Reflexos por 1d4 rodadas.' },
+    { id: 'ab-bola-de-fogo', name: 'Bola de Fogo', costPE: 4, attribute: 'INT', damageDice: '3d6', description: 'Uma explosão de chamas no alvo. Cara e devastadora.' },
+    { id: 'ab-voz-do-abismo', name: 'Voz do Abismo', costPE: 3, attribute: 'CAR', description: 'Inimigos próximos ficam Abalados por 1d4 rodadas.' },
+  ],
+  'Guardião & Médico': [
+    { id: 'ab-cura-a-distancia', name: 'Cura à Distância', costPE: 3, attribute: 'SAB', description: 'Cura um aliado sem precisar chegar ao lado dele.' },
+    { id: 'ab-lanca-de-luz', name: 'Lança de Luz', costPE: 2, attribute: 'SAB', damageDice: '1d10+1', description: 'Um raio de luz que fere a distância.' },
+    { id: 'ab-palavra-de-coragem', name: 'Palavra de Coragem', costPE: 1, attribute: 'CAR', description: 'Você ou um aliado: +5 em Vontade e +2 em Fortitude por 1d6 rodadas, sem gastar a ação.' },
+    { id: 'ab-julgamento-severo', name: 'Julgamento Severo', costPE: 3, attribute: 'CAR', description: 'Inimigos próximos ficam Abalados por 1d4 rodadas.' },
+    { id: 'ab-olhar-da-alma', name: 'Olhar da Alma', costPE: 1, attribute: 'SAB', description: 'Revela a fraqueza de um alvo: a defesa dele cai 3, sem gastar a ação.' },
+    { id: 'ab-ira-sagrada', name: 'Ira Sagrada', costPE: 4, attribute: 'SAB', damageDice: '3d6', description: 'Uma coluna de luz sobre o alvo.' },
+  ],
+};
+
+/** Até três opções, do próprio arquétipo primeiro. Quem já aprendeu todas passa a escolher das outras. */
+export function abilityOffers(c: { archetype: string; abilities: Ability[] }): Ability[] {
+  const known = new Set(c.abilities.map((a) => a.name));
+  const own = LEVEL_ABILITIES[c.archetype] ?? [];
+  const others = Object.values(LEVEL_ABILITIES).flat().filter((a) => !own.includes(a));
+  return [...own, ...others].filter((a) => !known.has(a.name)).slice(0, 3);
+}
+
 /** Estatísticas oficiais (mundo/regras/07) para que um item comprado ou encontrado funcione em combate. */
 export interface EquipmentStats {
   type: 'weapon' | 'armor';

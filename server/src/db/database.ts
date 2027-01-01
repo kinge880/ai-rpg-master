@@ -25,6 +25,7 @@ import type {
   WorldMapState,
   PlayMode,
   GmNote,
+  WorldFact,
   Quest,
 } from '@rpg/shared';
 import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR } from '@rpg/shared';
@@ -110,6 +111,8 @@ interface CampaignSettings {
   visualCanon?: VisualCanon;
   quests?: Quest[];
   gmNotes?: GmNote[];
+  worldFacts?: WorldFact[];
+  comfortPause?: boolean;
 }
 
 export interface PlayerRecord extends Player {
@@ -569,6 +572,22 @@ export class GameDatabase {
     this.saveCampaignSettings(assertCampaignId(campaignId), { gmNotes });
   }
 
+  public getWorldFacts(campaignId: string): WorldFact[] {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).worldFacts ?? [];
+  }
+
+  public saveWorldFacts(campaignId: string, worldFacts: WorldFact[]): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { worldFacts });
+  }
+
+  public isComfortPaused(campaignId: string): boolean {
+    return Boolean(this.getCampaignSettings(assertCampaignId(campaignId)).comfortPause);
+  }
+
+  public setComfortPause(campaignId: string, comfortPause: boolean): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { comfortPause });
+  }
+
   public getLatestPublicNarrationId(campaignId: string): string | undefined {
     const row = this.db
       .prepare(
@@ -618,6 +637,7 @@ export class GameDatabase {
         hiddenThreats: parsedPlan.hiddenThreats || [],
         npcLies: parsedPlan.npcLies || [],
         approachingDanger: parsedPlan.approachingDanger,
+        ...(parsedPlan.distantThreats?.length ? { distantThreats: parsedPlan.distantThreats } : {}),
         pendingConsequences: parsedPlan.pendingConsequences || [],
         openMysteries: parsedPlan.openMysteries || [],
         discoveredClues: parsedPlan.discoveredClues || [],

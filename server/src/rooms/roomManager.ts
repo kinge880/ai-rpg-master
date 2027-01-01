@@ -24,6 +24,7 @@ import {
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { illustrateScene } from '../media/sceneIllustrator.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
+import { factsFor } from '../world/worldFacts.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import { registerPlayerTools } from '../play/playerTools.js';
 import { needsRecap, publishRecap } from '../ai/recap.js';
@@ -406,6 +407,8 @@ export class RoomManager {
         sync: () => this.broadcastStateSync(campaignId),
         busy: () => this.scenes.has(campaignId),
         revertTurn: (again) => this.revertTurn(campaignId, again),
+        changeSubject: () => this.changeSubject(campaignId),
+        imageGen: this.imageGen,
       });
 
       socket.on('player:action', async (payload: { text: string; actionId?: string }) => {
@@ -1162,6 +1165,24 @@ export class RoomManager {
     }
   }
 
+  /** Saída da pausa de conforto: a cena acaba aqui, sem castigo para ninguém, e a história vai para outro lugar. */
+  private async changeSubject(campaignId: string): Promise<void> {
+    this.turns.forget(campaignId);
+    await this.runScene(campaignId, async () => {
+      for (const r of this.db.listPendingDiceRequests(campaignId)) if (!r.resolved) this.db.saveDiceRequest({ ...r, resolved: true });
+      this.heldRolls.delete(campaignId);
+      this.playedTurns.delete(campaignId);
+      this.explorationActed.get(campaignId)?.clear();
+      if (this.db.getCampaignById(campaignId)?.phase !== 'active') return;
+      this.db.updateCampaignMeta(campaignId, { sceneImageUrl: '' });
+      await this.narrate(
+        campaignId,
+        '[CORTE DE CENA] A mesa pediu para mudar de assunto. Encerre a cena atual em uma frase neutra, sem descrever o que estava acontecendo, e nunca volte a esse tema. Se houver combate, chame end_combat. Passe o tempo ou mude de lugar e abra uma situação diferente, com todos a salvo. Não comente o pedido e não pergunte o motivo.'
+      );
+      await this.settleCombat(campaignId);
+    });
+  }
+
   /** O Anfitrião força o próximo turno, mesmo com rolagem em aberto. Indefinido se não há combate ou o Mestre está narrando. */
   public forceNextTurn(campaignId: string) {
     if (this.scenes.has(campaignId)) return undefined;
@@ -1345,6 +1366,8 @@ export class RoomManager {
       explorationRound: this.getExplorationRoundState(campaignId),
       quests: this.db.getQuests(campaignId),
       gmNotes: this.db.getGmNotes(campaignId),
+      worldFacts: factsFor(this.db.getWorldFacts(campaignId), view.viewKind === 'player' ? view.viewerPlayerId : undefined),
+      comfortPause: this.db.isComfortPaused(campaignId),
       canRevert: !this.scenes.has(campaignId) && this.turns.canRevert(campaignId),
       gmFailed: Boolean(failed) && !this.scenes.has(campaignId) && (!failed?.secretPlayerId || (view.viewKind === 'player' && view.viewerPlayerId === failed.secretPlayerId)),
     };
@@ -1371,6 +1394,7 @@ export class RoomManager {
     return {
       ...baseMeta,
       gmNotes: [],
+      worldFacts: [],
       myPlayerId: '',
     };
   }

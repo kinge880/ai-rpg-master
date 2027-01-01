@@ -16,10 +16,12 @@ import {
   LEDGER_TOOL,
   applyNarratedChanges,
   buildLedgerMessages,
+  parseLedgerNews,
   parseLedgerResponse,
   type LedgerReport,
 } from './stateLedger.js';
 import type { AIMessage, AIProvider } from './types.js';
+import { factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import { SceneDelivery } from './sceneDelivery.js';
@@ -246,6 +248,8 @@ export class AIOrchestrator {
       const phase = this.db.getCampaignById(campaignId)?.phase;
       const danger = this.db.getCampaignSecrets(campaignId).narrativePlan.approachingDanger;
       const arrived = phase === 'active' && Boolean(danger && !danger.triggered && danger.progress >= danger.maxProgress);
+      const rumor = this.world.pendingRumor(campaignId);
+      const rumorHint = rumor?.hint;
       const hints = [
         promptHint,
         secretPlayers.size > 0
@@ -257,6 +261,7 @@ export class AIOrchestrator {
         arrived
           ? `[O PERIGO CHEGOU] "${danger!.title}" acontece AGORA, nesta cena: ${danger!.description} Mostre o impacto e deixe uma saída para o grupo reagir.`
           : undefined,
+        arrived || phase !== 'active' ? undefined : rumorHint,
       ].filter(Boolean);
       const result = await this.runTurnFor(
         campaignId,
@@ -266,6 +271,7 @@ export class AIOrchestrator {
       );
       results.push(result);
       if (phase === 'active' && publicActions.length > 0 && result.narrationEvent) {
+        if (rumor && !arrived) this.world.rumorTold(campaignId, rumor.title);
         this.world.advanceDangerClock(campaignId, arrived);
       }
     }
@@ -580,6 +586,8 @@ export class AIOrchestrator {
     const ledgerEnabled =
       camp?.phase === 'active' && (providerName !== 'mock' || this.customProviders.has(providerName));
     const ledger: LedgerReport = { status: 'ok', applied: [], mismatches: [] };
+    const factOwner = audience.mode === 'private' ? audience.targetPlayerId : undefined;
+    let news: WorldNews | undefined;
     const reconcile = async (narration: string): Promise<string> => {
       if (!ledgerEnabled || !narration.trim() || this.db.listCharacters(campaignId).length === 0) return narration;
       let current = narration;
@@ -587,6 +595,9 @@ export class AIOrchestrator {
         const fastModel = cfg.fastModel || model;
         const started = Date.now();
         let changes: ReturnType<typeof parseLedgerResponse>;
+        let leaks: string[] = [];
+        const playerActions = roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`);
+        const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         try {
           const res = await this.generateWithTimeout(
             provider,
@@ -594,9 +605,10 @@ export class AIOrchestrator {
               model: fastModel,
               messages: buildLedgerMessages({
                 narration: current,
-                playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`),
+                playerActions,
                 characters: this.db.listCharacters(campaignId),
                 executions: toolExecutions,
+                facts,
               }),
               tools: [LEDGER_TOOL],
               toolChoice: LEDGER_TOOL.name,
@@ -614,6 +626,7 @@ export class AIOrchestrator {
             latencyMs: Date.now() - started,
           });
           changes = parseLedgerResponse(res);
+          ({ news, leaks } = parseLedgerNews(res, { narration: current, playerActions, facts, npcs: this.db.listNPCs(campaignId) }));
         } catch (err) {
           this.db.logAIUsage({
             campaignId,
@@ -650,7 +663,9 @@ export class AIOrchestrator {
           }
         }
         ledger.mismatches.push(...outcome.mismatches);
-        if (outcome.mismatches.length === 0) return current;
+        // Um NPC que sabe demais pede outra redação, mas sozinho nunca derruba a cena inteira.
+        const wrong = pass === 0 ? [...outcome.mismatches, ...leaks] : outcome.mismatches;
+        if (wrong.length === 0) return current;
         if (pass === 1) break;
         try {
           const rewrite = await this.generateWithTimeout(
@@ -662,7 +677,7 @@ export class AIOrchestrator {
                 { role: 'assistant', content: current },
                 {
                   role: 'user',
-                  content: `[FICHA OFICIAL DO SERVIDOR]\nA narração afirmou fatos que não aconteceram:\n- ${outcome.mismatches.join('\n- ')}${
+                  content: `[FICHA OFICIAL DO SERVIDOR]\nA narração afirmou fatos que não aconteceram:\n- ${wrong.join('\n- ')}${
                     ledger.applied.length ? `\nRegistrado na ficha:\n- ${ledger.applied.join('\n- ')}` : ''
                   }\nReescreva a narração inteira respeitando exatamente esses resultados, sem linguagem técnica e sem acrescentar novos ferimentos, pagamentos ou itens.`,
                 },
@@ -672,12 +687,15 @@ export class AIOrchestrator {
             20000
           );
           const text = stripInternalMetaTags(rewrite.text);
+          if (!text && outcome.mismatches.length === 0) return current;
           if (!text) break;
           current = text;
         } catch {
+          if (outcome.mismatches.length === 0) return current;
           break;
         }
       }
+      news = undefined;
       return neutralNarration();
     };
     const isPrivateDelivery = audience.mode === 'private' && Boolean(audience.targetPlayerId);
@@ -778,6 +796,7 @@ export class AIOrchestrator {
       }
       if (!evalResult.passed && evalResult.criticalFailure) {
         finalNarration = neutralNarration();
+        news = undefined;
         evalResult = { ...evalResult, blockedAndReplaced: true };
       }
       this.lastConsistencyReports.set(campaignId, ledgerEnabled ? { ...evalResult, ledger } : evalResult);
@@ -850,6 +869,8 @@ export class AIOrchestrator {
         },
       });
     }
+
+    if (narrationEvent && news) recordWorldNews(this.db, campaignId, news, factOwner);
 
     // No mesmo passo do texto, para a mesma sincronização levar tudo. O que não ficou pronto entra depois.
     if (narrationEvent) delivery.publish(narrationEvent.id, () => this.onMediaReady?.(campaignId));

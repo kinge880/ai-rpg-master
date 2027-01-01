@@ -529,6 +529,7 @@ function toPublicNpcDTO(n: NPCEntity): PublicNPC {
     attitude: n.attitude ?? attitudeFromRelationship(Number(n.relationship ?? 0)),
     ...(n.location ? { location: String(n.location) } : {}),
     status: n.status,
+    ...(n.portraitUrl ? { portraitUrl: String(n.portraitUrl) } : {}),
   };
 }
 

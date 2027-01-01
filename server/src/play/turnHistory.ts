@@ -109,6 +109,7 @@ export class TurnHistory {
     const sql = this.db.db;
     const actions = this.eventsSince(campaignId, turn).filter((e) => e.type === 'player_action');
     const notes = this.db.getGmNotes(campaignId);
+    const facts = new Map(this.db.getWorldFacts(campaignId).map((f) => [f.id, f]));
 
     this.db.runInTransaction(campaignId, () => {
       const all = statements(sql);
@@ -123,6 +124,13 @@ export class TurnHistory {
         .run(turn.campaign);
       // Uma nota fixada durante a rodada é vontade do jogador, não consequência dela.
       this.db.saveGmNotes(campaignId, notes);
+      this.db.saveWorldFacts(
+        campaignId,
+        this.db.getWorldFacts(campaignId).map((f) => {
+          const now = facts.get(f.id);
+          return now ? { ...f, pinned: now.pinned, ...(now.edited ? { text: now.text, edited: true } : {}) } : f;
+        })
+      );
     });
     this.revertibleTurns.delete(campaignId);
     return actions;

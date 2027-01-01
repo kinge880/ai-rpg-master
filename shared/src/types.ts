@@ -75,6 +75,8 @@ export interface Character {
   gold: number;
   avatarColor: string;
   portraitUrl?: string;
+  /** Pontos ganhos ao subir de nível e ainda não gastos em atributos. */
+  attributePoints?: number;
 }
 
 export interface Player {
@@ -196,6 +198,32 @@ export interface TacticalToken {
   conditions?: string[];
 }
 
+export type EnemyHealthStatus = 'healthy' | 'wounded' | 'critical' | 'down';
+
+/** O que a tela recebe de cada peça. Números de inimigos só chegam ao anfitrião. */
+export interface TacticalTokenView {
+  id: string;
+  name: string;
+  kind: TacticalToken['kind'];
+  x: number;
+  y: number;
+  color: string;
+  avatarInitials: string;
+  /** Estado aparente, calculado pelo servidor ao enviar para a tela. */
+  status?: EnemyHealthStatus;
+  hpCurrent?: number;
+  hpMax?: number;
+  defense?: number;
+}
+
+export interface TacticalMapView {
+  title: string;
+  width: number;
+  height: number;
+  tiles: TacticalTileType[][];
+  tokens: TacticalTokenView[];
+}
+
 export interface TacticalMapState {
   title: string;
   width: number;
@@ -312,6 +340,29 @@ export interface ExplorationRoundState {
   totalOnlinePlayers: number;
 }
 
+export interface QuestReward {
+  xp?: number;
+  gold?: number;
+  item?: string;
+}
+
+export interface Quest {
+  id: string;
+  title: string;
+  description?: string;
+  status: 'active' | 'done' | 'failed';
+  reward: QuestReward;
+  createdAt: string;
+  endedAt?: string;
+}
+
+/** Algo que o Mestre deve lembrar em todas as cenas, escrito por quem joga. */
+export interface GmNote {
+  id: string;
+  text: string;
+  author: string;
+}
+
 export interface CampaignPublicState {
   campaign: CampaignSummaryInfo;
   players: Player[];
@@ -320,7 +371,7 @@ export interface CampaignPublicState {
   myCharacter?: Character;
   publicNpcs: PublicNPC[];
   worldMap: WorldMapState;
-  tacticalMap?: TacticalMapState;
+  tacticalMap?: TacticalMapView;
   combat?: CombatState;
   explorationRound?: ExplorationRoundState;
   pendingRolls: DiceRollRequest[];
@@ -329,6 +380,10 @@ export interface CampaignPublicState {
   themeVote?: ThemeVoteState;
   activeAIProvider?: AIProviderName;
   showSuggestedActions?: boolean;
+  quests?: Quest[];
+  gmNotes?: GmNote[];
+  /** A última rodada ainda pode ser desfeita ou respondida de novo. */
+  canRevert?: boolean;
 }
 
 export interface AdminXRayState {

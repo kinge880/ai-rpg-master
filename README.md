@@ -30,10 +30,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\open-firewall.ps1
 ## Como Jogar na Sessão (31/12/2026)
 1. Inicie o servidor (`npm.cmd start`).
 2. Abra no navegador do PC: `http://localhost:3000/admin`.
-3. Na aba **Provedores & Custos**, cole sua chave de API (**Google Gemini**, **OpenAI** ou **Anthropic Claude**) ou use o modo **MOCK** para testar sem custo.
-4. Crie uma campanha (ou selecione a existente). Um **QR Code** e o código de 4 letras aparecerão na tela.
+3. Em **Configurações**, cole sua chave de API (**Google Gemini**, **OpenAI** ou **Anthropic Claude**) ou use o modo **MOCK** para testar sem custo.
+4. Crie uma mesa (ou abra uma existente). Um **QR Code** e o código de 4 letras aparecerão na tela.
 5. Os 4 jogadores escaneiam o QR Code pelo celular (no mesmo Wi-Fi) e entram na sala.
-6. Para inspecionar toda a experiência visual antes da sessão, acesse `http://localhost:3000/preview`.
+6. Para escolher, criar e jogar histórias (sozinho ou com amigos), abra `http://localhost:3000/`. Cada história pode ser jogada como RPG, com dados, ou como história, só com escolhas.
+7. Quem nunca jogou pode começar por `http://localhost:3000/como-jogar`. Heróis, favoritas e conquistas ficam em **Perfil**, guardados só naquele aparelho.
 
 ## Testes Automatizados
 ```powershell

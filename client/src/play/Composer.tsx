@@ -1,0 +1,227 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { AttributeKey, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
+import { Dices, Hourglass, SendHorizontal, SkipForward, Swords, X } from 'lucide-react';
+import { ENEMY_STATUS } from '../components/TacticalMap';
+import { VoiceMicButton } from '../components/VoiceMicButton';
+
+const DICE: DieType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'];
+const DEFENSES: Array<[label: string, attribute: AttributeKey, reason: string]> = [
+  ['Esquivar', 'DES', 'Defesa Ativa de Reflexos (Esquiva)'],
+  ['Aguentar', 'CON', 'Defesa Ativa de Fortitude'],
+  ['Resistir', 'SAB', 'Defesa Ativa de Vontade'],
+];
+
+type Mode = 'fazer' | 'falar' | 'perguntar';
+const MODES: Array<{ id: Mode; label: string; prompt: string }> = [
+  { id: 'fazer', label: 'Fazer', prompt: 'O que você faz?' },
+  { id: 'falar', label: 'Falar', prompt: 'O que você diz?' },
+  { id: 'perguntar', label: 'Perguntar', prompt: 'Tire uma dúvida com o Mestre' },
+];
+
+interface ComposerProps {
+  draft: string;
+  onDraft: (text: string) => void;
+  onSend: (text: string) => void;
+  onFreeRoll?: (roll: { die: DieType; attribute?: AttributeKey; reason: string }) => void;
+  onAsk: (text: string) => Promise<{ answer?: string; error?: string }>;
+  gmTyping: boolean;
+  disabled: boolean;
+  disabledReason?: string;
+  myPlayerId: string;
+  weapon?: string;
+  combat?: CombatState;
+  tacticalMap?: TacticalMapView;
+  round?: ExplorationRoundState;
+  players: Player[];
+  onPassTurn: () => void;
+  onResolveRound: () => void;
+}
+
+export const Composer: React.FC<ComposerProps> = (props) => {
+  const { draft, onDraft, onSend, onFreeRoll, onAsk, gmTyping, combat, tacticalMap, round, players, myPlayerId } = props;
+  const [mode, setMode] = useState<Mode>('fazer');
+  const [asked, setAsked] = useState<{ question: string; answer?: string; error?: string }>();
+  const [diceOpen, setDiceOpen] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+
+  const turn = combat?.active ? combat.initiativeOrder[combat.currentTurnIndex] : undefined;
+  const myTurn = !turn || (turn.kind === 'player' && (!turn.playerId || turn.playerId === myPlayerId));
+  const acted = Boolean(round?.actedPlayerIds.includes(myPlayerId));
+  const group = !combat?.active && round && round.totalOnlinePlayers > 1 ? round : undefined;
+  const waitingNames = group
+    ? players.filter((p) => p.online && !group.actedPlayerIds.includes(p.id)).map((p) => p.name)
+    : [];
+  const blocked = props.disabled || gmTyping || !myTurn || (Boolean(group) && acted);
+  const asking = Boolean(asked && !asked.answer && !asked.error);
+  // Perguntar não gasta a vez, então vale enquanto se espera os outros.
+  const locked = mode === 'perguntar' ? props.disabled || asking : blocked;
+  const enemies = combat?.active && myTurn ? (tacticalMap?.tokens ?? []).filter((t) => t.kind === 'enemy' && t.status !== 'down') : [];
+
+  // A caixa cresce com o texto, inclusive quando ele vem da ficha ou do mapa.
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    if (draft && document.activeElement !== el && window.matchMedia('(pointer: fine)').matches) el.focus();
+  }, [draft]);
+
+  const submit = async (text: string, as: Mode = mode) => {
+    const clean = text.trim();
+    if (!clean || (as === 'perguntar' ? locked : blocked)) return;
+    onDraft('');
+    if (as === 'perguntar') {
+      setAsked({ question: clean });
+      const reply = await onAsk(clean);
+      setAsked({ question: clean, ...reply });
+      return;
+    }
+    onSend(as === 'falar' ? `Digo: "${clean}"` : clean);
+    setMode('fazer');
+  };
+
+  const status = props.disabled
+    ? props.disabledReason
+    : gmTyping
+      ? undefined
+      : !myTurn
+        ? `Vez de ${turn?.name}. Você age em seguida.`
+        : group && acted
+          ? `Sua ação está registrada. Falta ${waitingNames.join(', ')}.`
+          : undefined;
+
+  return (
+    <div
+      // Tocar em um botão não pode fechar o teclado: a barra de baixo voltaria e o botão sairia de baixo do dedo.
+      onMouseDown={(e) => !(e.target instanceof HTMLTextAreaElement) && e.preventDefault()}
+      className="space-y-3 p-3 sm:p-4"
+    >
+      {combat?.active && (
+        <div className="flex items-center gap-3">
+          <p className="flex shrink-0 items-center gap-2 text-sm font-semibold text-ember"><Swords className="size-4" /> Rodada {combat.round}</p>
+          <ol className="rail !gap-1.5 !pb-0" aria-label="Ordem dos turnos">
+            {combat.initiativeOrder.map((e, i) => (
+              <li
+                key={e.tokenId}
+                aria-current={i === combat.currentTurnIndex ? 'true' : undefined}
+                className="rounded-full bg-raised px-3 py-1 text-sm text-slate-300 aria-[current=true]:bg-lamp aria-[current=true]:font-semibold aria-[current=true]:text-night"
+              >
+                {e.name}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {status && (
+        <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-slate-300">
+          <Hourglass className="size-4 shrink-0 text-lamp" aria-hidden="true" />
+          <span className="flex-1">{status}</span>
+          {group && acted && <button type="button" onClick={props.onResolveRound} className="btn btn-quiet">Continuar sem esperar</button>}
+        </div>
+      )}
+
+      {!blocked && !draft && enemies.length > 0 && (
+        <div className="rail !gap-2 !pb-0 sm:flex-wrap" aria-label="Alvos">
+          {enemies.map((e) => (
+            <button
+              key={e.id}
+              type="button"
+              onClick={() => void submit(`Ataco ${e.name}${props.weapon ? ` com ${props.weapon}` : ''}`, 'fazer')}
+              className="flex min-h-11 items-center gap-2 rounded-lg border border-ember/50 px-3.5 text-sm font-semibold text-slate-100 hover:bg-ember/10"
+            >
+              <Swords className="size-4 text-ember" /> Atacar {e.name}
+              {e.status && <span className="font-normal text-slate-400">{ENEMY_STATUS[e.status]}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {diceOpen && onFreeRoll && (
+        <div className="rounded-xl bg-raised p-3">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-slate-300">Rolagem livre, sem gastar sua ação</p>
+            <button type="button" onClick={() => setDiceOpen(false)} aria-label="Fechar dados" className="grid size-9 place-items-center rounded-lg text-slate-400 hover:text-white"><X className="size-4" /></button>
+          </div>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {DICE.map((die) => (
+              <button key={die} type="button" onClick={() => { setDiceOpen(false); onFreeRoll({ die, reason: `Rolagem livre (${die})` }); }} className="btn btn-quiet min-w-14 px-3 font-display text-lg">{die}</button>
+            ))}
+            {combat?.active && DEFENSES.map(([label, attribute, reason]) => (
+              <button key={label} type="button" onClick={() => { setDiceOpen(false); onFreeRoll({ die: 'd20', attribute, reason }); }} className="btn btn-quiet">{label}</button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {asked && (
+        <div role="status" className="max-h-52 overflow-y-auto rounded-xl bg-raised p-3.5">
+          <div className="flex items-start justify-between gap-3">
+            <p className="text-sm text-slate-400">{asked.question}</p>
+            {!asking && <button type="button" onClick={() => setAsked(undefined)} aria-label="Fechar resposta" className="-mt-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-lg text-slate-400 hover:text-white"><X className="size-4" /></button>}
+          </div>
+          <p className={`mt-1 ${asked.error ? 'text-ember' : ''}`}>{asked.answer ?? asked.error ?? 'O Mestre está pensando…'}</p>
+        </div>
+      )}
+
+      <div className="flex items-center gap-1.5">
+        <div role="group" aria-label="Tipo de mensagem" className="flex gap-1.5">
+          {MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              aria-pressed={mode === m.id}
+              onClick={() => {
+                setMode(m.id);
+                input.current?.focus();
+              }}
+              className="chip"
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <span className="ml-auto flex">
+          {!blocked && (combat?.active || group) && (
+            <button type="button" onClick={props.onPassTurn} className="btn btn-ghost min-h-9 px-2.5"><SkipForward className="size-4" /> {combat?.active ? 'Passar' : 'Observar'}</button>
+          )}
+          {onFreeRoll && !props.disabled && (
+            <button type="button" aria-expanded={diceOpen} onClick={() => setDiceOpen((v) => !v)} aria-label="Rolagem livre" title="Rolagem livre" className="btn btn-ghost min-h-9 w-11 px-0"><Dices className="size-5" /></button>
+          )}
+        </span>
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit(draft);
+        }}
+        className="flex items-end gap-2"
+      >
+        <textarea
+          ref={input}
+          rows={1}
+          value={draft}
+          disabled={locked}
+          maxLength={mode === 'perguntar' ? 500 : 1500}
+          enterKeyHint="send"
+          aria-label={MODES.find((m) => m.id === mode)?.prompt}
+          onChange={(e) => onDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submit(draft);
+            }
+          }}
+          placeholder={gmTyping && mode !== 'perguntar' ? 'O Mestre está escrevendo' : MODES.find((m) => m.id === mode)?.prompt}
+          className="max-h-40 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-line bg-night px-3.5 py-3 text-base placeholder:text-slate-500 focus:border-lamp focus:outline-none disabled:opacity-60"
+        />
+        {draft.trim() ? (
+          <button type="submit" disabled={locked} aria-label="Enviar" className="btn btn-primary size-12 shrink-0 px-0"><SendHorizontal className="size-5" /></button>
+        ) : (
+          <VoiceMicButton disabled={locked} onTranscript={(t) => onDraft(draft ? `${draft} ${t}` : t)} className="!size-12 grid place-items-center" />
+        )}
+      </form>
+    </div>
+  );
+};

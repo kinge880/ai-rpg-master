@@ -1,52 +1,164 @@
 @import "tailwindcss";
+@import "@fontsource/grenze/latin-500.css";
+@import "@fontsource/grenze/latin-600.css";
+@import "@fontsource-variable/literata/wght.css";
+@import "@fontsource-variable/literata/wght-italic.css";
+@import "@fontsource-variable/hanken-grotesk/wght.css";
+
+/* Identidade: noite azul-petróleo, luz de lamparina e página de livro. */
+@theme {
+  --color-night: #0a1618;
+  --color-panel: #102124;
+  --color-raised: #193033;
+  --color-line: #2a4548;
+  --color-lamp: #ffb84d;
+  --color-lamp-soft: #ffdca3;
+  --color-ember: #ff7a5c;
+  --color-page: #f3eadb;
+  --color-ink: #1d2a2c;
+
+  --color-slate-100: #edf3f0;
+  --color-slate-200: #dbe6e2;
+  --color-slate-300: #bccfcb;
+  --color-slate-400: #97b0ad;
+  --color-slate-500: #7b9693;
+  --color-slate-600: #4b6667;
+  --color-slate-700: #31494c;
+  --color-slate-800: #22383b;
+  --color-slate-900: #152a2d;
+
+  --font-sans: 'Hanken Grotesk Variable', system-ui, sans-serif;
+  --font-display: 'Grenze', Georgia, serif;
+  --font-story: 'Literata Variable', Georgia, serif;
+}
 
 @layer base {
   :root {
-    --bg-obsidian: #0b0d12;
-    --bg-card: #131722;
-    --bg-elevated: #1c2233;
-    --gold-primary: #d4a853;
-    --gold-soft: #f3d48b;
-    --parchment-light: #efe2c4;
-    --parchment-dark: #cdb484;
+    color-scheme: dark;
+    --story-size: 1.125rem;
   }
 
   body {
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    background-color: var(--bg-obsidian);
-    color: #f3efe6;
+    background: var(--color-night);
+    color: var(--color-slate-100);
+    font-family: var(--font-sans);
     overscroll-behavior-y: contain;
   }
 
-  h1, h2, h3, .font-display {
-    font-family: 'Cinzel', Georgia, serif;
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    text-wrap: balance;
   }
+
+  button, a, select, summary, [role='tab'] { touch-action: manipulation; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+
+  :focus-visible {
+    outline: 2px solid var(--color-lamp);
+    outline-offset: 2px;
+  }
+
+  ::selection { background: color-mix(in srgb, var(--color-lamp) 35%, transparent); }
+
+  * { scrollbar-color: var(--color-line) transparent; scrollbar-width: thin; }
 }
 
-/* Custom subtle scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: rgba(11, 13, 18, 0.6);
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(212, 168, 83, 0.25);
-  border-radius: 999px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(212, 168, 83, 0.5);
+@layer components {
+  .btn {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary { @apply bg-lamp text-night hover:bg-lamp-soft; }
+  .btn-quiet { @apply border border-line bg-panel text-slate-100 hover:border-slate-500 hover:bg-raised; }
+  .btn-ghost { @apply text-slate-300 hover:bg-raised hover:text-slate-100; }
+  .btn-danger { @apply border border-ember/40 text-ember hover:bg-ember/10; }
+
+  .field {
+    @apply w-full rounded-lg border border-line bg-night px-3.5 py-2.5 text-base text-slate-100 placeholder:text-slate-500 focus:border-lamp focus:outline-none;
+  }
+  .field-label { @apply mb-1.5 block text-sm font-medium text-slate-200; }
+  .field-hint { @apply mt-1 text-sm text-slate-400; }
+
+  .chip {
+    @apply inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full border border-line px-3.5 text-sm font-medium text-slate-300 transition-colors hover:border-slate-500 hover:text-slate-100;
+  }
+  .chip[aria-pressed='true'], .chip[aria-selected='true'] { @apply border-lamp bg-lamp text-night; }
+
+  .tab-item { @apply flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs font-medium text-slate-400 aria-pressed:text-lamp; }
+
+  .shortcut { @apply flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-xl border border-line bg-panel px-2 text-center text-sm font-semibold hover:bg-raised sm:flex-row sm:gap-3 sm:text-base; }
+
+  .fold { @apply border-y border-line; }
+  .fold + .fold { @apply -mt-8 border-t-0; }
+  .fold > summary { @apply flex min-h-14 items-center justify-between gap-3 font-display text-xl font-semibold; }
+  .fold > summary > span { @apply font-sans text-sm font-normal text-slate-400; }
+
+  /* Trilho horizontal: no celular desliza com encaixe, sem barra visível. */
+  .rail {
+    @apply flex snap-x gap-4 overflow-x-auto pb-2;
+    scrollbar-width: none;
+  }
+  .rail > * { @apply shrink-0 snap-start; }
+
+  /* Texto da história. O leitor escolhe tamanho e fundo. */
+  .reading {
+    --story-fg: var(--color-slate-100);
+    --story-muted: var(--color-slate-400);
+    --story-rule: var(--color-line);
+    --story-card: var(--color-panel);
+    --story-accent: var(--color-lamp);
+    --story-speech: var(--color-lamp-soft);
+    color: var(--story-fg);
+  }
+  .reading[data-page='papel'] {
+    --story-fg: var(--color-ink);
+    --story-muted: #5d6a66;
+    --story-rule: #d4c6ad;
+    --story-card: #fbf5ea;
+    --story-accent: #8a4b12;
+    --story-speech: #7a3f0c;
+    background: var(--color-page);
+    color-scheme: light;
+  }
+  .story-text {
+    font-family: var(--font-story);
+    font-size: var(--story-size);
+    line-height: 1.7;
+    max-width: 65ch;
+    text-wrap: pretty;
+    white-space: pre-line;
+  }
+  .story-tool { @apply inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium hover:underline; }
+  .story-opening::first-letter {
+    float: left;
+    padding: 0.08em 0.1em 0 0;
+    color: var(--story-accent);
+    font-family: var(--font-display);
+    font-size: 3.6em;
+    font-weight: 600;
+    line-height: 0.78;
+  }
 }
 
 @keyframes dice-tumble {
   0% { transform: rotate(0deg) scale(1); }
-  25% { transform: rotate(90deg) scale(1.12); }
-  50% { transform: rotate(180deg) scale(0.95); }
-  75% { transform: rotate(270deg) scale(1.12); }
+  50% { transform: rotate(180deg) scale(1.1); }
   100% { transform: rotate(360deg) scale(1); }
 }
+.animate-dice-tumble { animation: dice-tumble 0.45s ease-in-out infinite; }
 
-.animate-dice-tumble {
-  animation: dice-tumble 0.45s ease-in-out infinite;
+/* A luz da lamparina: único movimento contínuo, só na capa em destaque. */
+@keyframes lamp-breathe {
+  0%, 100% { opacity: 0.75; }
+  50% { opacity: 1; }
+}
+.lamp-glow { animation: lamp-breathe 5s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }

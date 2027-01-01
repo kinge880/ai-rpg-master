@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type { AttributeKey, CampaignPublicState, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
+import { getHostPin } from '../lib/api';
 
 interface UseGameSocketOptions {
   campaignId?: string;
@@ -29,6 +30,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
         campaignId: opts.campaignId,
         playerToken: opts.playerToken,
         admin: opts.admin,
+        adminToken: opts.admin ? getHostPin() || undefined : undefined,
       },
       reconnection: true,
       reconnectionAttempts: Infinity,
@@ -139,6 +141,24 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     socketRef.current?.emit('admin:manual_narration', { text });
   };
 
+  const saveNote = (text: string) => void socketRef.current?.emit('table:save_note', { text });
+  const deleteNote = (id: string) => void socketRef.current?.emit('table:delete_note', { id });
+  const equipItem = (itemId: string) => void socketRef.current?.emit('player:equip_item', { itemId });
+  const dropItem = (itemId: string) => void socketRef.current?.emit('player:drop_item', { itemId });
+  const raiseAttribute = (attribute: AttributeKey) => void socketRef.current?.emit('player:raise_attribute', { attribute });
+  const undoTurn = () => void socketRef.current?.emit('table:undo_turn');
+  const retryTurn = () => void socketRef.current?.emit('table:retry_turn');
+
+  /** Dúvida fora da história: a resposta volta só para quem perguntou. */
+  const askMaster = async (text: string): Promise<{ answer?: string; error?: string }> => {
+    if (!socketRef.current) return { error: 'Sem conexão. Tentando voltar.' };
+    try {
+      return await socketRef.current.timeout(90_000).emitWithAck('player:ask_gm', { text });
+    } catch {
+      return { error: 'O Mestre demorou demais para responder. Pergunte de novo.' };
+    }
+  };
+
   return {
     socket: socketRef.current,
     state,
@@ -160,5 +180,13 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     advanceCombatTurn,
     triggerGM,
     sendManualNarration,
+    saveNote,
+    deleteNote,
+    equipItem,
+    dropItem,
+    raiseAttribute,
+    undoTurn,
+    retryTurn,
+    askMaster,
   };
 }

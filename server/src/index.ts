@@ -11,6 +11,8 @@ import { WorldManager } from './world/worldManager.js';
 import { AIOrchestrator } from './ai/orchestrator.js';
 import { RoomManager } from './rooms/roomManager.js';
 import { getLanIp, registerApiRoutes } from './routes/api.js';
+import { registerLibraryRoutes } from './routes/library.js';
+import { StoryStore } from './library/storyStore.js';
 import { ImageGenerator } from './media/imageGenerator.js';
 import { resolveAdminToken } from './auth/adminAuth.js';
 import { WikiEngine } from './wiki/wikiEngine.js';
@@ -73,6 +75,11 @@ export async function createAppServer(options?: {
     requireLocalAdminAuth: options?.requireLocalAdminAuth,
     wiki,
   });
+
+  const library = new StoryStore(
+    db.dbPath === ':memory:' ? undefined : path.join(path.dirname(db.dbPath), 'biblioteca.json')
+  );
+  registerLibraryRoutes(fastify, { db, store: library, rooms, ai, imageGen });
 
   await fastify.register(fastifyStatic, {
     root: imageGen.getMediaDir(),
@@ -235,7 +242,7 @@ if (isDirectRun) {
     console.log(`  IA Ativa: ${activeCfg.defaultProvider.toUpperCase()} (${activeCfg.masterModel})`);
     console.log(`  Imagens:  ${activeCfg.imageProvider.toUpperCase()}`);
     console.log(`  Painel do Anfitrião (PC):  http://localhost:${port}/admin`);
-    console.log(`  Protótipo Visual:          http://localhost:${port}/preview`);
+    console.log(`  Biblioteca de Histórias:   http://localhost:${port}/`);
     console.log(`  Acesso Celulares (Wi-Fi):  http://${lanIp}:${port}`);
     console.log('==================================================\n');
   });

@@ -24,6 +24,8 @@ import type { ImageGenerator } from '../media/imageGenerator.js';
 import { illustrateScene } from '../media/sceneIllustrator.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
+import { registerPlayerTools } from '../play/playerTools.js';
+import { TurnHistory } from '../play/turnHistory.js';
 
 interface SocketAuth {
   campaignId?: string;
@@ -176,6 +178,7 @@ export class RoomManager {
   private explorationRoundNum = new Map<string, number>();
   public readonly actionDeduplicator = new ActionDeduplicator();
   private readonly projector: CampaignReadModelProjector;
+  private readonly turns: TurnHistory;
   private adminToken: string;
   private requireLocalAdminAuth: boolean;
 
@@ -189,6 +192,7 @@ export class RoomManager {
   ) {
     this.adminToken = resolveAdminToken(authOptions?.adminToken);
     this.requireLocalAdminAuth = Boolean(authOptions?.requireLocalAdminAuth);
+    this.turns = new TurnHistory(db);
     this.projector = new CampaignReadModelProjector({
       getCampaignById: (id) => this.db.getCampaignById(id),
       listPlayers: (id) => this.db.listPlayers(id),
@@ -274,6 +278,19 @@ export class RoomManager {
         this.broadcastStateSync(campaignId);
       }
 
+      registerPlayerTools({
+        socket,
+        campaignId,
+        playerId,
+        isHost: Boolean(auth.admin),
+        db: this.db,
+        world: this.world,
+        ai: this.ai,
+        sync: () => this.broadcastStateSync(campaignId),
+        busy: () => this.scenes.has(campaignId),
+        revertTurn: (again) => this.revertTurn(campaignId, again),
+      });
+
       socket.on('player:action', async (payload: { text: string; actionId?: string }) => {
         if (!playerId || !payload?.text?.trim()) return;
         let dedupKey: string | undefined;
@@ -352,6 +369,7 @@ export class RoomManager {
             return;
           }
 
+          this.turns.forget(campaignId);
           let ev;
           try {
             ev = this.db.addEvent({
@@ -410,6 +428,7 @@ export class RoomManager {
           return;
         }
 
+        if (actedSet.size === 0) this.turns.begin(campaignId);
         let ev;
         try {
           ev = this.db.addEvent({
@@ -500,6 +519,7 @@ export class RoomManager {
           return;
         }
 
+        if (!this.explorationActed.get(campaignId)?.size) this.turns.begin(campaignId);
         const ev = this.db.addEvent({
           campaignId,
           type: 'player_action',
@@ -616,6 +636,7 @@ export class RoomManager {
           if (payload.portraitUrl) {
             char.portraitUrl = payload.portraitUrl;
           }
+          this.turns.forget(campaignId);
           this.db.saveCharacter(char);
           this.db.setPlayerReady(campaignId, playerId, true);
           this.db.addEvent({
@@ -778,6 +799,7 @@ export class RoomManager {
             return;
           }
 
+          this.turns.forget(campaignId);
           this.io.to(`room:${campaignId}`).emit('gm:typing', true);
           try {
             const premise = await generateCampaignPremise(this.db, this.ai, {
@@ -834,6 +856,7 @@ export class RoomManager {
 
       socket.on('admin:trigger_gm', async (payload?: { hint?: string }) => {
         if (!auth.admin) return;
+        this.turns.forget(campaignId);
         await this.triggerGM(campaignId, payload?.hint);
       });
 
@@ -865,6 +888,7 @@ export class RoomManager {
 
       socket.on('admin:manual_narration', (payload: { text: string }) => {
         if (!auth.admin || !payload?.text?.trim()) return;
+        this.turns.forget(campaignId);
         const ev = this.db.addEvent({
           campaignId,
           type: 'narration',
@@ -898,6 +922,29 @@ export class RoomManager {
     });
   }
 
+  /** Desfaz a última rodada; com `again`, as mesmas ações recebem outra resposta do Mestre. */
+  private async revertTurn(campaignId: string, again: boolean): Promise<void> {
+    if (this.scenes.has(campaignId) || !this.turns.canRevert(campaignId)) {
+      this.io.to(`room:${campaignId}`).emit('error:message', 'Esta rodada não pode mais voltar atrás.');
+      return;
+    }
+    const actions = this.turns.revert(campaignId);
+    this.explorationActed.get(campaignId)?.clear();
+    this.explorationRoundNum.set(campaignId, Math.max(1, (this.explorationRoundNum.get(campaignId) ?? 2) - 1));
+    if (again) {
+      this.turns.begin(campaignId);
+      for (const action of actions) this.db.addEvent(action);
+      this.advanceExplorationRound(campaignId);
+    }
+    this.broadcastStateSync(campaignId);
+    if (again) {
+      await this.triggerGM(
+        campaignId,
+        'Os jogadores pediram outra versão desta cena. Responda às mesmas ações por um caminho diferente, com outro acontecimento ou outro tom.'
+      );
+    }
+  }
+
   /** O Anfitrião força o próximo turno, mesmo com rolagem em aberto. Indefinido se não há combate ou o Mestre está narrando. */
   public forceNextTurn(campaignId: string) {
     if (this.scenes.has(campaignId)) return undefined;
@@ -924,7 +971,10 @@ export class RoomManager {
     try {
       await scene;
     } finally {
-      if (this.scenes.get(campaignId) === scene) this.scenes.delete(campaignId);
+      if (this.scenes.get(campaignId) === scene) {
+        this.scenes.delete(campaignId);
+        if (this.turns.canRevert(campaignId)) this.broadcastStateSync(campaignId);
+      }
     }
   }
 
@@ -1038,6 +1088,9 @@ export class RoomManager {
       showSuggestedActions: cfg.showSuggestedActions,
       themeVote: this.themeVotes.get(campaignId),
       explorationRound: this.getExplorationRoundState(campaignId),
+      quests: this.db.getQuests(campaignId),
+      gmNotes: this.db.getGmNotes(campaignId),
+      canRevert: !this.scenes.has(campaignId) && this.turns.canRevert(campaignId),
     };
 
     if (view.viewKind === 'player') {
@@ -1104,6 +1157,7 @@ export class RoomManager {
 
   public clearCampaignRuntimeState(campaignId: string): void {
     this.scenes.delete(campaignId);
+    this.turns.forget(campaignId);
     this.playedTurns.delete(campaignId);
     this.themeVotes.delete(campaignId);
     this.explorationActed.delete(campaignId);

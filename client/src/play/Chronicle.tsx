@@ -1,0 +1,197 @@
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
+import { Coins, Dices, EyeOff, Flag, Heart, Package, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
+import { CoverArt } from '../story/CoverArt';
+
+export const DEGREE: Record<RollDegree, { label: string; className: string }> = {
+  critical_success: { label: 'Sucesso crítico', className: 'text-lamp' },
+  success: { label: 'Sucesso', className: 'text-emerald-400' },
+  partial_success: { label: 'Sucesso com custo', className: 'text-sky-300' },
+  failure: { label: 'Falha com complicação', className: 'text-ember' },
+};
+
+const changeIcon = (content: string) => {
+  if (/combate|ataque|iniciativa/i.test(content)) return Swords;
+  if (/ouro|\bPO\b|moeda|compr|vend/i.test(content)) return Coins;
+  if (/\bHP\b|\bPV\b|sangr|ferid|condi|morr|cura/i.test(content)) return Heart;
+  if (/item|invent|recebeu|\+\d* ?x /i.test(content)) return Package;
+  if (/\bXP\b|n[ií]vel/i.test(content)) return Star;
+  return Sparkles;
+};
+
+/** Falas em destaque, para achar de relance quem disse o quê no meio da narração. */
+const withSpeech = (text: string): React.ReactNode[] =>
+  text.split(/("[^"\n]+"|“[^”\n]+”)/).map((part, i) => (i % 2 ? <span key={i} style={{ color: 'var(--story-speech)' }}>{part}</span> : part));
+
+const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
+  quest_active: { label: 'Nova missão', icon: Flag },
+  quest_done: { label: 'Missão concluída', icon: Trophy },
+  quest_failed: { label: 'Missão perdida', icon: Flag },
+  level_up: { label: 'Subiu de nível', icon: Star },
+};
+
+/** Momentos que merecem parar a leitura: missão aberta, missão cumprida e nível novo. */
+const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ event, action }) => {
+  const meta = event.metadata as { card: string; detail?: string; reward?: string };
+  const { label, icon: Icon } = CARDS[meta.card];
+  const levelUp = meta.card === 'level_up';
+  const title = levelUp ? meta.detail : event.content.replace(/^[^:]+: /, '');
+  return (
+    <div className={`flex gap-4 rounded-xl border bg-night p-4 text-slate-100 ${meta.card === 'quest_failed' ? 'border-line' : 'border-lamp/60'}`}>
+      <Icon className={`mt-1 size-6 shrink-0 ${meta.card === 'quest_failed' ? 'text-slate-400' : 'text-lamp'}`} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm text-slate-400">{label}</p>
+        <p className="font-display text-xl leading-tight font-semibold">{title}</p>
+        {!levelUp && meta.detail && <p className="mt-1 text-sm text-slate-300">{meta.detail}</p>}
+        {levelUp && <p className="mt-1 text-sm text-slate-300">{event.content}</p>}
+        {meta.reward && meta.card !== 'quest_failed' && <p className="mt-1.5 text-sm font-semibold text-lamp-soft">{meta.card === 'quest_done' ? 'Ganhou' : 'Recompensa'}: {meta.reward}</p>}
+        {action}
+      </div>
+    </div>
+  );
+};
+
+/** Ilustração da cena. O desenho da história aparece até a imagem gerada terminar de carregar. */
+const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene }> = ({ title, imageUrl, cover }) => {
+  const [ready, setReady] = useState<string>();
+  return (
+    <figure className="mb-6">
+      <div className="relative aspect-[16/10] overflow-hidden rounded-xl bg-raised sm:aspect-[2/1]">
+        <CoverArt scene={cover} className="absolute inset-0 size-full" />
+        {imageUrl && (
+          <img
+            key={imageUrl}
+            src={imageUrl}
+            alt={`Ilustração da cena: ${title}`}
+            onLoad={() => setReady(imageUrl)}
+            className={`absolute inset-0 size-full object-cover transition-opacity duration-700 ${ready === imageUrl ? 'opacity-100' : 'opacity-0'}`}
+          />
+        )}
+      </div>
+      <figcaption className="mt-3 font-display text-2xl font-semibold" style={{ color: 'var(--story-accent)' }}>{title}</figcaption>
+    </figure>
+  );
+};
+
+interface ChronicleProps {
+  events: GameEvent[];
+  sceneTitle: string;
+  sceneImageUrl?: string;
+  cover: CoverScene;
+  gmTyping?: boolean;
+  speakingId?: string | null;
+  onListen?: (event: GameEvent) => void;
+  /** Só quando a última rodada ainda pode voltar atrás. */
+  onUndo?: () => void;
+  onRetry?: () => void;
+  /** Aparece no cartão de nível do próprio personagem. */
+  levelAction?: (event: GameEvent) => React.ReactNode;
+  /** Escolhas da cena, logo depois do texto. */
+  children?: React.ReactNode;
+}
+
+export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, onListen, onUndo, onRetry, levelAction, children }) => {
+  const scroller = useRef<HTMLDivElement>(null);
+  const latestRef = useRef<HTMLDivElement>(null);
+  const firstPaint = useRef(true);
+  const visible = useMemo(() => events.filter((e) => e.type !== 'journal'), [events]);
+  const lastNarration = [...visible].reverse().find((e) => e.type === 'narration');
+  const firstNarration = visible.find((e) => e.type === 'narration');
+  const last = visible[visible.length - 1];
+
+  // Narração nova: o começo dela sobe para o topo, para ler do início. O resto acompanha o fim.
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    if (!box) return;
+    const behavior = firstPaint.current ? 'instant' : 'smooth';
+    firstPaint.current = false;
+    if (latestRef.current && last?.type !== 'player_action' && !gmTyping) {
+      const top = latestRef.current.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
+      const end = box.scrollHeight - box.clientHeight;
+      box.scrollTo({ top: last?.id === lastNarration?.id ? top : end, behavior });
+    } else {
+      box.scrollTo({ top: box.scrollHeight, behavior });
+    }
+  }, [last?.id, gmTyping]);
+
+  return (
+    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" role="log" aria-label="História">
+      <div className="mx-auto w-full max-w-[44rem] space-y-6 px-5 py-6 sm:px-8">
+        {visible.length === 0 && (
+          <>
+            <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />
+            <p className="story-text" style={{ color: 'var(--story-muted)' }}>O Mestre espera o primeiro movimento. Escreva abaixo o que você faz.</p>
+          </>
+        )}
+        {visible.map((ev) => {
+          if (ev.type === 'narration' || ev.type === 'npc_dialogue') {
+            const isLatest = ev.id === lastNarration?.id;
+            return (
+              <div key={ev.id} ref={isLatest ? latestRef : undefined}>
+                {isLatest && <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />}
+                <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
+                <div className="mt-2 -ml-2 flex flex-wrap" style={{ color: 'var(--story-muted)' }}>
+                  {onListen && (
+                    <button type="button" onClick={() => onListen(ev)} className="story-tool"><Volume2 className="size-4" /> {speakingId === ev.id ? 'Parar' : 'Ouvir'}</button>
+                  )}
+                  {isLatest && onUndo && <button type="button" onClick={onUndo} className="story-tool"><Undo2 className="size-4" /> Desfazer</button>}
+                  {isLatest && onRetry && <button type="button" onClick={onRetry} className="story-tool"><RefreshCw className="size-4" /> Outra versão</button>}
+                </div>
+              </div>
+            );
+          }
+          if (ev.type === 'player_action') {
+            return (
+              <div key={ev.id} className="border-l-2 pl-4" style={{ borderColor: 'var(--story-accent)' }}>
+                <p className="text-sm font-semibold" style={{ color: 'var(--story-accent)' }}>{ev.actorName || 'Jogador'}</p>
+                <p className="mt-0.5 text-base">{ev.content}</p>
+              </div>
+            );
+          }
+          if (ev.type === 'whisper') {
+            return (
+              <div key={ev.id} className="rounded-xl bg-violet-950 p-4 text-violet-100">
+                <p className="flex items-center gap-2 text-sm font-semibold text-violet-300"><EyeOff className="size-4" /> Só você percebe</p>
+                <p className="story-text mt-1.5 italic">{ev.content}</p>
+              </div>
+            );
+          }
+          if (ev.type === 'roll_result') {
+            const roll = ev.metadata as unknown as Partial<DiceRollResult> | undefined;
+            const degree = roll?.degree ? DEGREE[roll.degree] : undefined;
+            return (
+              <div key={ev.id} className="flex items-center gap-4 rounded-xl bg-night px-4 py-3 text-slate-100">
+                <Dices className="size-5 shrink-0 text-slate-400" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm text-slate-300">{roll?.reason ? `${ev.actorName}: ${roll.reason}` : ev.content}</p>
+                  {degree && <p className={`font-semibold ${degree.className}`}>{degree.label}</p>}
+                </div>
+                {roll?.total !== undefined && (
+                  <p className="text-right font-display text-3xl leading-none font-semibold">
+                    {roll.total}
+                    {roll.dc !== undefined && <span className="mt-1 block font-sans text-xs font-normal text-slate-400">de {roll.dc}</span>}
+                  </p>
+                )}
+              </div>
+            );
+          }
+          if (typeof ev.metadata?.card === 'string' && CARDS[ev.metadata.card]) {
+            return <MomentCard key={ev.id} event={ev} action={levelAction?.(ev)} />;
+          }
+          const Icon = changeIcon(ev.content);
+          return (
+            <p key={ev.id} className="flex items-start gap-2.5 rounded-lg px-3.5 py-2.5 text-sm" style={{ background: 'var(--story-card)' }}>
+              <Icon className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--story-accent)' }} aria-hidden="true" /> {ev.content}
+            </p>
+          );
+        })}
+        {gmTyping && (
+          <p role="status" className="flex items-center gap-2.5 font-story italic" style={{ color: 'var(--story-muted)' }}>
+            <span className="lamp-glow size-2.5 rounded-full" style={{ background: 'var(--story-accent)' }} /> O Mestre está escrevendo
+          </p>
+        )}
+        {!gmTyping && children}
+      </div>
+    </div>
+  );
+};

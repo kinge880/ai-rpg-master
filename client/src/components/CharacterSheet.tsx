@@ -1,142 +1,83 @@
 import React, { useState } from 'react';
-import type { Character, CombatStance } from '@rpg/shared';
-import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, CONDITION_RULES, SKILLS } from '@rpg/shared';
-import { Backpack, Coins, Heart, Shield, Sparkles, Swords, Zap } from 'lucide-react';
+import type { AttributeKey, Character, CombatStance } from '@rpg/shared';
+import { ATTR_SCORE_CAP, ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, CONDITION_RULES, SKILLS } from '@rpg/shared';
+import { Coins, Plus, Sparkles, Swords, Trash2 } from 'lucide-react';
+import { Portrait } from './Portrait';
 
 interface CharacterSheetProps {
   character: Character;
   onChangeStance?: (stance: CombatStance) => void;
+  /** Leva item ou habilidade para a caixa de ação da história. */
+  onUse?: (name: string) => void;
+  onEquip?: (itemId: string) => void;
+  onDrop?: (itemId: string) => void;
+  onRaise?: (attribute: AttributeKey) => void;
 }
 
-export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onChangeStance }) => {
-  const [subTab, setSubTab] = useState<'skills' | 'abilities' | 'inventory'>('skills');
+export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onChangeStance, onUse, onEquip, onDrop, onRaise }) => {
+  const [subTab, setSubTab] = useState<'skills' | 'abilities' | 'inventory'>('inventory');
 
   const hpPct = Math.max(0, Math.min(100, (character.hpCurrent / character.hpMax) * 100));
   const pePct = Math.max(0, Math.min(100, (character.peCurrent / character.peMax) * 100));
   const xpNext = character.level * 100;
-  const initials = character.name
-    .split(' ')
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Hero Header Card (D&D Beyond Mobile Aesthetic) */}
-      <div className="rounded-2xl bg-gradient-to-br from-[#192031] via-[#131722] to-[#0e111a] border border-[#d4a853]/35 p-4 shadow-xl">
-        <div className="flex items-center gap-3.5">
-          {character.portraitUrl ? (
-            <img
-              src={character.portraitUrl}
-              alt={character.name}
-              className="w-16 h-16 rounded-2xl object-cover border-2 border-[#d4a853]/70 shadow-lg shrink-0"
-            />
-          ) : (
-            <div
-              className="w-16 h-16 rounded-2xl flex items-center justify-center font-display text-xl font-bold text-white border-2 border-[#d4a853]/70 shadow-inner shrink-0"
-              style={{ backgroundColor: character.avatarColor || '#3b4254' }}
-            >
-              {initials || 'PJ'}
-            </div>
-          )}
+      <div>
+        <div className="flex items-center gap-4">
+          <Portrait name={character.name} url={character.portraitUrl} color={character.avatarColor} className="size-20 rounded-xl text-3xl" />
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-lg font-bold text-[#f3d48b] truncate">{character.name}</h2>
-            <p className="text-xs text-slate-300">
-              {character.race} · {character.archetype} · <span className="text-[#d4a853] font-semibold">Nível {character.level}</span>
+            <h3 className="text-2xl leading-tight">{character.name}</h3>
+            <p className="text-sm text-slate-300">{character.race}, {character.archetype}</p>
+            <p className="mt-1 flex flex-wrap items-center gap-x-3 text-sm text-slate-300">
+              <span>Nível {character.level}</span>
+              <span>{character.xp}/{xpNext} XP</span>
+              <span className="inline-flex items-center gap-1 font-semibold text-lamp"><Coins className="size-3.5" /> {character.gold} PO</span>
             </p>
-            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
-              <span>XP {character.xp}/{xpNext}</span>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 text-amber-300 font-medium">
-                <Coins className="w-3 h-3" /> {character.gold} PO
-              </span>
-            </div>
-          </div>
-
-          {/* 3 Defenses (D20 SF) */}
-          <div className="grid grid-cols-3 gap-1 shrink-0">
-            <div className="flex flex-col items-center justify-center bg-[#0b0d12]/80 border border-emerald-500/35 rounded-lg px-2 py-1.5">
-              <span className="font-display text-sm font-bold leading-none text-emerald-300">
-                {character.defenses?.fortitude ?? 10 + (character.attributes.CON ?? 0)}
-              </span>
-              <span className="text-[8px] uppercase tracking-wider text-slate-400 mt-0.5">FORT</span>
-            </div>
-            <div className="flex flex-col items-center justify-center bg-[#0b0d12]/80 border border-[#d4a853]/50 rounded-lg px-2 py-1.5">
-              <span className="font-display text-sm font-bold leading-none text-[#f3d48b]">
-                {character.defenses?.reflexos ?? character.defense}
-              </span>
-              <span className="text-[8px] uppercase tracking-wider text-slate-400 mt-0.5">REFL</span>
-            </div>
-            <div className="flex flex-col items-center justify-center bg-[#0b0d12]/80 border border-purple-500/35 rounded-lg px-2 py-1.5">
-              <span className="font-display text-sm font-bold leading-none text-purple-300">
-                {character.defenses?.vontade ?? 10 + (character.attributes.SAB ?? 0)}
-              </span>
-              <span className="text-[8px] uppercase tracking-wider text-slate-400 mt-0.5">VONT</span>
-            </div>
           </div>
         </div>
 
-        {/* Combat Stance Switcher */}
+        <dl className="mt-5 grid grid-cols-2 gap-4">
+          {[
+            { label: 'Vida', value: character.hpCurrent, max: character.hpMax, pct: hpPct, tone: 'bg-ember' },
+            { label: 'Energia', value: character.peCurrent, max: character.peMax, pct: pePct, tone: 'bg-sky-400' },
+          ].map((bar) => (
+            <div key={bar.label}>
+              <div className="flex items-baseline justify-between text-sm">
+                <dt className="text-slate-300">{bar.label}</dt>
+                <dd className="font-semibold tabular-nums">{bar.value}/{bar.max}</dd>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-line"><div className={`h-full rounded-full ${bar.tone}`} style={{ width: `${bar.pct}%` }} /></div>
+            </div>
+          ))}
+        </dl>
+
+        <dl className="mt-5 flex justify-between gap-2 text-sm">
+          {[
+            ['Fortitude', character.defenses?.fortitude ?? 10 + (character.attributes.CON ?? 0)],
+            ['Reflexos', character.defenses?.reflexos ?? character.defense],
+            ['Vontade', character.defenses?.vontade ?? 10 + (character.attributes.SAB ?? 0)],
+          ].map(([label, value]) => (
+            <div key={label} className="flex items-baseline gap-2"><dt className="text-slate-400">{label}</dt><dd className="font-display text-xl font-semibold">{value}</dd></div>
+          ))}
+        </dl>
+
         {onChangeStance && (
-          <div className="grid grid-cols-3 gap-1 bg-[#0b0d12]/80 p-1 rounded-xl border border-slate-800 mt-3">
-            {[
-              { id: 'normal', label: 'Normal' },
-              { id: 'defensive', label: 'Defensiva (-4/+2)' },
-              { id: 'total_defense', label: 'Defesa Total (+4)' },
-            ].map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => onChangeStance(st.id as CombatStance)}
-                className={`py-1 rounded-lg text-[10px] font-semibold transition ${
-                  (character.stance || 'normal') === st.id
-                    ? 'bg-[#d4a853] text-[#0b0d12]'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                {st.label}
-              </button>
-            ))}
-          </div>
+          <fieldset className="mt-5">
+            <legend className="text-sm text-slate-300">Postura no combate</legend>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {[
+                { id: 'normal', label: 'Normal' },
+                { id: 'defensive', label: 'Defensiva, -4 e +2' },
+                { id: 'total_defense', label: 'Defesa total, +4' },
+              ].map((st) => (
+                <button key={st.id} type="button" aria-pressed={(character.stance || 'normal') === st.id} onClick={() => onChangeStance(st.id as CombatStance)} className="chip">
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
         )}
-
-        {/* HP & PE Bars */}
-        <div className="grid grid-cols-2 gap-3 mt-4">
-          <div className="bg-[#0b0d12]/70 rounded-xl p-2.5 border border-rose-500/25">
-            <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="flex items-center gap-1 font-semibold text-rose-300">
-                <Heart className="w-3.5 h-3.5 fill-rose-500/40" /> Vida (HP)
-              </span>
-              <span className="font-bold text-white">
-                {character.hpCurrent}/{character.hpMax}
-              </span>
-            </div>
-            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-300"
-                style={{ width: `${hpPct}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="bg-[#0b0d12]/70 rounded-xl p-2.5 border border-sky-500/25">
-            <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="flex items-center gap-1 font-semibold text-sky-300">
-                <Zap className="w-3.5 h-3.5 fill-sky-400/40" /> Energia (PE)
-              </span>
-              <span className="font-bold text-white">
-                {character.peCurrent}/{character.peMax}
-              </span>
-            </div>
-            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-sky-600 to-cyan-400 transition-all duration-300"
-                style={{ width: `${pePct}%` }}
-              />
-            </div>
-          </div>
-        </div>
 
         {character.hpCurrent <= 0 && (
           <div role="status" className="mt-3 rounded-xl border border-rose-500/60 bg-rose-950/80 px-3 py-2 text-xs font-semibold text-rose-100">
@@ -156,7 +97,7 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
                 <span
                   key={cond}
                   title={rule?.effect}
-                  className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-rose-950/70 border border-rose-500/40 text-rose-200"
+                  className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-rose-950/70 border border-rose-500/40 text-rose-200"
                 >
                   {cond}
                   {rule ? ` (${rule.effect})` : ''}
@@ -167,61 +108,45 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
         )}
       </div>
 
-      {/* 6 Attributes Grid */}
-      <div className="grid grid-cols-3 gap-2.5">
+      <dl className="grid grid-cols-6 rounded-xl bg-panel py-3">
         {ATTRIBUTE_KEYS.map((key) => {
           const val = character.attributes[key] ?? 0;
-          const baseScore = character.attributeScores?.[key];
-          const label = ATTRIBUTE_LABELS[key];
           return (
-            <div
-              key={key}
-              className="rounded-xl bg-[#131722] border border-slate-700/70 hover:border-[#d4a853]/50 p-2.5 text-center transition"
-            >
-              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                {label.name}
-              </div>
-              <div className="font-display text-2xl font-bold text-[#f3d48b] my-0.5">
-                {val >= 0 ? `+${val}` : val}
-              </div>
-              <div className="text-[10px] font-semibold text-[#d4a853]/80">
-                {key} {baseScore !== undefined ? `· ${baseScore}` : ''}
-              </div>
+            <div key={key} className="flex flex-col-reverse items-center" title={`${ATTRIBUTE_LABELS[key].name}${character.attributeScores?.[key] !== undefined ? ` ${character.attributeScores[key]}` : ''}`}>
+              <dt className="text-xs text-slate-400"><span aria-hidden="true">{key}</span><span className="sr-only">{ATTRIBUTE_LABELS[key].name}</span></dt>
+              <dd className="font-display text-2xl leading-tight font-semibold">{val >= 0 ? `+${val}` : val}</dd>
             </div>
           );
         })}
-      </div>
+      </dl>
 
-      {/* Internal Tabs */}
-      <div className="grid grid-cols-3 gap-1 bg-[#131722] p-1 rounded-xl border border-slate-800">
-        <button
-          onClick={() => setSubTab('skills')}
-          className={`py-2 rounded-lg text-xs font-semibold transition ${
-            subTab === 'skills' ? 'bg-[#d4a853] text-[#0b0d12]' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Perícias
-        </button>
-        <button
-          onClick={() => setSubTab('abilities')}
-          className={`py-2 rounded-lg text-xs font-semibold transition ${
-            subTab === 'abilities' ? 'bg-[#d4a853] text-[#0b0d12]' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Habilidades
-        </button>
-        <button
-          onClick={() => setSubTab('inventory')}
-          className={`py-2 rounded-lg text-xs font-semibold transition ${
-            subTab === 'inventory' ? 'bg-[#d4a853] text-[#0b0d12]' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          Inventário
-        </button>
+      {onRaise && Boolean(character.attributePoints) && (
+        <section className="rounded-xl border border-lamp/60 p-4">
+          <h3 className="text-xl">{character.attributePoints === 1 ? '1 ponto para gastar' : `${character.attributePoints} pontos para gastar`}</h3>
+          <p className="mt-1 text-sm text-slate-300">A cada 2 pontos no mesmo atributo, o bônus nos dados sobe 1.</p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {ATTRIBUTE_KEYS.map((key) => {
+              const score = character.attributeScores?.[key] ?? 10;
+              return (
+                <button key={key} type="button" disabled={score >= ATTR_SCORE_CAP} onClick={() => onRaise(key)} className="btn btn-quiet justify-between px-3">
+                  {ATTRIBUTE_LABELS[key].name} <span className="inline-flex items-center gap-1 text-lamp">{score}<Plus className="size-4" /></span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <div className="grid grid-cols-3 border-b border-line">
+        {([['inventory', 'Itens'], ['abilities', 'Habilidades'], ['skills', 'Perícias']] as const).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={subTab === id} onClick={() => setSubTab(id)} className="-mb-px min-h-11 border-b-2 border-transparent text-sm font-semibold text-slate-400 hover:text-white aria-pressed:border-lamp aria-pressed:text-slate-100">
+            {label}
+          </button>
+        ))}
       </div>
 
       {subTab === 'skills' && (
-        <div className="rounded-xl bg-[#131722] border border-slate-800 divide-y divide-slate-800/80">
+        <div className="rounded-xl bg-panel border border-slate-800 divide-y divide-slate-800/80">
           {SKILLS.map((sk) => {
             const prof = character.proficientSkills.includes(sk.id);
             const mod = (character.attributes[sk.attribute] ?? 0) + (prof ? 2 : 0);
@@ -230,13 +155,13 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
                 <div className="flex items-center gap-2.5">
                   <span
                     className={`w-2.5 h-2.5 rounded-full border ${
-                      prof ? 'bg-[#d4a853] border-[#f3d48b]' : 'border-slate-600'
+                      prof ? 'bg-lamp border-lamp-soft' : 'border-slate-600'
                     }`}
                   />
                   <span className={prof ? 'text-white font-medium' : 'text-slate-400'}>{sk.name}</span>
-                  <span className="text-[10px] text-slate-500 uppercase">{sk.attribute}</span>
+                  <span className="text-xs text-slate-500 uppercase">{sk.attribute}</span>
                 </div>
-                <span className={`font-bold ${prof ? 'text-[#f3d48b]' : 'text-slate-300'}`}>
+                <span className={`font-bold ${prof ? 'text-lamp-soft' : 'text-slate-300'}`}>
                   {mod >= 0 ? `+${mod}` : mod}
                 </span>
               </div>
@@ -248,19 +173,24 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
       {subTab === 'abilities' && (
         <div className="space-y-2.5">
           {character.abilities.map((ab) => (
-            <div key={ab.id} className="rounded-xl bg-[#131722] border border-slate-700/70 p-3.5">
+            <div key={ab.id} className="rounded-xl bg-panel border border-slate-700/70 p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-[#d4a853]" />
+                  <Sparkles className="w-4 h-4 text-lamp" />
                   <h4 className="font-semibold text-white text-sm">{ab.name}</h4>
                 </div>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-400/30">
+                <span className="text-xs font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-400/30">
                   {ab.costPE} PE
                 </span>
               </div>
-              <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">{ab.description}</p>
+              <p className="text-sm text-slate-300 mt-1.5">{ab.description}</p>
+              {onUse && (
+                <button type="button" disabled={character.peCurrent < ab.costPE} onClick={() => onUse(ab.name)} className="btn btn-quiet mt-3">
+                  {character.peCurrent < ab.costPE ? 'Sem energia' : 'Usar'}
+                </button>
+              )}
               {ab.damageDice && (
-                <div className="mt-2 inline-flex items-center gap-1 text-[11px] text-rose-300 font-medium">
+                <div className="mt-2 inline-flex items-center gap-1 text-xs text-rose-300 font-medium">
                   <Swords className="w-3 h-3" /> Dano: {ab.damageDice}
                 </div>
               )}
@@ -270,30 +200,26 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
       )}
 
       {subTab === 'inventory' && (
-        <div className="space-y-2">
-          {character.inventory.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-xl bg-[#131722] border border-slate-800 p-3 flex items-start justify-between gap-3"
-            >
-              <div className="flex items-start gap-2.5">
-                <Backpack className="w-4 h-4 text-[#d4a853] mt-0.5 shrink-0" />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-white">{item.name}</span>
-                    {item.equipped && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        Equipado
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-400 mt-0.5">{item.description}</p>
+        character.inventory.length > 0 ? (
+          <ul className="divide-y divide-line">
+            {character.inventory.map((item) => (
+              <li key={item.id} className="py-3.5 first:pt-0">
+                <p className="flex items-baseline justify-between gap-3">
+                  <span className="font-semibold">{item.name}{item.quantity > 1 && ` ×${item.quantity}`}</span>
+                  {item.equipped && <span className="text-sm text-emerald-300">Em uso</span>}
+                </p>
+                {item.description && <p className="mt-0.5 text-sm text-slate-300">{item.description}</p>}
+                <div className="mt-2 flex gap-2">
+                  {onUse && item.type !== 'armor' && <button type="button" onClick={() => onUse(item.name)} className="btn btn-quiet px-3">Usar</button>}
+                  {onEquip && !item.equipped && (item.type === 'weapon' || item.type === 'armor') && <button type="button" onClick={() => onEquip(item.id)} className="btn btn-quiet px-3">Equipar</button>}
+                  {onDrop && (
+                    <button type="button" aria-label={`Jogar fora ${item.name}`} onClick={() => window.confirm(`Jogar fora ${item.name}?`) && onDrop(item.id)} className="btn btn-ghost px-3"><Trash2 className="size-4" /></button>
+                  )}
                 </div>
-              </div>
-              <span className="text-xs font-bold text-slate-300 shrink-0">x{item.quantity}</span>
-            </div>
-          ))}
-        </div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-slate-300">A mochila está vazia.</p>
       )}
     </div>
   );

@@ -16,9 +16,10 @@ import type {
   NPCEntity,
   NarrativePlan,
   PublicNPC,
+  QuestReward,
   TacticalMapState,
 } from '@rpg/shared';
-import { CONDITION_RULES, EQUIPMENT_CATALOG, SKILLS } from '@rpg/shared';
+import { ATTRIBUTE_LABELS, ATTR_SCORE_CAP, CONDITION_RULES, EQUIPMENT_CATALOG, SKILLS, scoreToModifier } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { resolveCheck } from '../engine/dice.js';
 import {
@@ -495,10 +496,46 @@ export class WorldManager {
         ...this.eventAudience(params.campaignId),
         actorName: char.name,
         content: summary,
+        ...(char.level > before.level ? { metadata: { card: 'level_up', detail: `${char.name} chegou ao nível ${char.level}` } } : {}),
       });
     }
 
     return { ok: true, updated: char, changed: changes.length > 0, summary };
+  }
+
+  public characterNames(campaignId: string): string[] {
+    return this.db.listCharacters(campaignId).map((c) => c.name);
+  }
+
+  /** Recompensa da missão concluída mais recente com este título. */
+  public questReward(campaignId: string, title: string): QuestReward | undefined {
+    const done = this.db.getQuests(campaignId).filter((q) => q.status === 'done').reverse();
+    const found = findByName(done.map((quest) => ({ name: quest.title, quest })), title);
+    return found.status === 'found' ? found.entry.quest.reward : undefined;
+  }
+
+  /** Gasta um ponto de nível em um atributo e recalcula o que depende dele. */
+  public raiseAttribute(campaignId: string, characterName: string, key: AttributeKey): { ok: boolean; summary: string } {
+    const char = this.findCharacter(campaignId, characterName);
+    if (!char) return { ok: false, summary: 'Personagem não encontrado.' };
+    if (!char.attributePoints) return { ok: false, summary: 'Você não tem pontos para gastar. Eles chegam ao subir de nível.' };
+    const score = (char.attributeScores?.[key] ?? 10 + char.attributes[key] * 2) + 1;
+    const name = ATTRIBUTE_LABELS[key].name;
+    if (score > ATTR_SCORE_CAP) return { ok: false, summary: `${name} já está no máximo (${ATTR_SCORE_CAP}).` };
+    const modifier = scoreToModifier(score);
+    const gain = key === 'CON' ? (modifier - char.attributes.CON) * char.level : 0;
+    this.db.saveCharacter(
+      syncCharacterDefenses({
+        ...char,
+        attributePoints: char.attributePoints - 1,
+        attributeScores: { ...char.attributeScores, [key]: score },
+        attributes: { ...char.attributes, [key]: modifier },
+        hpMax: char.hpMax + gain,
+        hpCurrent: char.hpCurrent > 0 ? char.hpCurrent + gain : char.hpCurrent,
+        ...(key === 'CON' ? { deathThreshold: -Math.max(1, Math.floor(score / 2)) } : {}),
+      })
+    );
+    return { ok: true, summary: `${name} ${score}` };
   }
 
   /** Frase oficial quando a mudança derruba ou mata o personagem. */

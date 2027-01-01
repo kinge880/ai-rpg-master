@@ -105,6 +105,7 @@
     --story-rule: var(--color-line);
     --story-card: var(--color-panel);
     --story-accent: var(--color-lamp);
+    --story-speech: var(--color-lamp-soft);
     color: var(--story-fg);
   }
   .reading[data-page='papel'] {
@@ -113,6 +114,7 @@
     --story-rule: #d4c6ad;
     --story-card: #fbf5ea;
     --story-accent: #8a4b12;
+    --story-speech: #7a3f0c;
     background: var(--color-page);
     color-scheme: light;
   }

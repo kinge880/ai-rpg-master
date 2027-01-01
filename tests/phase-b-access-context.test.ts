@@ -596,6 +596,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'coordinatorActiveGenerations', // indexado por campaignId
       'cacheInvalidationListeners',
       'scenes', // indexado por campaignId, limpo por clearCampaignRuntimeState
+      'revertibleTurns', // indexado por campaignId, limpo por TurnHistory.forget
       'playedTurns', // indexado por campaignId
       'themeVotes', // indexado por campaignId
       'explorationActed', // indexado por campaignId

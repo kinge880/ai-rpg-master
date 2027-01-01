@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { CampaignSummaryInfo, PlayMode, StoryTemplate } from '@rpg/shared';
 import { STORY_GENRES } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
+import { seedQuests } from '../play/quests.js';
 import type { StoryStore } from './storyStore.js';
 
 /** Cria uma mesa pronta para jogar a partir de uma história da biblioteca. */
@@ -27,12 +28,12 @@ export function startStory(
     phase: solo ? 'active' : 'char_creation',
     currentScene: story.openingScene,
     atmosphere: story.tone,
-    objectives: story.objectives,
     suggestedActions: story.suggestedActions,
     sceneImagePrompt: story.imagePrompt || undefined,
     sceneImageUrl: story.coverImageUrl,
   });
 
+  seedQuests(db, campaign.id, story.objectives);
   db.updateCampaignSecrets(campaign.id, { worldBible: story.worldBible });
 
   if (story.mapNodes.length > 0) {

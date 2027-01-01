@@ -51,8 +51,14 @@ export function useSyncedScene(live: CampaignPublicState | null): { state: Campa
       show(live);
       return;
     }
-    if (!narration || narration.id === latestNarration(before)?.id) {
-      if (!job.current) show(live);
+    // Sem narração nova. Se a cena foi desfeita, a anterior volta a ser a última e não deve ser lida de novo.
+    if (!narration || before.events.some((e) => e.id === narration.id)) {
+      job.current?.voice?.discard();
+      job.current = undefined;
+      setPreparing(false);
+      const { speakingId } = audioManager.getState();
+      if (speakingId && before.events.some((e) => e.id === speakingId) && !live.events.some((e) => e.id === speakingId)) audioManager.stop();
+      show(live);
       return;
     }
     if (job.current?.narrationId === narration.id) return;

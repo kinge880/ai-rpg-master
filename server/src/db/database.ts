@@ -24,6 +24,8 @@ import type {
   VoiceProviderName,
   WorldMapState,
   PlayMode,
+  GmNote,
+  Quest,
 } from '@rpg/shared';
 import { AUTO_NARRATOR, AUTO_VOICE } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
@@ -106,6 +108,8 @@ interface CampaignSettings {
   playMode?: PlayMode;
   visualStyle?: string;
   visualCanon?: VisualCanon;
+  quests?: Quest[];
+  gmNotes?: GmNote[];
 }
 
 export interface PlayerRecord extends Player {
@@ -537,6 +541,22 @@ export class GameDatabase {
 
   public saveVisualCanon(campaignId: string, visualCanon: VisualCanon): void {
     this.saveCampaignSettings(assertCampaignId(campaignId), { visualCanon });
+  }
+
+  public getQuests(campaignId: string): Quest[] {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).quests ?? [];
+  }
+
+  public saveQuests(campaignId: string, quests: Quest[]): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { quests });
+  }
+
+  public getGmNotes(campaignId: string): GmNote[] {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).gmNotes ?? [];
+  }
+
+  public saveGmNotes(campaignId: string, gmNotes: GmNote[]): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { gmNotes });
   }
 
   public getLatestPublicNarrationId(campaignId: string): string | undefined {

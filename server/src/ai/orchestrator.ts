@@ -50,7 +50,7 @@ export function extractSuggestedActionsFromText(text: string): string[] {
   return candidates.slice(0, 3);
 }
 
-const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
+const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'update_quest', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
 
 /** Só organizam os bastidores: a narração que vem junto com elas não depende da resposta. */
 const BACKSTAGE_TOOLS = new Set([

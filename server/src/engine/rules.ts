@@ -8,6 +8,7 @@ import {
   ATTR_SCORE_MIN,
   CONDITION_RULES,
   POINT_BUY_TOTAL,
+  ATTRIBUTE_POINTS_PER_LEVEL,
   scoreToModifier,
 } from '@rpg/shared';
 
@@ -279,6 +280,7 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
   let hpCurrent = character.hpCurrent;
   let peMax = character.peMax;
   let peCurrent = character.peCurrent;
+  let attributePoints = character.attributePoints ?? 0;
   let leveledUp = false;
 
   while (xp >= level * 100) {
@@ -288,6 +290,7 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
     hpCurrent += 4;
     peMax += 2;
     peCurrent += 2;
+    attributePoints += ATTRIBUTE_POINTS_PER_LEVEL;
     leveledUp = true;
   }
 
@@ -301,6 +304,7 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
       hpCurrent,
       peMax,
       peCurrent,
+      ...(attributePoints ? { attributePoints } : {}),
     },
   };
 }

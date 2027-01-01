@@ -1,4 +1,4 @@
-import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall, AIToolDefinition } from '../types.js';
+import { requestSignal, type AIGenerateParams, type AIGenerateResult, type AIProvider, type AIToolCall } from '../types.js';
 import type { GameDatabase } from '../../db/database.js';
 
 const NVIDIA_MODEL_ALIASES: Record<string, string> = {
@@ -31,13 +31,7 @@ export class RotatingNvidiaProvider implements AIProvider {
     private baseUrl = 'https://integrate.api.nvidia.com/v1'
   ) {}
 
-  async generate(params: {
-    model: string;
-    messages: AIMessage[];
-    tools?: AIToolDefinition[];
-    temperature?: number;
-    toolChoice?: string;
-  }): Promise<AIGenerateResult> {
+  async generate(params: AIGenerateParams): Promise<AIGenerateResult> {
     const allActive = this.db.listKeyPool('nvidia').filter((k) => k.active);
     if (allActive.length === 0) {
       throw new Error(
@@ -121,6 +115,7 @@ export class RotatingNvidiaProvider implements AIProvider {
               Authorization: `Bearer ${candidate.apiKey}`,
             },
             body: JSON.stringify(body),
+            signal: requestSignal(params.signal),
           });
         let res = await send();
         // Nem todo modelo aceita ferramenta obrigatória: repete com 'auto' em vez de punir a chave.
@@ -176,6 +171,8 @@ export class RotatingNvidiaProvider implements AIProvider {
           this.db.recordKeyFailure(candidate.id, { error: lastError, cooldownSeconds: 30 });
         }
       } catch (err) {
+        // O prazo da cena acabou: a culpa não é da chave, e ninguém mais espera por esta resposta.
+        if (params.signal?.aborted) throw err;
         lastError = err instanceof Error ? err.message : String(err);
         this.db.recordKeyFailure(candidate.id, { error: lastError, cooldownSeconds: 30 });
       }

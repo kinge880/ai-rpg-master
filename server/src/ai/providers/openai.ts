@@ -1,17 +1,11 @@
-import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall, AIToolDefinition } from '../types.js';
+import { requestSignal, type AIGenerateParams, type AIGenerateResult, type AIProvider, type AIToolCall } from '../types.js';
 
 export class OpenAIProvider implements AIProvider {
   public name = 'openai';
 
   constructor(private apiKey: string, private baseUrl = 'https://api.openai.com/v1') {}
 
-  async generate(params: {
-    model: string;
-    messages: AIMessage[];
-    tools?: AIToolDefinition[];
-    temperature?: number;
-    toolChoice?: string;
-  }): Promise<AIGenerateResult> {
+  async generate(params: AIGenerateParams): Promise<AIGenerateResult> {
     const cleanBase = this.baseUrl.replace(/\/+$/, '');
     const formattedMessages = params.messages.map((m) => {
       if (m.role === 'tool') {
@@ -58,17 +52,26 @@ export class OpenAIProvider implements AIProvider {
         : 'auto';
     }
 
-    const res = await fetch(`${cleanBase}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.apiKey}`,
-      },
-      body: JSON.stringify(body),
-    });
+    const send = () =>
+      fetch(`${cleanBase}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: requestSignal(params.signal),
+      });
+    let res = await send();
+    let errText = res.ok ? '' : await res.text();
+    // Modelos de raciocínio só aceitam a temperatura padrão.
+    if (res.status === 400 && /temperature/i.test(errText)) {
+      delete body.temperature;
+      res = await send();
+      errText = res.ok ? '' : await res.text();
+    }
 
     if (!res.ok) {
-      const errText = await res.text();
       throw new Error(`OpenAI API error (${res.status}): ${errText}`);
     }
 

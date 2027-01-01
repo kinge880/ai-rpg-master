@@ -650,6 +650,9 @@ export async function executeGMTool(
           failed: true,
         };
       }
+      if (world.partyDown(campaignId)) {
+        return { output: 'Operação rejeitada: o grupo inteiro está caído. Conte o que vem depois, sem abrir outra luta.', stateChanged: false, failed: true };
+      }
       const enemies = Array.isArray(args.enemies) && args.enemies.length > 0
         ? (args.enemies as EnemySetup[]).map(
             (e) => ({ ...e, name: String(e?.name || 'Inimigo') })

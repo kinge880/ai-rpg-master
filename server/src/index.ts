@@ -6,21 +6,21 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
-import cors from '@fastify/cors';
+import compress from '@fastify/compress';
 import fastifyStatic from '@fastify/static';
 import { Server as SocketIOServer } from 'socket.io';
 import { GameDatabase } from './db/database.js';
 import { WorldManager } from './world/worldManager.js';
 import { AIOrchestrator } from './ai/orchestrator.js';
 import { RoomManager } from './rooms/roomManager.js';
-import { OutsideAccess } from './net/outsideAccess.js';
+import { cameFromOutside, OutsideAccess } from './net/outsideAccess.js';
 import { createLocalHttps } from './net/localHttps.js';
 import { getLanIp, registerApiRoutes } from './routes/api.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { StoryStore } from './library/storyStore.js';
 import { ImageGenerator } from './media/imageGenerator.js';
 import { isLocalVoiceInstalled, startLocalVoice } from './media/localVoice.js';
-import { resolveAdminToken } from './auth/adminAuth.js';
+import { HostGate, isForeignPage, resolveAdminToken } from './auth/adminAuth.js';
 import { WikiEngine } from './wiki/wikiEngine.js';
 
 export interface AppServerInstance {
@@ -47,11 +47,15 @@ export async function createAppServer(options?: {
   wikiDir?: string;
 }): Promise<AppServerInstance> {
   const port = options?.port ?? Number(process.env.PORT || 3000);
-  const adminToken = resolveAdminToken(options?.adminToken);
-  const fastify = Fastify({ logger: false });
-  await fastify.register(cors, { origin: true });
-
   const db = new GameDatabase(options?.dbPath);
+  const adminToken = resolveAdminToken(options?.adminToken, db.dbPath === ':memory:' ? undefined : path.dirname(db.dbPath));
+  const gate = new HostGate(adminToken, options?.requireLocalAdminAuth);
+  const fastify = Fastify({ logger: false });
+  await fastify.register(compress, { encodings: ['gzip'] });
+  fastify.addHook('onRequest', async (req, reply) => {
+    if (!cameFromOutside(req.headers) && isForeignPage(req.headers)) return reply.code(403).send({ error: 'Pedido recusado: veio de outro site.' });
+  });
+
   const world = new WorldManager(db);
   const imageGen = new ImageGenerator();
   const wikiBaseDir =
@@ -61,7 +65,9 @@ export async function createAppServer(options?: {
   wiki?.ensureBaseRules();
 
   const io = new SocketIOServer(fastify.server, {
-    cors: { origin: '*' },
+    // Sem isto, cada aparelho recebe o estado inteiro da mesa por extenso a cada ação.
+    perMessageDeflate: { threshold: 1024 },
+    allowRequest: (req, done) => done(null, cameFromOutside(req.headers) || !isForeignPage(req.headers)),
   });
 
   let rooms: RoomManager;
@@ -76,16 +82,14 @@ export async function createAppServer(options?: {
   );
 
   rooms = new RoomManager(io, db, world, ai, imageGen, {
-    adminToken,
-    requireLocalAdminAuth: options?.requireLocalAdminAuth,
+    gate,
   });
   const secure: { port?: number; server?: https.Server } = {};
   const outside = new OutsideAccess(fastify, (server) => void io.attach(server));
   registerApiRoutes(fastify, db, world, rooms, port, imageGen, ai, {
-    adminToken,
+    gate,
     securePort: () => secure.port,
     outside,
-    requireLocalAdminAuth: options?.requireLocalAdminAuth,
     wiki,
   });
 
@@ -181,6 +185,10 @@ if (isDirectRun) {
   const envVars = loadDotEnv();
   const port = Number(process.env.PORT || 3000);
   createAppServer({ port }).then(async (app) => {
+    // Último recurso: uma falha que ninguém tratou vira registro, e as mesas continuam abertas.
+    process.on('unhandledRejection', (err) => console.error('[Servidor] Falha não tratada:', err));
+    process.on('uncaughtException', (err) => console.error('[Servidor] Falha não tratada:', err));
+
     // Sync .env AI & image settings into SQLite config if provided
     const cfgUpdates: Record<string, string> = {};
     if (envVars.DEFAULT_AI_PROVIDER) cfgUpdates.defaultProvider = envVars.DEFAULT_AI_PROVIDER;
@@ -280,10 +288,14 @@ if (isDirectRun) {
     console.log(`  IA Ativa: ${activeCfg.defaultProvider.toUpperCase()} (${activeCfg.masterModel})`);
     console.log(`  Imagens:  ${activeCfg.imageProvider.toUpperCase()}`);
     console.log(`  Painel do Anfitrião (PC):  http://localhost:${port}/admin`);
+    console.log(`  PIN do anfitrião:          ${app.adminToken} (só em outro aparelho)`);
     console.log(`  Biblioteca de Histórias:   http://localhost:${port}/`);
     console.log(`  Acesso Celulares (Wi-Fi):  http://${lanIp}:${port}`);
     console.log(`  Tela da TV:                http://${lanIp}:${port}/tv`);
     if (secure) console.log(`  Microfone no celular:      https://${lanIp}:${securePort} (aviso de segurança na primeira vez)`);
     console.log('==================================================\n');
+  }).catch((err: NodeJS.ErrnoException) => {
+    console.error(err.code === 'EADDRINUSE' ? `A porta ${port} já está em uso. Feche o outro servidor ou mude PORT no arquivo .env.` : err);
+    process.exit(1);
   });
 }

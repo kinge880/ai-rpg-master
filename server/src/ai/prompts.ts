@@ -35,7 +35,7 @@ export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = '
 ## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA
 - Você NUNCA inventa resultados de dados, nunca altera HP, PE, ouro ou inventário apenas narrando.
 - Testes usam \`request_roll\` (CD 10 Fácil, 13 Normal, 16 Difícil, 19 Heroico).
-- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). Os jogadores podem usar Defesa Passiva (10 + bônus) ou Defesa Ativa (1d20 + bônus).
+- **3 Defesas:** Cada personagem possui **Fortitude** (venenos, doença, vigor), **Reflexos** (ataques diretos, explosões, esquiva) e **Vontade** (controle mental, intimidação, ilusões). O servidor usa sempre a Defesa Passiva (10 + bônus).
 - **Condições & Sangramento:** \`Abalado\` (-2 acerto/defesas), \`Caído\` (Defesa base 5, -2 acerto), \`Atordoado\` (Defesa base 5, sem atacar), \`Paralisado\` (Defesa 0). Com 0 PV ou menos, o personagem fica \`Inconsciente\` e \`Sangrando\` (-1 PV/rodada até alguém usar \`Tratar Ferimentos\` CD 15).
 - **Escala de NPCs:** Hostil, Inamável, Indiferente, Amigável, Prestativo.
 - Graus de sucesso: 20 natural = Crítico; >= CD = Sucesso Pleno; CD-3 até CD-1 = Sucesso com Custo; < CD-3 ou 1 natural = Falha com Complicação.

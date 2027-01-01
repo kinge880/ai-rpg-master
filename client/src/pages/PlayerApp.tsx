@@ -28,6 +28,10 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
   const room = useRequest(`room:${code}`, () => api<RoomStoryInfo>(`/api/rooms/${encodeURIComponent(code)}/story`));
   const game = useGameSocket({ campaignId: room.data?.campaignId, playerToken: token || undefined });
 
+  const [newHero, setNewHero] = useState(false);
+  const heroId = game.state?.myCharacter?.id;
+  useEffect(() => setNewHero(false), [heroId]);
+
   useEffect(() => {
     if (game.state) trackPlay(game.state);
   }, [game.state]);
@@ -61,6 +65,16 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
     );
   }
 
+  if (game.closed) {
+    return (
+      <div className="mx-auto max-w-md px-5 py-20">
+        <h1 className="text-4xl">Esta mesa foi encerrada</h1>
+        <p className="mt-4 text-slate-300">{game.closed}</p>
+        <Link to="/" className="btn btn-primary mt-5">Ir para o início</Link>
+      </div>
+    );
+  }
+
   if (!game.state) {
     return (
       <div className="grid min-h-dvh place-items-center px-6 text-center" role="status">
@@ -73,8 +87,17 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
   }
 
   const leave = () => navigate('/mesas');
-  if (!game.state.myCharacter) {
-    return <PlayerSetup campaign={game.state.campaign} room={room.data} onCreate={game.createCharacter} onLeave={leave} />;
+  if (!game.state.myCharacter || newHero) {
+    return (
+      <PlayerSetup
+        campaign={game.state.campaign}
+        room={room.data}
+        taken={game.state.characters.map((c) => c.name)}
+        error={game.errorMsg}
+        onCreate={game.createCharacter}
+        onLeave={newHero ? () => setNewHero(false) : leave}
+      />
+    );
   }
   return (
     <PlayTable
@@ -86,6 +109,7 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
       errorMsg={game.errorMsg}
       actions={game}
       onLeave={leave}
+      onNewHero={() => setNewHero(true)}
     />
   );
 };

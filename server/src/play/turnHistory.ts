@@ -20,7 +20,7 @@ const statements = (sql: GameDatabase['db']) => ({
     write: sql.prepare('INSERT INTO campaign_secrets (campaign_id, world_bible, narrative_plan_json) VALUES (:campaign_id, :world_bible, :narrative_plan_json)'),
   },
   characters: {
-    read: sql.prepare('SELECT * FROM characters WHERE campaign_id = ?'),
+    read: sql.prepare('SELECT * FROM characters WHERE campaign_id = ? ORDER BY rowid'),
     clear: sql.prepare('DELETE FROM characters WHERE campaign_id = ?'),
     write: sql.prepare('INSERT INTO characters (id, campaign_id, player_id, data_json) VALUES (:id, :campaign_id, :player_id, :data_json)'),
   },

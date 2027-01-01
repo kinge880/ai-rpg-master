@@ -30,7 +30,7 @@ import type {
   StoryEnding,
   AbsenceState,
 } from '@rpg/shared';
-import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR, isCompanion, newCompanionId } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, LOCAL_NARRATOR, currentClaudeModel, isCompanion, newCompanionId } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 import {
   assertCampaignId,
@@ -118,6 +118,8 @@ interface CampaignSettings {
   ending?: StoryEnding;
   absence?: AbsenceState;
   bookMarks?: BookMark[];
+  /** Quando a mesa trocou de história: o que veio antes fica no livro, mas não chega mais ao Mestre. */
+  storySince?: string;
 }
 
 /** Ponto do livro da campanha: capítulo novo depois de um evento, ou a imagem de uma narração. */
@@ -193,6 +195,8 @@ export class GameDatabase {
     this.db.exec(
       'CREATE TABLE IF NOT EXISTS campaign_settings (campaign_id TEXT PRIMARY KEY REFERENCES campaigns(id) ON DELETE CASCADE, data_json TEXT NOT NULL)'
     );
+    // Ninguém está conectado a um servidor que acabou de ligar; depois de uma queda, o banco ainda diria que sim.
+    this.db.exec('UPDATE players SET online = 0');
   }
 
   // --- App Config ---
@@ -205,8 +209,8 @@ export class GameDatabase {
     }
     return {
       defaultProvider: (map.defaultProvider as AIProviderName) || 'mock',
-      masterModel: map.masterModel || 'gemini-3.5-flash-lite',
-      fastModel: map.fastModel || 'gemini-3.5-flash-lite',
+      masterModel: currentClaudeModel(map.masterModel) || 'gemini-3.5-flash-lite',
+      fastModel: currentClaudeModel(map.fastModel) || 'gemini-3.5-flash-lite',
       openaiBaseUrl: map.openaiBaseUrl || 'https://api.openai.com/v1',
       nvidiaBaseUrl: map.nvidiaBaseUrl || 'https://integrate.api.nvidia.com/v1',
       openaiKey: map.openaiKey || '',
@@ -828,6 +832,10 @@ export class GameDatabase {
       .run(character.id, cid, character.playerId, JSON.stringify(character));
   }
 
+  public deleteCharacter(campaignId: string, id: string): void {
+    this.db.prepare('DELETE FROM characters WHERE campaign_id = ? AND id = ?').run(assertCampaignId(campaignId), id);
+  }
+
   public getCharacterByPlayerId(campaignId: string, playerId: string): Character | undefined {
     const cid = assertCampaignId(campaignId);
     const row = this.db
@@ -848,7 +856,7 @@ export class GameDatabase {
 
   public listCharacters(campaignId: string): Character[] {
     const cid = assertCampaignId(campaignId);
-    const rows = this.db.prepare('SELECT data_json FROM characters WHERE campaign_id = ?').all(cid);
+    const rows = this.db.prepare('SELECT data_json FROM characters WHERE campaign_id = ? ORDER BY rowid').all(cid);
     return rows.map((row) => JSON.parse(toPlain<{ data_json: string }>(row).data_json) as Character);
   }
 
@@ -1015,6 +1023,30 @@ export class GameDatabase {
       .reverse();
   }
 
+  /** Eventos da história atual: depois de uma troca, a anterior não conta. */
+  public listStoryEvents(campaignId: string, limit = 100): GameEvent[] {
+    const since = this.getCampaignSettings(assertCampaignId(campaignId)).storySince;
+    const events = this.listEvents(campaignId, limit);
+    return since ? events.filter((e) => e.createdAt >= since) : events;
+  }
+
+  /** Apaga o que pertence só à história atual. Personagens, notas, crônica e livro ficam. */
+  public clearStory(campaignId: string, since: string): void {
+    const cid = assertCampaignId(campaignId);
+    this.runInTransaction(cid, () => {
+      this.db.prepare('UPDATE campaign_memories SET supersedes_id = NULL WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM campaign_memories WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM memory_summaries WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM entities WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM combats WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM tactical_maps WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM dice_requests WHERE campaign_id = ?').run(cid);
+      this.db.prepare('DELETE FROM campaign_secrets WHERE campaign_id = ?').run(cid);
+      const { characters } = this.getVisualCanon(cid);
+      this.saveCampaignSettings(cid, { quests: [], worldFacts: [], ending: undefined, visualCanon: { characters, places: {}, others: {} }, storySince: since });
+    });
+  }
+
   public countEvents(campaignId: string): number {
     const row = this.db
       .prepare('SELECT COUNT(*) as cnt FROM events WHERE campaign_id = ?')
@@ -1039,9 +1071,9 @@ export class GameDatabase {
   public countPublicEventsSinceSummary(campaignId: string): number {
     const row = this.db
       .prepare(
-        "SELECT COUNT(*) AS total FROM events WHERE campaign_id = ? AND visibility = 'public' AND created_at > COALESCE((SELECT MAX(created_at) FROM memory_summaries WHERE campaign_id = ?), '')"
+        "SELECT COUNT(*) AS total FROM events WHERE campaign_id = ? AND visibility = 'public' AND created_at > MAX(?, COALESCE((SELECT MAX(created_at) FROM memory_summaries WHERE campaign_id = ?), ''))"
       )
-      .get(campaignId, campaignId);
+      .get(campaignId, this.getCampaignSettings(campaignId).storySince ?? '', campaignId);
     return toPlain<{ total: number }>(row).total;
   }
 
@@ -1257,6 +1289,11 @@ export class GameDatabase {
     try {
       const clauses = ['campaign_memories_fts MATCH ?', 'f.campaign_id = ?', 'm.campaign_id = ?'];
       const params: Array<string | number> = [ftsQuery, cid, cid];
+      const since = this.getCampaignSettings(cid).storySince;
+      if (since) {
+        clauses.push('e.created_at >= ?');
+        params.push(since);
+      }
 
       if (accessContext) {
         if (accessContext.principal.type === 'anonymous') {

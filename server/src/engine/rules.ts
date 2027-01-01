@@ -277,6 +277,8 @@ export function applyPeChange(character: Character, delta: number): Character {
 }
 
 export function applyXpChange(character: Character, xpDelta: number): { character: Character; leveledUp: boolean } {
+  // Quem morreu não aprende mais nada, e um nível novo não pode trazê-lo de volta.
+  if (character.conditions.includes('Morto')) return { character, leveledUp: false };
   let xp = Math.max(0, character.xp + xpDelta);
   let level = character.level;
   let hpMax = character.hpMax;
@@ -299,10 +301,15 @@ export function applyXpChange(character: Character, xpDelta: number): { characte
     leveledUp = true;
   }
 
+  // A vida do nível novo pode levantar quem estava caído.
+  const woke = leveledUp && character.hpCurrent <= 0 && hpCurrent > 0;
+  const conditions = woke ? character.conditions.filter((c) => c !== 'Inconsciente' && c !== 'Sangrando') : character.conditions;
+
   return {
     leveledUp,
     character: {
       ...character,
+      conditions,
       xp,
       level,
       hpMax,

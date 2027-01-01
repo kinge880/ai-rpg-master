@@ -145,18 +145,26 @@ export class AIOrchestrator {
   ): Promise<ReturnType<AIProvider['generate']>> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
+      const request = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
       try {
         return await Promise.race([
-          provider.generate(req),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`Timeout da IA após ${timeoutMs}ms`)), timeoutMs)
-          ),
+          provider.generate({ ...req, signal: request.signal }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(new Error(`Timeout da IA após ${timeoutMs}ms`));
+              // Sem cancelar, o pedido vencido seguiria gastando cota junto com o novo.
+              request.abort();
+            }, timeoutMs);
+          }),
         ]);
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
         const isTransient = /timeout|429|503|econnreset|fetch failed/i.test(msg);
         if (!isTransient || attempt === 1) throw err;
+      } finally {
+        clearTimeout(timer);
       }
     }
     throw lastErr;
@@ -203,7 +211,7 @@ export class AIOrchestrator {
    * um turno público que não conhece os segredos. `secretPlayerId` continua um turno privado (ex.: após um teste).
    */
   public async runGMTurn(campaignId: string, promptHint?: string, secretPlayerId?: string): Promise<GMTurnResult> {
-    const recent = this.db.listEvents(campaignId, 200);
+    const recent = this.db.listStoryEvents(campaignId, 200);
     const lastIndex = (match: (e: GameEvent) => boolean) => {
       for (let i = recent.length - 1; i >= 0; i--) if (match(recent[i])) return i;
       return -1;
@@ -403,6 +411,7 @@ export class AIOrchestrator {
             role: 'assistant',
             content: res.text || '',
             toolCalls: res.toolCalls,
+            raw: res.raw,
           });
 
           if (res.text.trim()) draftNarration = res.text;
@@ -497,6 +506,7 @@ export class AIOrchestrator {
           {
             model,
             messages: [...messages, { role: 'user', content: 'Narre agora o resultado final da cena, sem chamar ferramentas.' }],
+            historyTools: turnTools,
             temperature: 0.7,
           },
           20000
@@ -562,7 +572,7 @@ export class AIOrchestrator {
               });
               const rewriteRes = await this.generateWithTimeout(
                 provider,
-                { model, messages, temperature: 0.4 },
+                { model, messages, historyTools: turnTools, temperature: 0.4 },
                 20000
               );
               if (rewriteRes.text.trim()) {
@@ -683,6 +693,7 @@ export class AIOrchestrator {
                   }\nReescreva a narração inteira respeitando exatamente esses resultados, sem linguagem técnica e sem acrescentar novos ferimentos, pagamentos ou itens.`,
                 },
               ],
+              historyTools: turnTools,
               temperature: 0.4,
             },
             20000
@@ -727,11 +738,11 @@ export class AIOrchestrator {
       ];
 
       const declaredActions = this.db
-        .listEvents(campaignId, 40)
+        .listStoryEvents(campaignId, 40)
         .filter((e) => e.type === 'player_action' && (e.visibility === 'public' || e.targetPlayerId === audience.targetPlayerId))
         .map((e) => e.content);
 
-      const recentForRolls = this.db.listEvents(campaignId, 40);
+      const recentForRolls = this.db.listStoryEvents(campaignId, 40);
       const sinceNarration = recentForRolls.slice(recentForRolls.map((e) => e.type).lastIndexOf('narration') + 1);
       const rolledAttacks = sinceNarration.filter((e) => e.metadata?.attack || e.metadata?.ability).map((e) => String(e.metadata?.ability ?? e.metadata?.reason ?? ''));
       let evalResult = evaluateGMResponse({
@@ -767,6 +778,7 @@ export class AIOrchestrator {
             {
               model,
               messages,
+              historyTools: turnTools,
               temperature: 0.4,
             },
             20000
@@ -899,7 +911,7 @@ export class AIOrchestrator {
     const cfg = this.db.getInternalAIConfig();
     const { provider, providerName } = this.resolveProvider();
     const model = cfg.fastModel || cfg.masterModel || 'gemini-3.5-flash-lite';
-    const recent = this.db.listEvents(campaignId, 30).filter((e) => e.visibility === 'public');
+    const recent = this.db.listStoryEvents(campaignId, 30).filter((e) => e.visibility === 'public');
     if (recent.length < 4) return;
 
     const started = Date.now();

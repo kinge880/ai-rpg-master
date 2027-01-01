@@ -9,7 +9,7 @@ import type {
   VoiceProviderName,
 } from '@rpg/shared';
 import { Activity, Cpu, Image as ImageIcon, Plus, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react';
-import { AUTO_NARRATOR, AUTO_VOICE, NARRATORS } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE, CLAUDE_FAST, CLAUDE_MASTER, NARRATORS } from '@rpg/shared';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 import { hostFetch } from '../lib/api';
 
@@ -150,8 +150,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
         fast: 'nvidia/nemotron-3.5-lightning-30b-a3b',
       },
       anthropic: {
-        master: 'claude-sonnet-4-5-20250929',
-        fast: 'claude-3-5-haiku-latest',
+        master: CLAUDE_MASTER,
+        fast: CLAUDE_FAST,
       },
       gemini: {
         master: 'gemini-3.5-flash-lite',
@@ -413,11 +413,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               )}
                               {activeProvider === 'anthropic' && (
                                 <>
-                                  <option value="claude-sonnet-4-5-20250929">claude-sonnet-4-5 (Recomendado)</option>
-                                  <option value="claude-3-7-sonnet-latest">claude-3-7-sonnet-latest</option>
-                                  <option value="claude-3-5-sonnet-latest">claude-3-5-sonnet-latest</option>
-                                  <option value="claude-opus-4-1-20250805">claude-opus-4-1 (Máxima Criatividade)</option>
-                                  <option value="claude-3-5-haiku-latest">claude-3-5-haiku-latest</option>
+                                  <option value={CLAUDE_MASTER}>{CLAUDE_MASTER} (Recomendado)</option>
+                                  <option value="claude-opus-5-6">claude-opus-5-6 (Máxima Criatividade)</option>
+                                  <option value={CLAUDE_FAST}>{CLAUDE_FAST} (Mais barato)</option>
                                 </>
                               )}
                               {activeProvider === 'gemini' && (
@@ -474,8 +472,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                               )}
                               {activeProvider === 'anthropic' && (
                                 <>
-                                  <option value="claude-3-5-haiku-latest">claude-3-5-haiku-latest</option>
-                                  <option value="claude-sonnet-4-5-20250929">claude-sonnet-4-5</option>
+                                  <option value={CLAUDE_FAST}>{CLAUDE_FAST}</option>
+                                  <option value={CLAUDE_MASTER}>{CLAUDE_MASTER}</option>
                                 </>
                               )}
                               {activeProvider === 'gemini' && (

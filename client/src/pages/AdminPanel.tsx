@@ -82,6 +82,8 @@ export const AdminPanel: React.FC = () => {
     section === 'bastidores' && selected ? api<AdminXRayState>(`/api/admin/campaigns/${selected.id}/xray`) : undefined
   );
 
+  const pin = useRequest(`pin:${section === 'config'}`, async () => (section === 'config' ? api<{ pin?: string }>('/api/admin/auth/pin') : undefined));
+
   const lastEventId = state?.events[state.events.length - 1]?.id;
   useEffect(() => {
     if (section === 'bastidores' && xray.data) xray.reload();
@@ -326,6 +328,7 @@ export const AdminPanel: React.FC = () => {
         {host.data && section === 'config' && (
           <>
             <h1 className="mb-6 text-5xl">Configurações</h1>
+            {pin.data?.pin && <p className="mb-6 text-slate-300">Para abrir este painel em outro aparelho da casa, use o PIN <strong className="font-display text-xl tracking-widest text-lamp select-all">{pin.data.pin}</strong>. Ele só aparece neste computador.</p>}
             <SettingsPanel onSaved={setConfig} showBanner={say} />
           </>
         )}

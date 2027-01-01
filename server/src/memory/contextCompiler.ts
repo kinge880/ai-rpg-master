@@ -132,7 +132,7 @@ export function compileGMContext(
   const summaries = db.listMemorySummaries(campaignId, 3);
   // listEvents retorna em ordem cronológica crescente (mais antigo -> mais novo)
   // Só ações e falas contam para o limite: registros de dados e de ficha não empurram a história para fora.
-  const window = db.listEvents(campaignId, recentLimit * 6).filter((e) => e.metadata?.card !== 'recap');
+  const window = db.listStoryEvents(campaignId, recentLimit * 6).filter((e) => e.metadata?.card !== 'recap');
   let storyCount = 0;
   let start = window.length;
   while (start > 0 && storyCount < recentLimit) {

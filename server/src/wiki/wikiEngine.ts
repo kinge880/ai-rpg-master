@@ -36,6 +36,10 @@ export class WikiEngine {
     return path.join(this.baseDir, 'campanhas', campaignId);
   }
 
+  public removeCampaign(campaignId: string): void {
+    fs.rmSync(this.getCampaignDir(campaignId), { recursive: true, force: true });
+  }
+
   public ensureBaseRules(): void {
     const dir = this.getRulesDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -50,7 +54,7 @@ export class WikiEngine {
 - **Economia de Turno:** 1 Ação Principal, 1 Ação Bônus e 1 Movimento por turno.
 - **Ataque:** \`1d20 + bônus de ataque\` contra a Defesa do alvo (\`10 + DES + Armadura + Postura\`).
 - **Crítico:** 20 natural (ou margem da arma) multiplica os dados de dano da arma.
-- **Posturas:** Agressiva (+2 ataque, -2 defesa), Defensiva (+2 defesa, -2 ataque), Normal (0).
+- **Posturas, por uma rodada:** Defensiva (+2 defesa, -4 ataque), Defesa total (+4 defesa, sem atacar), Normal (0).
 - **Sem arma equipada:** dano desarmado padrão \`1d4\`.
 `,
       'Testes_e_Pericias.md': `# Regras de Testes e Perícias — Crônicas d20 Lite
@@ -107,7 +111,7 @@ export class WikiEngine {
     const worldMap = db.getWorldMap(campaignId);
     const secrets = db.getCampaignSecrets(campaignId);
     const summaries = db.listMemorySummaries(campaignId, 5);
-    const recentEvents = db.listEvents(campaignId, 12);
+    const recentEvents = db.listStoryEvents(campaignId, 12);
 
     const nodeSlugByName = new Map<string, string>();
     const nodeSlugById = new Map<string, string>();
@@ -279,7 +283,7 @@ ${locLinks.join('\n') || '- Nenhum local'}
     const chars = db.listCharacters(campaignId);
     const worldMap = db.getWorldMap(campaignId);
     const combat = db.getCombat(campaignId);
-    const recentEvents = db.listEvents(campaignId, 6);
+    const recentEvents = db.listStoryEvents(campaignId, 6);
 
     const searchHaystack = [
       campaign.currentScene,

@@ -10,6 +10,8 @@ interface ActionCardsProps {
   map: TacticalMapView;
   onAct: (text: string) => void;
   onMove: (x: number, y: number) => void;
+  /** Gasta a vez em defesa total. */
+  onDefend: () => void;
 }
 
 interface Card {
@@ -31,7 +33,7 @@ const squares = (n: number) => (n === 1 ? '1 casa' : `${n} casas`);
  * O que a ficha permite fazer agora, com custo, dano e alcance. Um toque declara a ação.
  * É um atalho: a caixa de texto continua embaixo para qualquer outra ideia.
  */
-export const ActionCards: React.FC<ActionCardsProps> = ({ me, combat, map, onAct, onMove }) => {
+export const ActionCards: React.FC<ActionCardsProps> = ({ me, combat, map, onAct, onMove, onDefend }) => {
   const [picked, setPicked] = useState<string>();
   const [asking, setAsking] = useState<{ title: string; reach: number }>();
   const self = map.tokens.find((t) => t.kind === 'player' && t.id === `char-${me.id}`);
@@ -98,6 +100,7 @@ export const ActionCards: React.FC<ActionCardsProps> = ({ me, combat, map, onAct
     ...(target && weapons.length === 0 ? [{ key: 'punhos', title: 'Punhos', icon: Swords, gain: '1d4 de dano', ...strike(1), act: () => onAct(`Ataco ${target.name}`) }] : []),
     ...me.abilities.map(fromAbility),
     ...me.inventory.filter(isHealingItem).map((i) => healing(i.name, FlaskConical, `Cura${i.quantity > 1 ? `, tem ${i.quantity}` : ''}`)),
+    { key: 'defesa', title: 'Defesa total', icon: Shield, gain: '+4 na defesa', note: 'Gasta a vez', act: onDefend },
   ];
   const cards = offers.map((c) => (c.cost !== undefined && c.cost > me.peCurrent ? { ...c, blocked: true, note: 'Sem energia' } : c));
 

@@ -8,7 +8,7 @@ const TIMEOUT_MS = 12_000;
 /** A mesa ficou horas parada e já tem história suficiente para valer um "anteriormente". */
 export function needsRecap(db: GameDatabase, campaignId: string, now = Date.now()): boolean {
   if (db.getCampaignById(campaignId)?.phase !== 'active') return false;
-  const events = db.listEvents(campaignId, 60);
+  const events = db.listStoryEvents(campaignId, 60);
   const last = events.at(-1);
   return (
     Boolean(last && now - Date.parse(last.createdAt) >= AWAY_MS) &&
@@ -27,7 +27,7 @@ export async function publishRecap(db: GameDatabase, ai: AIOrchestrator, campaig
   const cfg = db.getInternalAIConfig();
   const model = cfg.fastModel || cfg.masterModel;
   const story = db
-    .listEvents(campaignId, 80)
+    .listStoryEvents(campaignId, 80)
     .filter((e) => e.visibility === 'public' && ['narration', 'player_action', 'roll_result', 'state_change'].includes(e.type))
     .slice(-30)
     .map((e) => `${e.actorName ?? 'Mesa'}: ${e.content}`);

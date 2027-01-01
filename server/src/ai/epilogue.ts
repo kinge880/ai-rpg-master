@@ -31,7 +31,7 @@ export async function writeEnding(db: GameDatabase, ai: AIOrchestrator, campaign
   const cfg = db.getInternalAIConfig();
   const model = cfg.masterModel || cfg.fastModel;
   const events = db
-    .listEvents(campaignId, 400)
+    .listStoryEvents(campaignId, 400)
     .filter((e) => e.visibility === 'public' && ['narration', 'player_action', 'state_change'].includes(e.type))
     .slice(-60)
     .map((e) => `${e.actorName ?? 'Mesa'}: ${e.content.slice(0, 700)}`);

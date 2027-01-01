@@ -463,3 +463,48 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
     ],
   },
 ];
+
+/** Estatísticas oficiais (mundo/regras/07) para que um item comprado ou encontrado funcione em combate. */
+export interface EquipmentStats {
+  type: 'weapon' | 'armor';
+  damageDice?: string;
+  critRange?: number;
+  critMultiplier?: number;
+  defenseBonus?: number;
+}
+
+const weapon = (damageDice: string, critRange = 20, critMultiplier = 2): EquipmentStats => ({
+  type: 'weapon',
+  damageDice,
+  critRange,
+  critMultiplier,
+});
+const armor = (defenseBonus: number): EquipmentStats => ({
+  type: 'armor',
+  defenseBonus,
+});
+
+export const EQUIPMENT_CATALOG: Record<string, EquipmentStats> = {
+  'Couro Trabalhado': armor(3),
+  'Armadura de Anéis': armor(4),
+  'Armadura de Aço': armor(5),
+  'Armadura de Talas': armor(6),
+  'Armadura de Batalha': armor(8),
+  'Adaga': weapon('1d4', 19, 2),
+  'Foice': weapon('2d4', 20, 4),
+  'Arco e Flechas de Guerra': weapon('1d8', 20, 3),
+  'Espada Gládios': weapon('1d6', 19, 3),
+  'Espada Longa': weapon('1d8+1', 19, 2),
+  'Espada Katana': weapon('1d10', 19, 2),
+  'Espada Bastarda': weapon('1d10', 19, 2),
+  'Espada Árabe': weapon('2d4', 18, 2),
+  'Garras': weapon('2d4', 20, 3),
+  'Lança': weapon('1d10', 20, 3),
+  'Cajado': weapon('1d6', 20, 2),
+  'Maça': weapon('1d8', 20, 2),
+  'Chicote': weapon('1d6', 20, 3),
+  'Sabre': weapon('1d8', 20, 3),
+  'Machado': weapon('1d10', 20, 3),
+  'Martelo': weapon('1d10', 20, 2),
+  'Montante de Aço': weapon('2d8', 19, 2),
+};

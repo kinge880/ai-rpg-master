@@ -11,6 +11,7 @@ export class GeminiProvider implements AIProvider {
     messages: AIMessage[];
     tools?: AIToolDefinition[];
     temperature?: number;
+    toolChoice?: string;
   }): Promise<AIGenerateResult> {
     const model = params.model || 'gemini-3.5-flash-lite';
     const systemMsg = params.messages.find((m) => m.role === 'system')?.content;
@@ -63,6 +64,11 @@ export class GeminiProvider implements AIProvider {
           })),
         },
       ];
+      if (params.toolChoice) {
+        body.toolConfig = {
+          functionCallingConfig: { mode: 'ANY', allowedFunctionNames: [params.toolChoice] },
+        };
+      }
     }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;

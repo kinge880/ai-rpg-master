@@ -36,6 +36,7 @@ export class RotatingNvidiaProvider implements AIProvider {
     messages: AIMessage[];
     tools?: AIToolDefinition[];
     temperature?: number;
+    toolChoice?: string;
   }): Promise<AIGenerateResult> {
     const allActive = this.db.listKeyPool('nvidia').filter((k) => k.active);
     if (allActive.length === 0) {
@@ -102,7 +103,9 @@ export class RotatingNvidiaProvider implements AIProvider {
         type: 'function',
         function: { name: t.name, description: t.description, parameters: t.parameters },
       }));
-      body.tool_choice = 'auto';
+      body.tool_choice = params.toolChoice
+        ? { type: 'function', function: { name: params.toolChoice } }
+        : 'auto';
     }
 
     let lastError = 'Falha desconhecida no NVIDIA NIM';
@@ -110,14 +113,21 @@ export class RotatingNvidiaProvider implements AIProvider {
     for (let i = 0; i < maxAttempts; i++) {
       const candidate = ordered[i];
       try {
-        const res = await fetch(`${cleanBase}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${candidate.apiKey}`,
-          },
-          body: JSON.stringify(body),
-        });
+        const send = () =>
+          fetch(`${cleanBase}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${candidate.apiKey}`,
+            },
+            body: JSON.stringify(body),
+          });
+        let res = await send();
+        // Nem todo modelo aceita ferramenta obrigatória: repete com 'auto' em vez de punir a chave.
+        if (params.toolChoice && body.tool_choice !== 'auto' && (res.status === 400 || res.status === 422)) {
+          body.tool_choice = 'auto';
+          res = await send();
+        }
 
         if (res.ok) {
           const data = (await res.json()) as {

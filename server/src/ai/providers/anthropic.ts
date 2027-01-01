@@ -10,6 +10,7 @@ export class AnthropicProvider implements AIProvider {
     messages: AIMessage[];
     tools?: AIToolDefinition[];
     temperature?: number;
+    toolChoice?: string;
   }): Promise<AIGenerateResult> {
     const systemMsg = params.messages.find((m) => m.role === 'system')?.content ?? '';
     const formattedMessages: Array<{ role: 'user' | 'assistant'; content: unknown }> = [];
@@ -53,6 +54,7 @@ export class AnthropicProvider implements AIProvider {
         description: t.description,
         input_schema: t.parameters,
       }));
+      if (params.toolChoice) body.tool_choice = { type: 'tool', name: params.toolChoice };
     }
 
     const res = await fetch('https://api.anthropic.com/v1/messages', {

@@ -437,7 +437,7 @@ export class RoomManager {
 
           if (everyoneActed) {
             actedSet.clear();
-            this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+            this.advanceExplorationRound(campaignId);
             this.broadcastStateSync(campaignId);
             if (campaign && campaign.phase !== 'paused') {
               await this.triggerGM(
@@ -517,7 +517,7 @@ export class RoomManager {
 
         if (everyoneActed) {
           actedSet.clear();
-          this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+          this.advanceExplorationRound(campaignId);
           this.broadcastStateSync(campaignId);
           if (campaign && campaign.phase !== 'paused') {
             await this.triggerGM(
@@ -539,7 +539,7 @@ export class RoomManager {
         const combat = this.db.getCombat(campaignId);
         if (combat?.active) return;
         this.explorationActed.get(campaignId)?.clear();
-        this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+        this.advanceExplorationRound(campaignId);
         this.broadcastStateSync(campaignId);
         const campaign = this.db.getCampaignById(campaignId);
         if (campaign && campaign.phase !== 'paused') {
@@ -841,7 +841,7 @@ export class RoomManager {
         const combat = this.db.getCombat(campaignId);
         if (combat?.active) return;
         this.explorationActed.get(campaignId)?.clear();
-        this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+        this.advanceExplorationRound(campaignId);
         this.broadcastStateSync(campaignId);
         await this.triggerGM(
           campaignId,
@@ -984,6 +984,11 @@ export class RoomManager {
         `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`
       );
     }
+  }
+
+  private advanceExplorationRound(campaignId: string): void {
+    this.explorationRoundNum.set(campaignId, (this.explorationRoundNum.get(campaignId) ?? 1) + 1);
+    this.world.applyBleedingRound(campaignId);
   }
 
   private getExplorationRoundState(campaignId: string): ExplorationRoundState | undefined {

@@ -32,5 +32,7 @@ export interface AIProvider {
     messages: AIMessage[];
     tools?: AIToolDefinition[];
     temperature?: number;
+    /** Nome da única ferramenta que o modelo deve chamar nesta requisição. */
+    toolChoice?: string;
   }): Promise<AIGenerateResult>;
 }

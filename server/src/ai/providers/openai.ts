@@ -10,6 +10,7 @@ export class OpenAIProvider implements AIProvider {
     messages: AIMessage[];
     tools?: AIToolDefinition[];
     temperature?: number;
+    toolChoice?: string;
   }): Promise<AIGenerateResult> {
     const cleanBase = this.baseUrl.replace(/\/+$/, '');
     const formattedMessages = params.messages.map((m) => {
@@ -52,7 +53,9 @@ export class OpenAIProvider implements AIProvider {
           parameters: t.parameters,
         },
       }));
-      body.tool_choice = 'auto';
+      body.tool_choice = params.toolChoice
+        ? { type: 'function', function: { name: params.toolChoice } }
+        : 'auto';
     }
 
     const res = await fetch(`${cleanBase}/chat/completions`, {

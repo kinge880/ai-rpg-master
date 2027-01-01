@@ -12,6 +12,13 @@ import { MockGMProvider } from './providers/mock.js';
 import { RotatingNvidiaProvider } from './providers/nvidia.js';
 import { OpenAIProvider } from './providers/openai.js';
 import { GM_TOOLS, executeGMTool, type ToolExecutionRecord } from './tools.js';
+import {
+  LEDGER_TOOL,
+  applyNarratedChanges,
+  buildLedgerMessages,
+  parseLedgerResponse,
+  type LedgerReport,
+} from './stateLedger.js';
 import type { AIMessage, AIProvider } from './types.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
@@ -263,10 +270,27 @@ export class AIOrchestrator {
           });
 
           for (const tc of res.toolCalls) {
-            const execResult = await executeGMTool(this.db, this.world, campaignId, tc.name, tc.arguments, {
-              imageGen: this.imageGen,
-              onMediaReady: () => this.onMediaReady?.(campaignId),
-            });
+            // Pagamento recusado neste turno: o item não pode entrar "de graça" em uma chamada separada.
+            const unpaid =
+              tc.name === 'update_character' &&
+              Boolean(tc.arguments?.addItem) &&
+              toolExecutions.some(
+                (t) =>
+                  !t.committed &&
+                  /insuficiente para gastar/i.test(t.output) &&
+                  this.world.findCharacter(campaignId, String(t.args?.characterName || ''))?.id ===
+                    this.world.findCharacter(campaignId, String(tc.arguments?.characterName || ''))?.id
+              );
+            const execResult = unpaid
+              ? {
+                  output: 'Operação rejeitada: o pagamento foi recusado por saldo insuficiente, então o item não foi entregue.',
+                  stateChanged: false,
+                  failed: true,
+                }
+              : await executeGMTool(this.db, this.world, campaignId, tc.name, tc.arguments, {
+                  imageGen: this.imageGen,
+                  onMediaReady: () => this.onMediaReady?.(campaignId),
+                });
             const isUnauthorized =
               Boolean(execResult.failed) &&
               /rejeitada|não encontrado|não possui|insuficiente|bloqueada|excede/i.test(execResult.output);
@@ -406,6 +430,121 @@ export class AIOrchestrator {
       }
     }
 
+    const neutralNarration = () => {
+      const officialSummary = toolOutputs.filter(Boolean).slice(-3).join(' ');
+      return officialSummary
+        ? `${officialSummary}\n\nO mundo reage exatamente ao que foi validado pela cena. O que vocês fazem agora?`
+        : `A cena em ${camp?.currentScene || 'sua jornada'} permanece sob tensão enquanto o grupo avalia o próximo passo. O que vocês fazem agora?`;
+    };
+
+    // Conferência da ficha: nenhum dano, morte, pagamento ou item narrado é publicado sem registro no servidor
+    const ledgerEnabled =
+      camp?.phase === 'active' && (providerName !== 'mock' || this.customProviders.has(providerName));
+    const ledger: LedgerReport = { status: 'ok', applied: [], mismatches: [] };
+    const reconcile = async (narration: string): Promise<string> => {
+      if (!ledgerEnabled || !narration.trim() || this.db.listCharacters(campaignId).length === 0) return narration;
+      let current = narration;
+      for (let pass = 0; pass < 2; pass++) {
+        const fastModel = cfg.fastModel || model;
+        const started = Date.now();
+        let changes: ReturnType<typeof parseLedgerResponse>;
+        try {
+          const res = await this.generateWithTimeout(
+            provider,
+            {
+              model: fastModel,
+              messages: buildLedgerMessages({
+                narration: current,
+                playerActions: authorizedActions
+                  .filter((e) => e.type === 'player_action')
+                  .map((e) => `${e.actorName || 'Jogador'}: ${e.content}`),
+                characters: this.db.listCharacters(campaignId),
+                executions: toolExecutions,
+              }),
+              tools: [LEDGER_TOOL],
+              toolChoice: LEDGER_TOOL.name,
+              temperature: 0,
+            },
+            12000
+          );
+          this.db.logAIUsage({
+            campaignId,
+            provider: providerName,
+            model: fastModel,
+            role: 'fast',
+            inputTokens: res.inputTokens,
+            outputTokens: res.outputTokens,
+            latencyMs: Date.now() - started,
+          });
+          changes = parseLedgerResponse(res);
+        } catch (err) {
+          this.db.logAIUsage({
+            campaignId,
+            provider: providerName,
+            model: fastModel,
+            role: 'fast',
+            inputTokens: 0,
+            outputTokens: 0,
+            latencyMs: Date.now() - started,
+            error: `Conferência da ficha: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          changes = undefined;
+        }
+        if (!changes) {
+          ledger.status = 'unavailable';
+          return current;
+        }
+        const outcome = await applyNarratedChanges({
+          db: this.db,
+          world: this.world,
+          campaignId,
+          narration: current,
+          changes,
+          executions: toolExecutions,
+        });
+        for (const record of outcome.applied) {
+          toolExecutions.push(record);
+          if (record.committed) {
+            toolsExecuted.push(record.toolName);
+            toolOutputs.push(record.output);
+            ledger.applied.push(record.output);
+          } else {
+            failedTools.push({ tool: record.toolName, output: record.output });
+          }
+        }
+        ledger.mismatches.push(...outcome.mismatches);
+        if (outcome.mismatches.length === 0) return current;
+        if (pass === 1) break;
+        try {
+          const rewrite = await this.generateWithTimeout(
+            provider,
+            {
+              model,
+              messages: [
+                ...messages,
+                { role: 'assistant', content: current },
+                {
+                  role: 'user',
+                  content: `[FICHA OFICIAL DO SERVIDOR]\nA narração afirmou fatos que não aconteceram:\n- ${outcome.mismatches.join('\n- ')}${
+                    ledger.applied.length ? `\nRegistrado na ficha:\n- ${ledger.applied.join('\n- ')}` : ''
+                  }\nReescreva a narração inteira respeitando exatamente esses resultados, sem linguagem técnica e sem acrescentar novos ferimentos, pagamentos ou itens.`,
+                },
+              ],
+              temperature: 0.4,
+            },
+            20000
+          );
+          const text = stripInternalMetaTags(rewrite.text);
+          if (!text) break;
+          current = text;
+        } catch {
+          break;
+        }
+      }
+      return neutralNarration();
+    };
+    finalNarration = await reconcile(finalNarration);
+
     // Avaliador determinístico independente (Narrative-State Consistency) antes de publicar
     if (finalNarration.trim() && (providerName !== 'mock' || this.customProviders.has(providerName))) {
       const secrets = this.db.getCampaignSecrets(campaignId);
@@ -452,7 +591,7 @@ export class AIOrchestrator {
             20000
           );
           if (retryRes.text.trim()) {
-            finalNarration = stripInternalMetaTags(retryRes.text);
+            finalNarration = await reconcile(stripInternalMetaTags(retryRes.text));
             evalResult = evaluateGMResponse({
               narrationText: finalNarration,
               toolsExecuted,
@@ -474,13 +613,10 @@ export class AIOrchestrator {
         }
       }
       if (!evalResult.passed && evalResult.criticalFailure) {
-        const officialSummary = toolOutputs.filter(Boolean).slice(-3).join(' ');
-        finalNarration = officialSummary
-          ? `${officialSummary}\n\nO mundo reage exatamente ao que foi validado pela cena. O que vocês fazem agora?`
-          : `A cena em ${camp?.currentScene || 'sua jornada'} permanece sob tensão enquanto o grupo avalia o próximo passo. O que vocês fazem agora?`;
+        finalNarration = neutralNarration();
         evalResult = { ...evalResult, blockedAndReplaced: true };
       }
-      this.lastConsistencyReports.set(campaignId, evalResult);
+      this.lastConsistencyReports.set(campaignId, ledgerEnabled ? { ...evalResult, ledger } : evalResult);
     }
 
     const cleanNarration = stripInternalMetaTags(finalNarration);

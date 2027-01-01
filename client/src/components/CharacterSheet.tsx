@@ -138,6 +138,16 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
           </div>
         </div>
 
+        {character.hpCurrent <= 0 && (
+          <div role="status" className="mt-3 rounded-xl border border-rose-500/60 bg-rose-950/80 px-3 py-2 text-xs font-semibold text-rose-100">
+            {character.conditions.includes('Morto')
+              ? `${character.name} morreu.`
+              : `${character.name} está inconsciente e morre ao chegar a ${character.deathThreshold} PV.${
+                  character.conditions.includes('Sangrando') ? ' Perde 1 PV por rodada até ser socorrido.' : ''
+                }`}
+          </div>
+        )}
+
         {character.conditions.length > 0 && (
           <div className="flex flex-wrap gap-1.5 mt-3">
             {character.conditions.map((cond) => {

@@ -643,6 +643,24 @@ export class GameDatabase {
     }
   }
 
+  /** Executa gravações relacionadas como uma só: se algo falhar, nada fica salvo. */
+  public runInTransaction<T>(campaignId: string, job: () => T): T {
+    assertCampaignId(campaignId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = job();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // already rolled back
+      }
+      throw err;
+    }
+  }
+
   // --- Characters ---
   public saveCharacter(character: Character): void {
     const cid = assertCampaignId(character.campaignId);

@@ -238,6 +238,15 @@ export async function runAct03(harness, ctx) {
   const codeCtx = buildStructuredGMContextWithTelemetry(app.db, camp.id, app.wiki, { audience: { mode: 'public' } });
   checks.push(makeCheck('A03-03', 'Recupera código KHAR-IX-IV após 220 eventos de distração', codeCtx.messages[0].content.includes('KHAR-IX-IV'), 'engine', `eventsInDb=${codeCtx.telemetry?.discarded.totalEventsInDb}`));
 
+  // A pergunta pública recebe resposta antes do próximo ato; sem isso ela ainda estaria pendente na rodada de Vesper.
+  app.db.addEvent({
+    campaignId: camp.id,
+    type: 'narration',
+    visibility: 'public',
+    actorName: 'Mestre',
+    content: 'Elowen reconhece as runas da entrada.',
+  });
+
   // Visibilidade party presente no contexto público
   checks.push(makeCheck('A03-04', 'Memória party (Juramento da Vigília) incluída ou recuperável em audiência pública', codeCtx.messages[0].content.includes('Juramento da Vigília') || sysContent.includes('Juramento da Vigília'), 'engine', 'party visibility checked'));
 

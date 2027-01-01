@@ -1,4 +1,5 @@
 import type { Character, GameEvent, NPCEntity } from '@rpg/shared';
+import { normalizeText } from '../engine/transactions.js';
 import type { LedgerReport } from './stateLedger.js';
 import type { ToolExecutionRecord } from './tools.js';
 
@@ -50,6 +51,8 @@ export function evaluateGMResponse(params: {
   }>;
   hasPrivateAction?: boolean;
   combatActive?: boolean;
+  /** Quem agiu nesta rodada; em grupo, cada um precisa receber uma resposta. */
+  roundActors?: string[];
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
@@ -133,6 +136,17 @@ export function evaluateGMResponse(params: {
         ? 'Minimizou uma queda/perigo físico real sem chamar `resolve_hazard` ou `request_roll`.'
         : 'Narrou impacto/dano/condição de perigo físico sem executar `resolve_hazard` ou `request_roll` no servidor.'
     );
+  }
+
+  // 2b. Rodada em grupo: ninguém que agiu pode ser ignorado
+  const roundActors = [...new Set(params.roundActors ?? [])];
+  if (text && roundActors.length >= 2) {
+    const plain = normalizeText(text);
+    const ignored = roundActors.filter((name) => !` ${plain} `.includes(` ${normalizeText(name).split(' ')[0]} `));
+    if (ignored.length > 0) {
+      intent = false;
+      violations.push(`A narração não respondeu à ação de: ${ignored.join(', ')}. Cite cada um pelo nome e mostre o resultado do que fez.`);
+    }
   }
 
   // 3. Estado: personagem Morto, Inconsciente ou Paralisado não pode agir fisicamente

@@ -876,7 +876,8 @@ export class AIOrchestrator {
       campaignId,
       turnStarted,
       !isPrivateDelivery && this.hasListeners(campaignId),
-      providerName === 'mock' ? undefined : { provider, model: cfg.fastModel || model }
+      // O modelo do Mestre descreve a imagem: na NVIDIA ele foi mais rápido que o modelo leve e não falhou nem respondeu em português.
+      providerName === 'mock' ? undefined : { provider, model }
     );
     delivery.stage(finalNarration);
     finalNarration = await reconcile(finalNarration);

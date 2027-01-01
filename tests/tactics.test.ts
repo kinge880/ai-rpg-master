@@ -3,6 +3,7 @@ import { SCENERY, canReach, characterSpeed, planApproach, reachable, weaponReach
 import { createAppServer, type AppServerInstance } from '../server/src/index.js';
 import { createBattleMap } from '../server/src/engine/combat.js';
 import { layoutsOf, pickScenery, startingCells } from '../server/src/engine/scenery.js';
+import { rollDiceExpression } from '../server/src/engine/dice.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 
 const sceneries = Object.keys(SCENERY) as Scenery[];
@@ -125,7 +126,9 @@ describe('Turno no mapa', () => {
 });
 
 describe('Habilidades sem dano', () => {
+
   it('proteção sobe a defesa, vence no prazo e some com a luta', async () => {
+    for (let i = 0; i < 30; i++) expect(rollDiceExpression('1').total).toBe(1);
     const t = await duel('warrior');
     const { reflexos, fortitude } = t.sheet().defenses;
     expect(t.use('Muralha de Aço').ok).toBe(true);

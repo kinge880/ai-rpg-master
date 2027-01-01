@@ -6,6 +6,7 @@ import { TacticalMap } from '../components/TacticalMap';
 import { WorldMap } from '../components/WorldMap';
 import { AudioControl, AudioInvite } from '../components/AudioControl';
 import { useSyncedScene } from '../hooks/useSyncedScene';
+import { useTableSound } from '../hooks/useTableSound';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 import { storage } from '../lib/api';
 import { Chronicle } from './Chronicle';
@@ -95,6 +96,7 @@ const Vital: React.FC<{ label: string; value: number; max: number; tone: string;
  */
 export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, lastRoll, errorMsg, actions, onLeave }) => {
   const scene = useSyncedScene(live);
+  useTableSound(scene.state);
   const state = scene.state ?? live;
   // Enquanto a cena termina de carregar, o Mestre continua "escrevendo".
   const gmTyping = writing || scene.preparing;
@@ -387,7 +389,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                   </div>
                 </section>
                 <section>
-                  <h3 className="text-xl">Voz do Mestre</h3>
+                  <h3 className="text-xl">Som</h3>
                   <button
                     type="button"
                     role="switch"
@@ -395,12 +397,15 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                     onClick={() => voice.setEnabled(!voice.enabled)}
                     className="btn btn-quiet mt-3 w-full justify-between"
                   >
-                    Ler cada cena em voz alta
+                    Voz do Mestre e som ambiente
                     <span className="text-lamp">{voice.enabled ? 'Ligado' : 'Desligado'}</span>
                   </button>
                   <p className="mt-1.5 text-sm text-slate-400">É o mesmo botão de som do topo. Vale para todas as suas mesas neste aparelho.</p>
                   <label className="mt-4 flex items-center justify-between gap-4">Volume
                     <input type="range" min={0} max={1} step={0.05} value={voice.volume} onChange={(e) => voice.setVolume(Number(e.target.value))} className="w-40 accent-lamp" />
+                  </label>
+                  <label className="mt-4 flex items-center justify-between gap-4">Som ambiente
+                    <input type="range" min={0} max={1} step={0.05} value={voice.ambience} onChange={(e) => voice.setAmbienceVolume(Number(e.target.value))} className="w-40 accent-lamp" />
                   </label>
                 </section>
                 <section>

@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Mic, MicOff } from 'lucide-react';
+import { api, storage } from '../lib/api';
+import { Dialog } from '../lib/ui';
 
 interface VoiceMicButtonProps {
   onTranscript: (text: string) => void;
@@ -18,12 +20,21 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
+/** A mesma mesa no endereço seguro. A chave do jogador vai depois do #, que nunca sai do aparelho. */
+async function secureAddress(): Promise<string | undefined> {
+  const info = await api<{ secureUrl?: string }>('/api/server-info').catch(() => undefined);
+  if (!info?.secureUrl) return undefined;
+  const code = window.location.pathname.split('/')[2]?.toUpperCase() ?? '';
+  return `${info.secureUrl}${window.location.pathname}#chave=${encodeURIComponent(storage.read(`rpg_token_${code}`))}`;
+}
+
 export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
   onTranscript,
   disabled,
   className = '',
 }) => {
   const [listening, setListening] = useState(false);
+  const [secureLink, setSecureLink] = useState<string>();
   const [hint, setHint] = useState<string | null>(null);
   const recRef = useRef<SpeechRecognitionLike | null>(null);
 
@@ -47,12 +58,12 @@ export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      showHint('Navegador sem suporte a voz direta. Use o microfone do teclado do celular!');
+      showHint('Este navegador não transcreve a fala. Use o microfone do teclado do celular.');
       return;
     }
 
     if (!window.isSecureContext) {
-      showHint('Em HTTP na rede local o navegador bloqueia o mic. Use o microfone do teclado do celular!');
+      void secureAddress().then((link) => (link ? setSecureLink(link) : showHint('O navegador só libera o microfone em endereço seguro. Use o microfone do teclado do celular.')));
       return;
     }
 
@@ -101,6 +112,14 @@ export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
       >
         {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
       </button>
+
+      {secureLink && (
+        <Dialog title="Falar pelo celular" onClose={() => setSecureLink(undefined)}>
+          <p>O navegador só libera o microfone em um endereço seguro. Vamos abrir esta mesma mesa nele, e você continua de onde parou.</p>
+          <p className="mt-3 text-slate-300">Na primeira vez aparece um aviso de segurança, porque o certificado é do próprio computador do anfitrião. Toque em “Avançado” e depois em “Continuar”. No iPhone, “Mostrar detalhes” e “visitar este site”.</p>
+          <a href={secureLink} className="btn btn-primary mt-5 w-full">Abrir o endereço seguro</a>
+        </Dialog>
+      )}
 
       {hint && (
         <div className="absolute bottom-12 right-0 w-60 rounded-xl bg-raised border border-lamp/50 p-2.5 text-xs text-amber-100 shadow-2xl z-50">

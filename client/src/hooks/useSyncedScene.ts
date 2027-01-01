@@ -64,7 +64,7 @@ export function useSyncedScene(live: CampaignPublicState | null): { state: Campa
     if (job.current?.narrationId === narration.id) return;
 
     job.current?.voice?.discard();
-    const voice = audioManager.getState().preference ? audioManager.prepare(narration, { campaignId: live.campaign.id }) : undefined;
+    const voice = audioManager.getState().active ? audioManager.prepare(narration, { campaignId: live.campaign.id }) : undefined;
     const mine = { narrationId: narration.id, voice };
     job.current = mine;
     setPreparing(true);
@@ -78,7 +78,7 @@ export function useSyncedScene(live: CampaignPublicState | null): { state: Campa
       setPreparing(false);
       show(latest.current);
       // O som pode ter sido desligado enquanto a cena carregava.
-      if (voice && audioManager.getState().preference) voice.play({ dropIfLate: true });
+      if (voice && audioManager.getState().active) voice.play({ dropIfLate: true });
       else {
         voice?.discard();
         audioManager.stop();
@@ -92,8 +92,8 @@ export function useSyncedScene(live: CampaignPublicState | null): { state: Campa
   useEffect(() => {
     if (!openingEvent || !shown) return;
     const playOpening = () => {
-      const { preference, status } = audioManager.getState();
-      if (!preference || status !== 'idle' || !firstTimeHearing(openingEvent.id)) return;
+      const { active, status } = audioManager.getState();
+      if (!active || status !== 'idle' || !firstTimeHearing(openingEvent.id)) return;
       audioManager.prepare(openingEvent, { campaignId: shown.campaign.id }).play();
     };
     playOpening();

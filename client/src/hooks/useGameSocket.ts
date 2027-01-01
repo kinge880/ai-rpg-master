@@ -8,6 +8,8 @@ interface UseGameSocketOptions {
   campaignId?: string;
   playerToken?: string;
   admin?: boolean;
+  /** Código da sala quando a tela é a TV, que só assiste. */
+  tvRoom?: string;
 }
 
 export function useGameSocket(opts: UseGameSocketOptions) {
@@ -24,7 +26,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     setLastRoll(null);
     setErrorMsg(null);
     if (!opts.campaignId) return;
-    if (!opts.admin && !opts.playerToken) return;
+    if (!opts.admin && !opts.playerToken && !opts.tvRoom) return;
 
     const socket = io({
       // Função, para a reconexão levar a escolha de som atual.
@@ -32,8 +34,9 @@ export function useGameSocket(opts: UseGameSocketOptions) {
         campaignId: opts.campaignId,
         playerToken: opts.playerToken,
         admin: opts.admin,
+        ...(opts.tvRoom ? { tv: true, roomCode: opts.tvRoom } : {}),
         adminToken: opts.admin ? getHostPin() || undefined : undefined,
-        audioOn: audioManager.getState().preference === true,
+        audioOn: audioManager.getState().active,
       }),
       reconnection: true,
       reconnectionAttempts: Infinity,
@@ -43,9 +46,9 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     socketRef.current = socket;
 
     // O servidor só gera voz, e só espera por ela, se alguém na mesa estiver com o som ligado.
-    let audioOn = audioManager.getState().preference === true;
+    let audioOn = audioManager.getState().active;
     const stopWatchingAudio = audioManager.subscribe(() => {
-      const next = audioManager.getState().preference === true;
+      const next = audioManager.getState().active;
       if (next === audioOn) return;
       audioOn = next;
       if (socket.connected) socket.emit('client:audio', { enabled: next });
@@ -75,7 +78,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [opts.campaignId, opts.playerToken, opts.admin]);
+  }, [opts.campaignId, opts.playerToken, opts.admin, opts.tvRoom]);
 
   const sendAction = (text: string) => {
     const actionId =

@@ -67,6 +67,12 @@ export const GuidePage: React.FC = () => (
         <Topic title="Como jogar com amigos?">
           <p>Comece a história escolhendo “Com amigos”. O painel mostra um QR Code e um código de sala. Todos precisam estar na mesma rede do computador do anfitrião.</p>
         </Topic>
+        <Topic title="Dá para usar a TV?">
+          <p>Sim. No navegador da TV, abra o endereço do anfitrião com <strong>/tv</strong> no fim e digite o código da sala. Ela mostra a cena, o mapa e o grupo, sem segredos de ninguém. Com o som ligado nela, os celulares ficam em silêncio.</p>
+        </Topic>
+        <Topic title="O microfone do celular não abre">
+          <p>O navegador só libera o microfone em endereço seguro. Toque no botão do microfone e em <strong>Abrir o endereço seguro</strong>. O aviso que aparece na primeira vez é esperado: o certificado é do computador do anfitrião.</p>
+        </Topic>
       </div>
     </section>
 

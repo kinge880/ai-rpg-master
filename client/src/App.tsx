@@ -9,6 +9,7 @@ import { PlayerApp } from './pages/PlayerApp';
 import { ProfilePage } from './pages/ProfilePage';
 import { StoryPage } from './pages/StoryPage';
 import { StudioPage } from './pages/StudioPage';
+import { TvPage } from './pages/TvPage';
 import { TablesPage } from './pages/TablesPage';
 import { AchievementToast } from './story/AchievementToast';
 import { SiteLayout } from './story/SiteLayout';
@@ -18,6 +19,7 @@ const Routes: React.FC = () => {
   const [section, param] = path.split('/').filter(Boolean).map(decodeURIComponent);
 
   if (section === 'play' && param) return <PlayerApp key={param} roomCode={param} />;
+  if (section === 'tv') return <TvPage key={param ?? 'codigo'} roomCode={param} />;
   if (section === 'admin') return <AdminPanel />;
 
   let page = section ? <NotFound title="Esta página não existe" text="O endereço pode ter mudado. As histórias continuam no mesmo lugar." /> : <HomePage />;

@@ -422,6 +422,10 @@ export interface CampaignPublicState {
   canRevert?: boolean;
   /** A última cena falhou (IA fora do ar, por exemplo) e pode ser pedida de novo. */
   gmFailed?: boolean;
+  /** Tela da TV aberta nesta mesa. Com som nela, os celulares ficam em silêncio. */
+  tv?: { connected: boolean; sound: boolean };
+  /** Quem ainda precisa rolar um dado à vista de todos. */
+  awaitedNames?: string[];
 }
 
 export interface AdminXRayState {

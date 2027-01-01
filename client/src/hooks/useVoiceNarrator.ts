@@ -9,6 +9,7 @@ export function useVoiceNarrator() {
     enabled: state.preference === true,
     setEnabled: audioManager.setEnabled,
     setVolume: audioManager.setVolume,
+    setAmbienceVolume: audioManager.setAmbienceVolume,
     speak: audioManager.speak,
     stop: audioManager.stop,
     pause: audioManager.pause,

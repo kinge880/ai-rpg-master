@@ -7,6 +7,12 @@ export interface NarratorPersona {
   edge: { voice: string; rate: number; pitch: number };
 }
 
+/**
+ * Chave geral da voz do narrador. Desligada, o jogo não gera voz, não espera por ela e não a oferece em nenhuma tela.
+ * Para religar, troque para true e compile. O som ambiente não depende dela.
+ */
+export const voiceNarration = { enabled: false };
+
 export const AUTO_NARRATOR = 'auto';
 /** O único narrador com voz própria no computador do anfitrião. */
 export const LOCAL_NARRATOR = 'mystery';

@@ -10,6 +10,7 @@ import { analyzeIntent, analyzeTurnDirectives } from '../server/src/ai/intentAna
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
 import type { AIProvider } from '../server/src/ai/types.js';
+import { voiceNarration } from '@rpg/shared';
 import { AudioManager } from '../client/src/audio/audioManager.js';
 
 function setupFourParty() {
@@ -370,6 +371,7 @@ describe('Matriz Obrigatória de Regressão F-01 a F-11 e Bugs 9.1 a 9.5', () =>
       suspend = async () => {};
     });
     vi.stubGlobal('navigator', {});
+    const shipped = voiceNarration.enabled;
     // Um bloco PCM de 4 bytes, entregue partido ao meio pela rede, e a conexão segue aberta.
     vi.stubGlobal('fetch', async () => new Response(new ReadableStream({
       start(c) {
@@ -378,6 +380,7 @@ describe('Matriz Obrigatória de Regressão F-01 a F-11 e Bugs 9.1 a 9.5', () =>
       },
     })));
     try {
+      voiceNarration.enabled = true;
       const mgr = new AudioManager();
       const voice = (id: string) => ({ id, content: 'Cena', metadata: { audioUrl: `/api/tts/stream/${id}` } });
       expect(mgr.getState().preference).toBeNull();
@@ -397,6 +400,7 @@ describe('Matriz Obrigatória de Regressão F-01 a F-11 e Bugs 9.1 a 9.5', () =>
       expect(mgr.getState()).toMatchObject({ preference: false, status: 'idle', speakingId: null, volume: 0.45 });
       expect(started.at(-1)).toBe('parou');
     } finally {
+      voiceNarration.enabled = shipped;
       vi.unstubAllGlobals();
     }
   });

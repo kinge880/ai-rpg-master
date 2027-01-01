@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import type { Character, CombatStance } from '@rpg/shared';
-import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, CONDITION_RULES, SKILLS } from '@rpg/shared';
-import { Backpack, Coins, Sparkles, Swords } from 'lucide-react';
+import type { AttributeKey, Character, CombatStance } from '@rpg/shared';
+import { ATTR_SCORE_CAP, ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, CONDITION_RULES, SKILLS } from '@rpg/shared';
+import { Coins, Plus, Sparkles, Swords, Trash2 } from 'lucide-react';
 import { Portrait } from './Portrait';
 
 interface CharacterSheetProps {
@@ -9,9 +9,12 @@ interface CharacterSheetProps {
   onChangeStance?: (stance: CombatStance) => void;
   /** Leva item ou habilidade para a caixa de ação da história. */
   onUse?: (name: string) => void;
+  onEquip?: (itemId: string) => void;
+  onDrop?: (itemId: string) => void;
+  onRaise?: (attribute: AttributeKey) => void;
 }
 
-export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onChangeStance, onUse }) => {
+export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onChangeStance, onUse, onEquip, onDrop, onRaise }) => {
   const [subTab, setSubTab] = useState<'skills' | 'abilities' | 'inventory'>('inventory');
 
   const hpPct = Math.max(0, Math.min(100, (character.hpCurrent / character.hpMax) * 100));
@@ -117,6 +120,23 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
         })}
       </dl>
 
+      {onRaise && Boolean(character.attributePoints) && (
+        <section className="rounded-xl border border-lamp/60 p-4">
+          <h3 className="text-xl">{character.attributePoints === 1 ? '1 ponto para gastar' : `${character.attributePoints} pontos para gastar`}</h3>
+          <p className="mt-1 text-sm text-slate-300">A cada 2 pontos no mesmo atributo, o bônus nos dados sobe 1.</p>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {ATTRIBUTE_KEYS.map((key) => {
+              const score = character.attributeScores?.[key] ?? 10;
+              return (
+                <button key={key} type="button" disabled={score >= ATTR_SCORE_CAP} onClick={() => onRaise(key)} className="btn btn-quiet justify-between px-3">
+                  {ATTRIBUTE_LABELS[key].name} <span className="inline-flex items-center gap-1 text-lamp">{score}<Plus className="size-4" /></span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-3 border-b border-line">
         {([['inventory', 'Itens'], ['abilities', 'Habilidades'], ['skills', 'Perícias']] as const).map(([id, label]) => (
           <button key={id} type="button" aria-pressed={subTab === id} onClick={() => setSubTab(id)} className="-mb-px min-h-11 border-b-2 border-transparent text-sm font-semibold text-slate-400 hover:text-white aria-pressed:border-lamp aria-pressed:text-slate-100">
@@ -163,7 +183,7 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
                   {ab.costPE} PE
                 </span>
               </div>
-              <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">{ab.description}</p>
+              <p className="text-sm text-slate-300 mt-1.5">{ab.description}</p>
               {onUse && (
                 <button type="button" disabled={character.peCurrent < ab.costPE} onClick={() => onUse(ab.name)} className="btn btn-quiet mt-3">
                   {character.peCurrent < ab.costPE ? 'Sem energia' : 'Usar'}
@@ -180,35 +200,26 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
       )}
 
       {subTab === 'inventory' && (
-        <div className="space-y-2">
-          {character.inventory.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-xl bg-panel border border-slate-800 p-3 flex items-start justify-between gap-3"
-            >
-              <div className="flex items-start gap-2.5">
-                <Backpack className="w-4 h-4 text-lamp mt-0.5 shrink-0" />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-white">{item.name}</span>
-                    {item.equipped && (
-                      <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        Equipado
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-400 mt-0.5">{item.description}</p>
+        character.inventory.length > 0 ? (
+          <ul className="divide-y divide-line">
+            {character.inventory.map((item) => (
+              <li key={item.id} className="py-3.5 first:pt-0">
+                <p className="flex items-baseline justify-between gap-3">
+                  <span className="font-semibold">{item.name}{item.quantity > 1 && ` ×${item.quantity}`}</span>
+                  {item.equipped && <span className="text-sm text-emerald-300">Em uso</span>}
+                </p>
+                {item.description && <p className="mt-0.5 text-sm text-slate-300">{item.description}</p>}
+                <div className="mt-2 flex gap-2">
+                  {onUse && item.type !== 'armor' && <button type="button" onClick={() => onUse(item.name)} className="btn btn-quiet px-3">Usar</button>}
+                  {onEquip && !item.equipped && (item.type === 'weapon' || item.type === 'armor') && <button type="button" onClick={() => onEquip(item.id)} className="btn btn-quiet px-3">Equipar</button>}
+                  {onDrop && (
+                    <button type="button" aria-label={`Jogar fora ${item.name}`} onClick={() => window.confirm(`Jogar fora ${item.name}?`) && onDrop(item.id)} className="btn btn-ghost px-3"><Trash2 className="size-4" /></button>
+                  )}
                 </div>
-              </div>
-              <div className="flex shrink-0 flex-col items-end gap-2">
-                <span className="text-sm font-semibold text-slate-300">×{item.quantity}</span>
-                {onUse && item.type !== 'armor' && (
-                  <button type="button" onClick={() => onUse(item.name)} className="btn btn-quiet px-3">Usar</button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-slate-300">A mochila está vazia.</p>
       )}
     </div>
   );

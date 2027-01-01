@@ -47,6 +47,7 @@ export async function writeEnding(db: GameDatabase, ai: AIOrchestrator, campaign
       provider.generate({
         model,
         temperature: 0.7,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
         messages: [
           {
             role: 'system',

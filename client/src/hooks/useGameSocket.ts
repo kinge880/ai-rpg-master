@@ -20,6 +20,8 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   /** A mesa foi apagada enquanto este aparelho estava nela. */
   const [closed, setClosed] = useState('');
+  /** O servidor não reconhece a chave deste aparelho nesta mesa. */
+  const [lost, setLost] = useState(false);
   const errorTimer = useRef<ReturnType<typeof setTimeout>>();
   const socketRef = useRef<Socket | null>(null);
 
@@ -29,6 +31,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     setLastRoll(null);
     setErrorMsg(null);
     setClosed('');
+    setLost(false);
     if (!opts.campaignId) return;
     if (!opts.admin && !opts.playerToken && !opts.tvRoom) return;
 
@@ -77,6 +80,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
       clearTimeout(errorTimer.current);
       errorTimer.current = setTimeout(() => setErrorMsg(null), 5000);
     });
+    socket.on('session:lost', () => setLost(true));
     socket.on('table:closed', (msg: string) => {
       setClosed(msg);
       socket.disconnect();
@@ -215,6 +219,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     lastRoll,
     errorMsg,
     closed,
+    lost,
     sendAction,
     tableTalk,
     rollDice,

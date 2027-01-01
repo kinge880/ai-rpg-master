@@ -73,6 +73,27 @@ export function createBattleMap(title: string, scenery: Scenery, characters: Cha
   return { title, scenery, width: tiles[0].length, height: tiles.length, tiles, tokens };
 }
 
+/** Quem chega no meio da luta entra pela ponta do grupo e age por último, sem mexer na vez de ninguém. */
+export function joinBattle(combat: CombatState, map: TacticalMapState, hero: Character): { combat: CombatState; map: TacticalMapState } {
+  const free = startingCells(map.tiles, 'left').find((c) => !map.tokens.some((t) => t.x === c.x && t.y === c.y && t.hpCurrent > 0));
+  if (!free) return { combat, map };
+  const token: TacticalToken = {
+    id: `char-${hero.id}`,
+    name: hero.name,
+    kind: 'player',
+    ...free,
+    hpCurrent: hero.hpCurrent,
+    hpMax: hero.hpMax,
+    defense: hero.defense,
+    color: hero.avatarColor,
+    avatarInitials: initialsOf(hero.name, 'PJ'),
+    characterId: hero.id,
+  };
+  const last = Math.min(...combat.initiativeOrder.map((e) => e.initiative));
+  const entry: CombatInitiativeEntry = { tokenId: token.id, name: hero.name, kind: 'player', initiative: last, playerId: hero.playerId, characterId: hero.id };
+  return { combat: { ...combat, initiativeOrder: [...combat.initiativeOrder, entry] }, map: { ...map, tokens: [...map.tokens, token] } };
+}
+
 export function startCombatState(
   campaignId: string,
   characters: Character[],
@@ -171,7 +192,7 @@ export function resolveTokenAttack(params: {
   let damage = 0;
   if (hit) {
     const dmg = rollDiceExpression(params.damageDice);
-    damage = critical ? dmg.total * critMultiplier : Math.max(1, dmg.total);
+    damage = Math.max(1, dmg.total) * (critical ? critMultiplier : 1);
   }
 
   return { attackRoll, attackTotal, hit, critical, damage };

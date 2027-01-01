@@ -65,6 +65,33 @@ describe('a mesa aguenta falhas', () => {
     vi.restoreAllMocks();
   });
 
+  it('quem volta no meio da escrita vê que o Mestre está escrevendo, e quem perdeu a chave é avisado', async () => {
+    const ana = await seat('Ana');
+    let finish = () => {};
+    vi.spyOn(app.ai, 'runGMTurn').mockImplementation(() => new Promise((done) => (finish = () => done({} as never))));
+    const typing = (socket: Socket) => {
+      const seen: boolean[] = [];
+      socket.on('gm:typing', (on: boolean) => seen.push(on));
+      return seen;
+    };
+    const first = typing(ana.socket);
+    ana.socket.emit('player:action', { text: 'Abro a porta devagar' });
+    await until(() => first.includes(true), 'o Mestre começar');
+
+    const again = io(base, { auth: { campaignId: id, playerToken: ana.token }, transports: ['websocket'], forceNew: true });
+    sockets.push(again);
+    const back = typing(again);
+    await until(() => back[0] === true, 'o aviso para quem voltou');
+    finish();
+    await until(() => back.at(-1) === false, 'o fim da escrita');
+
+    const stranger = io(base, { auth: { campaignId: id, playerToken: 'chave-antiga' }, transports: ['websocket'], forceNew: true });
+    sockets.push(stranger);
+    let lost = false;
+    stranger.on('session:lost', () => (lost = true));
+    await until(() => lost, 'aviso de chave perdida');
+  });
+
   it('mensagem malformada de um aparelho não derruba a mesa', async () => {
     const ana = await seat('Ana');
     const events = ['player:action', 'player:roll_dice', 'player:create_character', 'player:move_token', 'player:set_stance', 'player:set_ready', 'player:vote_theme', 'player:submit_new_theme', 'player:table_talk', 'player:edit_fate', 'table:save_note', 'table:edit_fact', 'table:add_companion', 'table:comfort_resume', 'player:equip_item', 'player:learn_ability', 'player:raise_attribute', 'admin:manual_narration', 'admin:trigger_gm'];

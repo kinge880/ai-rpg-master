@@ -46,12 +46,30 @@ const Group: React.FC<{ title: string; text: string; children: React.ReactNode }
 
 const lines = (value: string) => value.split('\n');
 
+const records = <T,>(list: T[]): T[] => (Array.isArray(list) ? list.filter((x) => x && typeof x === 'object') : []);
+const words = (list: string[]): string[] => (Array.isArray(list) ? list.filter((x) => typeof x === 'string') : []);
+
+/** Arquivo mexido à mão ou rascunho antigo: um item torto derrubaria o editor toda vez que ele abrisse. */
+const tidy = (d: Draft): Draft => ({
+  ...d,
+  genre: STORY_GENRES.some((g) => g.id === d.genre) ? d.genre : EMPTY.genre,
+  length: STORY_LENGTHS.some((l) => l.id === d.length) ? d.length : EMPTY.length,
+  coverScene: COVER_SCENES.includes(d.coverScene) ? d.coverScene : EMPTY.coverScene,
+  characters: records(d.characters),
+  heroes: records(d.heroes),
+  questions: records(d.questions),
+  mapNodes: records(d.mapNodes),
+  tags: words(d.tags),
+  objectives: words(d.objectives),
+  suggestedActions: words(d.suggestedActions),
+});
+
 /** Só aceita campos conhecidos e do tipo certo; o servidor confere de novo ao salvar. */
 const importStory = (raw: unknown): Draft => {
   const source = raw as Record<string, unknown> | null;
   if (!source || typeof source.title !== 'string' || typeof source.premise !== 'string') throw new Error('formato');
   const known = Object.entries({ ...EMPTY, visualStyle: '' }).filter(([k, v]) => typeof source[k] === typeof v && Array.isArray(source[k]) === Array.isArray(v));
-  return { ...EMPTY, ...Object.fromEntries(known.map(([k]) => [k, source[k]])) };
+  return tidy({ ...EMPTY, ...Object.fromEntries(known.map(([k]) => [k, source[k]])) });
 };
 
 const DRAFT_NOTE = 'Aventura importada. Confira os segredos e a primeira cena antes de salvar.';
@@ -306,7 +324,7 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
 const readSavedDraft = (): Draft | undefined => {
   try {
     const raw = storage.read(DRAFT_KEY);
-    return raw ? { ...EMPTY, ...(JSON.parse(raw) as Partial<Draft>) } : undefined;
+    return raw ? tidy({ ...EMPTY, ...(JSON.parse(raw) as Partial<Draft>) }) : undefined;
   } catch {
     return undefined;
   }

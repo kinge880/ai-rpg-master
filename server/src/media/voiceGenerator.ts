@@ -236,7 +236,8 @@ export class VoiceGenerator {
   public get(id: string): NarrationJob | undefined {
     if (!/^[a-f0-9]{24}$/.test(id)) return undefined;
     const running = this.narrationJobs.get(id);
-    if (running) return running;
+    // Uma narração cancelada não volta a tocar: quem pede o mesmo texto depois recebe outra.
+    if (running && !running.signal.aborted) return running;
     if (!fs.existsSync(this.fileOf(id))) return undefined;
     const job = new NarrationJob(id);
     job.push(fs.readFileSync(this.fileOf(id)));
@@ -268,7 +269,7 @@ export class VoiceGenerator {
         if (!job.signal.aborted) console.warn('[Voz] Narração sem áudio:', err instanceof Error ? err.message : err);
         job.finish(true);
       })
-      .finally(() => this.narrationJobs.delete(id));
+      .finally(() => this.narrationJobs.get(id) === job && this.narrationJobs.delete(id));
     return job;
   }
 

@@ -22,7 +22,9 @@ export function slugifyWikiName(name: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  return clean || 'entrada';
+  // O Windows não aceita arquivos chamados CON, AUX e outros nomes antigos.
+  if (/^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(clean)) return `${clean}_`;
+  return clean.slice(0, 80) || 'entrada';
 }
 
 export class WikiEngine {
@@ -101,7 +103,9 @@ export class WikiEngine {
     }
 
     let filesWritten = 0;
+    const current = new Set<string>();
     const writeMd = (relPath: string, content: string) => {
+      current.add(path.join(root, relPath));
       fs.writeFileSync(path.join(root, relPath), content, 'utf8');
       filesWritten += 1;
     };
@@ -201,6 +205,14 @@ export class WikiEngine {
 - **NPCs Presentes:** ${npcsHere.join(', ') || 'Nenhum'}
 `;
       writeMd(`Locais/${slug}.md`, md);
+    }
+
+    // Quem saiu da história também sai da pasta.
+    for (const sub of ['Personagens', 'NPCs', 'Locais']) {
+      for (const file of fs.readdirSync(path.join(root, sub))) {
+        const full = path.join(root, sub, file);
+        if (file.endsWith('.md') && !current.has(full)) fs.rmSync(full, { force: true });
+      }
     }
 
     // 4. Sessoes/Resumo_Atual.md

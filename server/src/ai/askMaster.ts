@@ -35,6 +35,7 @@ export async function askMaster(
   const res = await provider.generate({
     model,
     temperature: 0.3,
+    signal: AbortSignal.timeout(30_000),
     messages: [
       {
         role: 'system',

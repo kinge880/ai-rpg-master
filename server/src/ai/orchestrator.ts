@@ -19,6 +19,7 @@ import {
   buildLedgerMessages,
   parseLedgerNews,
   parseLedgerResponse,
+  registeredSinceLastScene,
   type LedgerReport,
 } from './stateLedger.js';
 import type { AIMessage, AIProvider } from './types.js';
@@ -599,6 +600,7 @@ export class AIOrchestrator {
     const ledger: LedgerReport = { status: 'ok', applied: [], mismatches: [] };
     const factOwner = audience.mode === 'private' ? audience.targetPlayerId : undefined;
     let news: WorldNews | undefined;
+    const before = registeredSinceLastScene(this.db, campaignId, factOwner).filter((r) => !toolOutputs.some((o) => o.includes(r.output)));
     const reconcile = async (narration: string): Promise<string> => {
       if (!ledgerEnabled || !narration.trim() || this.db.listCharacters(campaignId).length === 0) return narration;
       let current = narration;
@@ -618,7 +620,7 @@ export class AIOrchestrator {
                 narration: current,
                 playerActions,
                 characters: this.db.listCharacters(campaignId),
-                executions: toolExecutions,
+                executions: [...before, ...toolExecutions],
                 facts,
               }),
               tools: [LEDGER_TOOL],
@@ -661,7 +663,7 @@ export class AIOrchestrator {
           campaignId,
           narration: current,
           changes,
-          executions: toolExecutions,
+          executions: [...before, ...toolExecutions],
         });
         for (const record of outcome.applied) {
           toolExecutions.push(record);
@@ -839,6 +841,7 @@ export class AIOrchestrator {
                 const sugRes = await provider.generate({
                   model: fastModel,
                   temperature: 0.4,
+                  signal: AbortSignal.timeout(20_000),
                   messages: [
                     {
                       role: 'system',
@@ -926,6 +929,7 @@ export class AIOrchestrator {
           },
         ],
         temperature: 0.3,
+        signal: AbortSignal.timeout(60_000),
       });
 
       this.db.logAIUsage({
@@ -938,7 +942,9 @@ export class AIOrchestrator {
         latencyMs: Date.now() - started,
       });
 
-      if (res.text.trim()) {
+      // A mesa pode ter trocado de história ou voltado a rodada enquanto o resumo era escrito.
+      const still = this.db.listStoryEvents(campaignId, 200).some((e) => e.id === recent[recent.length - 1].id);
+      if (res.text.trim() && still) {
         this.db.addMemorySummary(campaignId, res.text.trim(), recent[recent.length - 1]?.id);
       }
     } catch {

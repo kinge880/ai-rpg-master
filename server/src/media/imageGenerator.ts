@@ -17,6 +17,9 @@ export interface SceneImageOptions {
   isCurrent?: () => boolean;
 }
 
+/** As imagens saem em fila: um pedido sem resposta prenderia todas as seguintes. */
+const COMFY_ANSWER_MS = 15_000;
+
 const DEFAULT_STYLE = 'fantasy digital painting, cinematic lighting';
 
 function seedFrom(key?: string): number {
@@ -231,6 +234,7 @@ export class ImageGenerator {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: workflow }),
+      signal: AbortSignal.timeout(COMFY_ANSWER_MS),
     });
     if (!queueRes.ok) {
       throw new Error(`ComfyUI prompt failed: ${queueRes.status}`);
@@ -245,7 +249,7 @@ export class ImageGenerator {
 
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 200));
-      const histRes = await fetch(`${base}/history/${encodeURIComponent(prompt_id)}`);
+      const histRes = await fetch(`${base}/history/${encodeURIComponent(prompt_id)}`, { signal: AbortSignal.timeout(COMFY_ANSWER_MS) });
       if (!histRes.ok) continue;
       const histData = (await histRes.json()) as Record<
         string,
@@ -268,7 +272,7 @@ export class ImageGenerator {
     }
 
     const viewUrl = `${base}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
-    const imgRes = await fetch(viewUrl);
+    const imgRes = await fetch(viewUrl, { signal: AbortSignal.timeout(COMFY_ANSWER_MS) });
     if (!imgRes.ok) {
       throw new Error('Falha ao baixar imagem gerada pelo ComfyUI.');
     }

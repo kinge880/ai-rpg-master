@@ -16,7 +16,7 @@
     "start": "node server/dist/index.js",
     "dev:server": "npm run dev -w server",
     "dev:client": "npm run dev -w client",
-    "test": "vitest run --exclude tests/telas/**",
+    "test": "vitest run --exclude \"tests/telas/**\"",
     "test:telas": "vitest run tests/telas",
     "gauntlet:deterministic": "node tests/gauntlet/runner.mjs --mode deterministic",
     "gauntlet:stress": "node tests/gauntlet/runner.mjs --mode stress",

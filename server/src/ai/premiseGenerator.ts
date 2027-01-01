@@ -1,4 +1,4 @@
-import type { MapNode } from '@rpg/shared';
+import type { MapNode, MapNodeType } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { AIOrchestrator } from './orchestrator.js';
 
@@ -84,6 +84,8 @@ const SURPRISE_TEMPLATES: Omit<GeneratedPremise, 'source'>[] = [
   },
 ];
 
+const NODE_TYPES: MapNodeType[] = ['city', 'village', 'dungeon', 'forest', 'mountain', 'ruins', 'camp', 'landmark'];
+
 /** O que a IA devolve como mapa só vale com nome, posição e identificador próprios. */
 function readNodes(raw: unknown): MapNode[] | undefined {
   const seen = new Set<string>();
@@ -93,7 +95,7 @@ function readNodes(raw: unknown): MapNode[] | undefined {
     if (!id || !name || seen.has(id)) return [];
     seen.add(id);
     const at = (v: unknown, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(v)) || (min + max) / 2));
-    return [{ id, name, type: n!.type ?? 'landmark', x: at(n!.x, 60, 940), y: at(n!.y, 60, 640), discovered: n!.discovered === true, description: String(n!.description ?? '') }];
+    return [{ id, name, type: NODE_TYPES.find((t) => t === n!.type) ?? 'landmark', x: at(n!.x, 60, 940), y: at(n!.y, 60, 640), discovered: n!.discovered === true, description: String(n!.description ?? '') }];
   });
   if (nodes[0]) nodes[0].discovered = true;
   return nodes.length > 0 ? nodes : undefined;

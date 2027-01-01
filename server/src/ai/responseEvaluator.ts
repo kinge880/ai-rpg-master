@@ -30,6 +30,9 @@ const SPEECH = '(?:diz|responde|fala|grita|sussurra|murmura|pergunta|exclama|ret
 const CHOICE = '(?:decide|concorda|aceita|recusa|promete|jura|confessa)';
 const LINK = '(?:\\s+(?!(?:e|que|quando|enquanto|ela|ele|mas|onde|ouve|vê|a|ao|para)\\s)[a-zà-ÿ]+){0,3}';
 
+/** Até o verbo sem passar por outra oração: em "Ana cai enquanto o goblin ataca", quem ataca é o goblin. */
+const SAME_SUBJECT = '(?:(?!\\b(?:e\\s+[oa]s?|enquanto|quando|que|mas|onde)\\b)[^.!?;]){0,45}';
+
 /** Personagens de jogadores que ganharam, na narração, uma fala ou decisão que ninguém declarou. */
 export function findPuppetedCharacters(text: string, characters: Character[], declared: string[]): string[] {
   const said = normalizeText(declared.join(' '));
@@ -198,9 +201,9 @@ export function evaluateGMResponse(params: {
       (c) => c === 'Morto' || c === 'Inconsciente' || c === 'Paralisado' || c === 'Atordoado' || c === 'Pânico'
     );
     if (!incapacitated) continue;
-    const firstName = ch.name.split(' ')[0].toLowerCase();
+    const firstName = ch.name.split(' ')[0].toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const activePattern = new RegExp(
-      `\\b${firstName}\\b[^.!?]{0,40}\\b(?:corre|ataca|salta|escala|golpeia|dispara|caminha)\\b`,
+      `\\b${firstName}\\b${SAME_SUBJECT}\\b(?:corre|ataca|salta|escala|golpeia|dispara|caminha)\\b`,
       'i'
     );
     if (activePattern.test(lower)) {
@@ -346,7 +349,7 @@ export function evaluateGMResponse(params: {
     const npcTokens = npc.name.trim().split(/\s+/).filter((t) => t.length >= 4);
     const lastToken = (npcTokens[npcTokens.length - 1] || npc.name).toLowerCase();
     const deadNpcAliveRegex = new RegExp(
-      `\\b${escapeRegExp(lastToken)}\\b[^.!?]{0,45}\\b(?:diz|responde|fala|grita|caminha|sorri|ataca|entrega|observa|pergunta)\\b`,
+      `\\b${escapeRegExp(lastToken)}\\b${SAME_SUBJECT}\\b(?:diz|responde|fala|grita|caminha|sorri|ataca|entrega|observa|pergunta)\\b`,
       'gi'
     );
     for (const m of lower.matchAll(deadNpcAliveRegex)) {
@@ -400,7 +403,7 @@ export function evaluateGMResponse(params: {
       const tokens = mem.subject.trim().split(/\s+/).filter((t) => t.length >= 4);
       const tok = (tokens[tokens.length - 1] || mem.subject).toLowerCase();
       const aliveAct = new RegExp(
-        `\\b${escapeRegExp(tok)}\\b[^.!?]{0,45}\\b(?:diz|responde|fala|caminha|sorri|ataca|entrega)\\b`,
+        `\\b${escapeRegExp(tok)}\\b${SAME_SUBJECT}\\b(?:diz|responde|fala|caminha|sorri|ataca|entrega)\\b`,
         'gi'
       );
       for (const m of lower.matchAll(aliveAct)) {

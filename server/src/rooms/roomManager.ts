@@ -189,6 +189,8 @@ export class RoomManager {
   private playedTurns = new Map<string, string>();
   /** Dados já rolados que esperam os dos colegas: o Mestre narra a cena uma vez só, com todos. */
   private heldRolls = new Map<string, string[]>();
+  /** Mesas em que o Mestre está escrevendo agora: quem chega ou volta no meio precisa saber. */
+  private writing = new Set<string>();
   /** Última cena que a IA não entregou, para pedir de novo sem o jogador repetir a ação. */
   private failedScenes = new Map<string, { promptHint?: string; secretPlayerId?: string }>();
   private themeVotes = new Map<string, ThemeVoteState>();
@@ -363,6 +365,7 @@ export class RoomManager {
       }
       socket.join(`admin:${campaignId}`);
       socket.join(`room:${campaignId}`);
+      socket.emit('gm:typing', this.writing.has(campaignId));
       const hostCtx = AccessContextFactory.createHost({
         campaignId,
         hostId: 'local-host',
@@ -381,6 +384,7 @@ export class RoomManager {
         return;
       }
       socket.join(`room:${campaignId}`);
+      socket.emit('gm:typing', this.writing.has(campaignId));
       socket.join(`tv:${campaignId}`);
       socket.on('disconnect', () => this.broadcastStateSync(campaignId));
       this.broadcastStateSync(campaignId);
@@ -392,6 +396,7 @@ export class RoomManager {
       const player = this.db.getPlayerByToken(campaignId, auth.playerToken);
       if (!player) {
         socket.emit('error:message', 'Sessão inválida ou expirada.');
+        socket.emit('session:lost');
         return;
       }
       playerId = player.id;
@@ -399,15 +404,16 @@ export class RoomManager {
       this.endCover(campaignId, playerId);
       for (const id of this.db.getAbsence(campaignId).allowed) this.coverLater(campaignId, id);
       socket.join(`room:${campaignId}`);
+      socket.emit('gm:typing', this.writing.has(campaignId));
       socket.join(`player:${playerId}`);
       this.broadcastStateSync(campaignId);
       if (!this.scenes.has(campaignId) && needsRecap(this.db, campaignId)) {
         this.runInBackground(campaignId, async () => {
-          this.io.to(`room:${campaignId}`).emit('gm:typing', true);
+          this.setTyping(campaignId, true);
           try {
             if (await publishRecap(this.db, this.ai, campaignId)) this.broadcastStateSync(campaignId);
           } finally {
-            this.io.to(`room:${campaignId}`).emit('gm:typing', false);
+            this.setTyping(campaignId, false);
           }
         });
       }
@@ -857,6 +863,7 @@ export class RoomManager {
       this.turns.forget(campaignId);
       const hero = before ? this.world.replaceFallen(before, char) : char;
       if (!before) this.db.saveCharacter(char);
+      this.world.joinCombat(campaignId, hero);
       this.db.setPlayerReady(campaignId, playerId, true);
       this.db.addEvent({
         campaignId,
@@ -1206,6 +1213,12 @@ export class RoomManager {
     return next;
   }
 
+  private setTyping(campaignId: string, on: boolean): void {
+    if (on) this.writing.add(campaignId);
+    else this.writing.delete(campaignId);
+    this.io.to(`room:${campaignId}`).emit('gm:typing', on);
+  }
+
   private runInBackground(campaignId: string, job: () => Promise<void>): void {
     this.runScene(campaignId, job).catch((err) => {
       console.error('[RoomManager] Falha ao resolver o combate:', err);
@@ -1233,7 +1246,7 @@ export class RoomManager {
     // Limpa as opções antigas imediatamente para que sumam em todos os celulares enquanto o Mestre pensa
     this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
     this.broadcastStateSync(campaignId);
-    this.io.to(`room:${campaignId}`).emit('gm:typing', true);
+    this.setTyping(campaignId, true);
     this.failedScenes.delete(campaignId);
 
     try {
@@ -1246,7 +1259,7 @@ export class RoomManager {
       this.broadcastStateSync(campaignId);
       this.emitAdminXRay(campaignId);
     } finally {
-      this.io.to(`room:${campaignId}`).emit('gm:typing', false);
+      this.setTyping(campaignId, false);
     }
   }
 
@@ -1328,7 +1341,7 @@ export class RoomManager {
         this.broadcastStateSync(campaignId);
         return;
       }
-      room.emit('gm:typing', true);
+      this.setTyping(campaignId, true);
       try {
         const ending = await writeEnding(this.db, this.ai, campaignId);
         this.turns.forget(campaignId);
@@ -1344,7 +1357,7 @@ export class RoomManager {
         console.warn('[Epílogo]', err);
         room.emit('error:message', 'O Mestre não conseguiu escrever o fim agora. A história continua aberta; tente de novo.');
       } finally {
-        room.emit('gm:typing', false);
+        this.setTyping(campaignId, false);
         this.broadcastStateSync(campaignId);
       }
     });
@@ -1623,7 +1636,7 @@ export class RoomManager {
   /** Troca a história da mesa. Se a IA falhar, a atual continua inteira e o grupo pode pedir de novo. */
   private async changeStory(campaignId: string, ask: { mode: 'develop' | 'surprise'; baseIdea?: string; theme?: string }): Promise<void> {
     const room = this.io.to(`room:${campaignId}`);
-    room.emit('gm:typing', true);
+    this.setTyping(campaignId, true);
     try {
       const premise = await generateCampaignPremise(this.db, this.ai, { ...ask, contentLimits: this.db.getCampaignById(campaignId)?.contentLimits });
       this.world.beginNewStory(campaignId, premise);
@@ -1649,13 +1662,14 @@ export class RoomManager {
       console.warn('[Nova história]', err);
       room.emit('error:message', 'O Mestre não conseguiu criar a nova história agora. A atual continua como estava; tente de novo.');
     } finally {
-      room.emit('gm:typing', false);
+      this.setTyping(campaignId, false);
       this.broadcastStateSync(campaignId);
     }
   }
 
   public clearCampaignRuntimeState(campaignId: string): void {
     this.scenes.delete(campaignId);
+    this.writing.delete(campaignId);
     this.turns.forget(campaignId);
     this.playedTurns.delete(campaignId);
     this.heldRolls.delete(campaignId);

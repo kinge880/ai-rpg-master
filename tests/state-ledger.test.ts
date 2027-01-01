@@ -74,6 +74,35 @@ describe('Conferência entre narração e ficha', () => {
     expect(t.sheet().hpCurrent).toBe(15);
   });
 
+  it('o golpe que o jogador rolou e a poção que bebeu não valem de novo quando o Mestre os narra', async () => {
+    const t = table(
+      [{ text: 'Kael fere o Troll no flanco e bebe a poção, respirando melhor.' }],
+      [[
+        { kind: 'damage', character: 'Troll', severity: 'severe', evidence: 'fere o Troll no flanco' },
+        { kind: 'item_loss', character: 'Kael', item: 'poção', evidence: 'bebe a poção' },
+        { kind: 'heal', character: 'Kael', evidence: 'respirando melhor' },
+      ]]
+    );
+    t.db.saveCharacter({ ...t.sheet(), hpCurrent: 5, inventory: [...t.sheet().inventory, { id: 'p', name: 'Poção de Cura', type: 'consumable', quantity: 2, description: '' }] });
+    const had = t.has('Poção de Cura');
+    t.world.startCombat({ campaignId: t.camp.id, mapTitle: 'Ponte', enemies: [{ name: 'Troll', hp: 90, defense: 1 }] });
+    let hit;
+    for (let i = 0; i < 20 && !hit?.hit; i++) hit = t.world.resolveCombatAttack({ campaignId: t.camp.id, attackerName: 'Kael', targetName: 'Troll' });
+    if (!hit?.hit) {
+      const map = t.db.getTacticalMap(t.camp.id)!;
+      const troll = map.tokens.find((x) => x.name === 'Troll')!;
+      t.db.saveTacticalMap(t.camp.id, { ...map, tokens: map.tokens.map((x) => (x.name === 'Kael' ? { ...x, x: troll.x - 1, y: troll.y } : x)) });
+      for (let i = 0; i < 40 && !hit?.hit; i++) hit = t.world.resolveCombatAttack({ campaignId: t.camp.id, attackerName: 'Kael', targetName: 'Troll' });
+    }
+    expect(t.world.useHealingItem({ campaignId: t.camp.id, characterName: 'Kael', itemName: 'Poção de Cura' }).ok).toBe(true);
+    const troll = () => t.db.getTacticalMap(t.camp.id)!.tokens.find((x) => x.name === 'Troll')!.hpCurrent;
+    const [hpBefore, kael] = [troll(), t.sheet().hpCurrent];
+    await t.play('Ataquei e bebi a poção');
+    expect(troll()).toBe(hpBefore);
+    expect(t.has('Poção de Cura')).toBe(had - 1);
+    expect(t.sheet().hpCurrent).toBe(kael);
+  });
+
   it('compra narrada desconta o dinheiro e entrega o item', async () => {
     const t = table(
       [{ text: 'Você entrega 10 moedas ao ferreiro e recebe um Sabre reluzente.' }],
@@ -267,5 +296,72 @@ describe('Provedor NVIDIA com ferramenta obrigatória', () => {
     expect(res.text).toBe('ok');
     expect(choices).toEqual([{ type: 'function', function: { name: LEDGER_TOOL.name } }, 'auto']);
     expect(db.listKeyPool('nvidia')[0].cooldownUntil).toBeFalsy();
+  });
+});
+
+describe('Dados malformados do Mestre', () => {
+  it('teste com dado, dificuldade e atributo escritos de outro jeito continua rolável', async () => {
+    const t = table([{ text: 'x' }]);
+    await tool(t, 'request_roll', { targetCharacterName: 'Kael', reason: 'Pular', die: '1D20', dc: 'difícil', attribute: 'Destreza' });
+    const [req] = t.db.listPendingDiceRequests(t.camp.id);
+    expect(req).toMatchObject({ die: 'd20', dc: 13, attribute: 'DES' });
+    expect(t.world.executePlayerRoll({ campaignId: t.camp.id, playerId: req.targetPlayerId, requestId: req.id }).result.total).toBeGreaterThan(-5);
+  });
+
+  it('inimigo com números em texto luta com os números certos', async () => {
+    const t = table([{ text: 'x' }]);
+    await tool(t, 'start_combat', { mapTitle: 'Ponte', enemies: [{ name: 'Orc', hp: '20', defense: '13', attackBonus: '+4', damageDice: 6 }, null, 'Lobo'] });
+    const orc = t.db.getTacticalMap(t.camp.id)!.tokens.find((x) => x.name === 'Orc')!;
+    expect(orc).toMatchObject({ hpMax: 20, defense: 13, attackBonus: 4, damageDice: '1d6+1' });
+  });
+
+  it('mapa aceita só lugares e rotas que existem e não esconde o que já foi descoberto', async () => {
+    const t = table([{ text: 'x' }]);
+    await tool(t, 'update_world_map', { addOrUpdateNodes: [{ id: 'vila', name: 'Vila', type: 'povoado', discovered: true }, null, { name: 'Torre Alta', x: '9000', y: 1, discovered: false }], addRoutes: [{ from: 'vila', to: 'Torre Alta' }, { from: 'vila', to: 'nada' }], partyNodeId: 'nada' });
+    await tool(t, 'update_world_map', { addOrUpdateNodes: [{ id: 'vila', name: 'Vila', discovered: false }], partyNodeId: 'Torre Alta' });
+    const map = t.db.getWorldMap(t.camp.id);
+    const torre = map.nodes.find((n) => n.name === 'Torre Alta')!;
+    expect(map.nodes.find((n) => n.id === 'vila')).toMatchObject({ type: 'landmark', discovered: true });
+    expect(torre).toMatchObject({ x: 940, y: 60, discovered: true });
+    expect(map.routes.filter((r) => r.from === 'vila')).toEqual([{ from: 'vila', to: torre.id }]);
+    expect(map.partyNodeId).toBe(torre.id);
+  });
+
+  it('plano secreto em formato errado não quebra as rodadas seguintes', async () => {
+    const t = table([{ text: 'A noite cai sobre a vila.' }]);
+    await tool(t, 'update_narrative_plan', { hiddenThreats: 'um espião', openMysteries: { a: 1 }, approachingDanger: 'A enchente' });
+    expect(t.db.getCampaignSecrets(t.camp.id).narrativePlan).toMatchObject({ hiddenThreats: ['um espião'], openMysteries: [], approachingDanger: { title: 'A enchente', preventionClues: [] } });
+    expect(await t.play()).toBe('A noite cai sobre a vila.');
+  });
+
+  it('nome com parênteses e desmaiado não impede a cena', async () => {
+    const t = table([{ text: 'O vento sopra na ponte vazia.' }]);
+    t.db.saveCharacter({ ...t.sheet('Lyra'), name: 'Ly(ra', conditions: ['Inconsciente'], hpCurrent: 0 });
+    expect(await t.play()).toBe('O vento sopra na ponte vazia.');
+  });
+
+  it('herói criado no meio da luta ganha lugar no mapa e na ordem', async () => {
+    const t = table([{ text: 'x' }]);
+    await tool(t, 'start_combat', { mapTitle: 'Ponte', enemies: [{ name: 'Orc', hp: 20, defense: 13 }] });
+    const before = t.db.getCombat(t.camp.id)!;
+    const hero = { ...t.sheet('Lyra'), id: 'novato', playerId: 'outro', name: 'Novato' };
+    t.world.joinCombat(t.camp.id, hero);
+    t.world.joinCombat(t.camp.id, hero);
+    const after = t.db.getCombat(t.camp.id)!;
+    expect(after.initiativeOrder.slice(0, -1)).toEqual(before.initiativeOrder);
+    expect(after.initiativeOrder.at(-1)).toMatchObject({ characterId: 'novato', playerId: 'outro' });
+    const tokens = t.db.getTacticalMap(t.camp.id)!.tokens;
+    expect(new Set(tokens.map((k) => `${k.x},${k.y}`)).size).toBe(tokens.length);
+  });
+
+  it('depois de trocar de história, a busca acha as memórias novas e não os eventos antigos', () => {
+    const t = table([{ text: 'x' }]);
+    const event = (content: string, createdAt: string) => t.db.addEvent({ campaignId: t.camp.id, type: 'narration', visibility: 'public', content, createdAt });
+    event('O dragão antigo dorme na caverna.', '2026-01-01T00:00:00.000Z');
+    t.db.clearStory(t.camp.id, '2026-06-01T00:00:00.000Z');
+    event('O dragão novo voa sobre o mar.', '2026-07-01T00:00:00.000Z');
+    t.db.addCampaignMemory({ campaignId: t.camp.id, memoryType: 'semantic', subject: 'dragão', predicate: 'vive', object: 'mar', aliases: '', content: 'O dragão vive no mar.', status: 'confirmed', sourceEventIds: [], visibility: 'public', knownBy: [], importance: 1, confidence: 1 } as Parameters<typeof t.db.addCampaignMemory>[0]);
+    expect(t.db.searchEventsFts(t.camp.id, 'dragao').map((e) => e.content)).toEqual(['O dragão novo voa sobre o mar.']);
+    expect(t.db.searchCampaignMemoriesFts(t.camp.id, 'dragao')).toHaveLength(1);
   });
 });

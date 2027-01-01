@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { RoomStoryInfo } from '@rpg/shared';
 import { api, storage } from '../lib/api';
+import { forgetRoom } from '../lib/rooms';
 import { trackPlay } from '../lib/profile';
 import { Link, useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
@@ -71,6 +72,16 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
         <h1 className="text-4xl">Esta mesa foi encerrada</h1>
         <p className="mt-4 text-slate-300">{game.closed}</p>
         <Link to="/" className="btn btn-primary mt-5">Ir para o início</Link>
+      </div>
+    );
+  }
+
+  if (game.lost) {
+    return (
+      <div className="mx-auto max-w-md px-5 py-20">
+        <h1 className="text-4xl">Não achamos o seu lugar nesta mesa</h1>
+        <p className="mt-4 text-slate-300">A chave guardada neste aparelho não vale mais. Entre de novo com o seu nome para ganhar outro lugar.</p>
+        <button type="button" onClick={() => { forgetRoom(code); setToken(''); }} className="btn btn-primary mt-5">Entrar de novo</button>
       </div>
     );
   }

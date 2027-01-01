@@ -8,6 +8,7 @@ import type { RoomManager } from '../rooms/roomManager.js';
 import { startStory } from '../library/startStory.js';
 import { coverFromDataUrl, coverToDataUrl } from '../library/coverFile.js';
 import { readAdventure } from '../library/readAdventure.js';
+import { BackupError, exportBackup, restoreBackup } from '../play/campaignBackup.js';
 import { renderBook } from '../library/book.js';
 import { draftStory, MAX_SOURCE, type DraftRequest } from '../library/storyDraft.js';
 import { toPublicStory, type StoryStore } from '../library/storyStore.js';
@@ -92,6 +93,25 @@ export function registerLibraryRoutes(
   fastify.post('/api/admin/library/cover-file', { bodyLimit: 16 * 1024 * 1024 }, async (req, reply) => {
     const url = imageGen && coverFromDataUrl(String((req.body as { data?: string } | undefined)?.data ?? ''), imageGen.getMediaDir());
     return url ? { url } : reply.code(400).send({ error: 'A capa deste arquivo não é uma imagem válida.' });
+  });
+
+  fastify.get('/api/admin/campaigns/:id/backup', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const campaign = db.getCampaignById(id);
+    if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
+    reply.header('Content-Disposition', `attachment; filename="rpg-backup-${campaign.roomCode}.json"`);
+    return exportBackup(db, id, store.getLink(id));
+  });
+
+  fastify.post('/api/admin/campaigns/restore', { bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
+    try {
+      const { campaign, storyLink } = restoreBackup(db, req.body);
+      if (storyLink) store.link(campaign.id, storyLink);
+      return campaign;
+    } catch (err) {
+      if (err instanceof BackupError) return reply.code(400).send({ error: err.message });
+      throw err;
+    }
   });
 
   fastify.get('/api/admin/library/links', async () => store.listLinks());

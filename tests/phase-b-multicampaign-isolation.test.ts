@@ -10,6 +10,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
 import { describe, expect, it } from 'vitest';
 import { AccessContextFactory } from '../server/src/auth/accessContext.js';
+import { exportBackup } from '../server/src/play/campaignBackup.js';
 import { GameDatabase } from '../server/src/db/database.js';
 import {
   ExclusiveFileLock,
@@ -629,7 +630,7 @@ describe('Fase B — B-06 & B-08: FTS Seletivo/Integral, Fencing Pós-Crash, Exc
       expect(db.db.prepare('SELECT COUNT(*) as c FROM events_fts WHERE campaign_id = ?').get(c2.id)).toEqual({ c: 0 });
       expect(db.db.prepare('SELECT COUNT(*) as c FROM campaign_memories_fts WHERE campaign_id = ?').get(c2.id)).toEqual({ c: 0 });
 
-      const backupC1 = JSON.stringify(db.exportCampaignBackup(c1.id));
+      const backupC1 = JSON.stringify(exportBackup(db, c1.id));
       expect(backupC1).not.toContain('Mesa Beta');
     } finally {
       db.close();

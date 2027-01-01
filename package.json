@@ -16,13 +16,15 @@
     "start": "node server/dist/index.js",
     "dev:server": "npm run dev -w server",
     "dev:client": "npm run dev -w client",
-    "test": "vitest run",
+    "test": "vitest run --exclude tests/telas/**",
+    "test:telas": "vitest run tests/telas",
     "gauntlet:deterministic": "node tests/gauntlet/runner.mjs --mode deterministic",
     "gauntlet:stress": "node tests/gauntlet/runner.mjs --mode stress",
     "gauntlet:live": "node --env-file=.env tests/gauntlet/runner.mjs --mode live"
   },
   "devDependencies": {
+    "playwright-core": "^1.63.0",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vitest": "^5.1.2"
   }
 }

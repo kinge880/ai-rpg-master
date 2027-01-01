@@ -1,0 +1,115 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium, type Browser, type Page } from 'playwright-core';
+import { afterAll, beforeAll, beforeEach, afterEach, expect, it } from 'vitest';
+import { applyHpChange, createCharacterFromInput } from '../../server/src/engine/rules.js';
+import { createAppServer } from '../../server/src/index.js';
+
+/** Abre as telas de verdade, já compiladas, com a IA de teste. Precisa de `npm run build` antes. */
+const INSTALLED = '/opt/pw-browsers/chromium';
+let browser: Browser;
+let app: Awaited<ReturnType<typeof createAppServer>>;
+let base: string;
+let dir: string;
+let page: Page;
+let problems: string[];
+
+beforeAll(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telas-'));
+  app = await createAppServer({ dbPath: path.join(dir, 'jogo.db') });
+  app.db.updateAIConfig({ defaultProvider: 'mock', imageProvider: 'off', voiceProvider: 'off' });
+  await app.fastify.listen({ port: 0, host: '127.0.0.1' });
+  base = `http://127.0.0.1:${(app.fastify.server.address() as { port: number }).port}`;
+  browser = await chromium.launch(fs.existsSync(INSTALLED) ? { executablePath: INSTALLED } : { channel: 'chrome' });
+}, 60_000);
+afterAll(async () => {
+  await browser?.close();
+  await app?.fastify.close();
+  app?.db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(10_000);
+  problems = [];
+  page.on('pageerror', (err) => problems.push(String(err)));
+});
+afterEach(async () => {
+  await page.close();
+  expect(problems).toEqual([]);
+});
+
+const table = () => {
+  const c = app.db.createCampaign({ title: 'A Ponte' });
+  app.db.updateCampaignMeta(c.id, { phase: 'active' });
+  const p = app.db.joinPlayer(c.id, 'Ana');
+  app.db.saveCharacter(createCharacterFromInput({ campaignId: c.id, playerId: p.id, name: 'Ana', race: 'Humano', archetypeId: 'guardian' }));
+  return { c, p, hero: () => app.db.getCharacterByPlayerId(c.id, p.id)! };
+};
+const play = async (t: ReturnType<typeof table>) => {
+  await page.goto(`${base}/play/${t.c.roomCode}#chave=${t.p.sessionToken}`);
+  await page.waitForSelector('textarea');
+};
+
+it('todas as páginas do site abrem', { timeout: 60_000 }, async () => {
+  for (const url of ['/', '/explorar', '/criar', '/mesas', '/perfil', '/como-jogar', '/tv', '/admin', '/nada', '/historia/nao-existe']) {
+    await page.goto(base + url);
+    await page.locator('h1').first().waitFor();
+  }
+});
+
+it('quem entra pelo código cria o herói e faz uma ação', async () => {
+  const c = app.db.createCampaign({ title: 'A Torre' });
+  app.db.updateCampaignMeta(c.id, { phase: 'active' });
+  await page.goto(`${base}/play/${c.roomCode}`);
+  await page.locator('input').first().fill('Bia');
+  await page.locator('button[type=submit]').click();
+  await page.fill('#hero-name', 'Bia');
+  await page.locator('button[type=submit]').click();
+  await page.locator('textarea').fill('Converso com a guarda');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => app.db.listEvents(c.id, 50).some((e) => e.type === 'player_action' && e.content.includes('guarda')), { timeout: 10_000 }).toBe(true);
+});
+
+it('Defesa total gasta a vez', async () => {
+  const t = table();
+  await play(t);
+  app.world.startCombat({ campaignId: t.c.id, mapTitle: 'Ponte', enemies: [{ name: 'Goblin', hp: 30, defense: 12 }] });
+  const fight = app.db.getCombat(t.c.id)!;
+  app.db.saveCombat(t.c.id, { ...fight, currentTurnIndex: fight.initiativeOrder.findIndex((e) => e.kind === 'player') });
+  app.rooms.broadcastStateSync(t.c.id);
+  await page.getByText('Defesa total').click();
+  await expect.poll(() => app.db.getCombat(t.c.id)!.round > fight.round || app.db.getCombat(t.c.id)!.currentTurnIndex !== app.db.getCombat(t.c.id)!.initiativeOrder.findIndex((e) => e.kind === 'player'), { timeout: 10_000 }).toBe(true);
+});
+
+it('quem morre traz outro personagem, e nome repetido é recusado', async () => {
+  const t = table();
+  await play(t);
+  app.db.saveCharacter(applyHpChange(t.hero(), -999));
+  app.rooms.broadcastStateSync(t.c.id);
+  await page.getByRole('button', { name: 'Trazer outro personagem' }).click();
+  await page.fill('#hero-name', 'Ana');
+  await page.locator('button[type=submit]').click();
+  await page.getByText('Já existe um personagem chamado Ana').first().waitFor();
+  await page.fill('#hero-name', 'Caio');
+  await page.locator('button[type=submit]').click();
+  await page.waitForSelector('textarea');
+  expect(t.hero().name).toBe('Caio');
+});
+
+it('o anfitrião baixa o backup, apaga a mesa e abre de novo', async () => {
+  const t = table();
+  page.on('dialog', (d) => d.accept());
+  await page.goto(`${base}/admin?aba=mesas`);
+  const row = page.locator('li', { hasText: `sala ${t.c.roomCode}` });
+  const [download] = await Promise.all([page.waitForEvent('download'), row.getByRole('button', { name: 'Backup' }).click()]);
+  const file = path.join(dir, 'mesa.json');
+  await download.saveAs(file);
+  await row.getByRole('button', { name: 'Excluir' }).click();
+  await row.waitFor({ state: 'detached' });
+  await page.setInputFiles('input[type=file]', file);
+  await row.waitFor();
+  const back = app.db.getCampaignByRoomCode(t.c.roomCode)!;
+  expect(app.db.listCharacters(back.id).map((x) => x.name)).toEqual(['Ana']);
+});

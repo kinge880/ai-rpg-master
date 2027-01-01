@@ -63,6 +63,24 @@ export const NotFound: React.FC<{ title: string; text: string }> = ({ title, tex
   </div>
 );
 
+/** Sem isto, uma falha em qualquer parte da tela deixa a página em branco no meio da partida. */
+export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="mx-auto max-w-xl px-4 py-16 sm:px-6 sm:py-24">
+        <h1 className="text-4xl sm:text-5xl">Esta tela parou de funcionar</h1>
+        <p className="mt-3 text-lg text-slate-300">A história está guardada no servidor. Recarregue para continuar de onde parou.</p>
+        <button type="button" onClick={() => window.location.reload()} className="btn btn-primary mt-6">Recarregar</button>
+      </div>
+    );
+  }
+}
+
 /** Trilho de cartões. No dedo desliza; no mouse, que não arrasta, ganha setas enquanto houver o que mostrar. */
 export const Rail: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
   const ref = useRef<HTMLDivElement>(null);

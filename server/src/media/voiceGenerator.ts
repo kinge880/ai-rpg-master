@@ -2,13 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
-import { AUTO_VOICE, resolveNarrator, type NarratorPersona } from '@rpg/shared';
-import { directNarration, type SceneMood, type SpeakerInfo, type SpeechSegment } from './voiceDirector.js';
+import { AUTO_VOICE, LOCAL_NARRATOR, resolveNarrator, type NarratorPersona } from '@rpg/shared';
+import { directNarration, type SceneMood, type SpeechSegment } from './voiceDirector.js';
+import { localSpeech } from './localVoice.js';
 
 const GEMINI_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
 const EDGE_FALLBACK_VOICE = 'pt-BR-AntonioNeural';
 /** Sem o primeiro som neste prazo, a cena segue com a voz neural gratuita. */
 const GEMINI_FIRST_AUDIO_MS = 3500;
+/** A voz local costuma começar em menos de 1 s; a folga cobre a placa ocupada com a imagem. */
+const LOCAL_FIRST_AUDIO_MS = 4000;
+const LOCAL_PAUSE_MS = 30_000;
 const EDGE_PARALLEL = 4;
 /** As vozes saudáveis respondem em até 1,5 s. Sem resposta aqui, o trecho vai para a voz reserva. */
 const EDGE_FIRST_AUDIO_MS = 2500;
@@ -51,18 +55,18 @@ function pauseFrame(ms: number): Buffer {
 
 export interface NarrationRequest {
   text: string;
-  provider: 'gemini' | 'edge';
+  provider: 'local' | 'gemini' | 'edge';
   geminiKey?: string;
   style?: string;
   voiceName?: string;
   rate?: string;
   theme?: string;
-  speakers?: SpeakerInfo[];
   mood?: SceneMood;
 }
 
 /** Motores de fala. Separados para que os testes não dependam da rede. */
 export interface VoiceEngines {
+  local(p: { text: string; signal: AbortSignal }): AsyncIterable<Buffer>;
   gemini(p: { text: string; voice: string; style: string; apiKey: string; signal: AbortSignal }): AsyncIterable<Buffer>;
   edge(segment: SpeechSegment, signal: AbortSignal): Promise<Buffer>;
 }
@@ -207,12 +211,13 @@ export class VoiceGenerator {
   private ttsDir: string;
   private narrationJobs = new Map<string, NarrationJob>();
   private geminiBlockedUntil = 0;
+  private localBlockedUntil = 0;
   /** Vozes que falharam há pouco: os próximos trechos vão direto para a reserva. */
   private edgeBlockedUntil: Record<string, number> = {};
 
   constructor(
     mediaRootDir: string = path.join(process.cwd(), 'data', 'media'),
-    private engines: VoiceEngines = { gemini: geminiStream, edge: edgeSpeech }
+    private engines: VoiceEngines = { local: localSpeech, gemini: geminiStream, edge: edgeSpeech }
   ) {
     this.ttsDir = path.join(mediaRootDir, 'tts');
     fs.mkdirSync(this.ttsDir, { recursive: true });
@@ -243,10 +248,10 @@ export class VoiceGenerator {
   public start(req: NarrationRequest): NarrationJob {
     const text = cleanNarrationText(req.text);
     if (!text) throw new Error('Texto vazio para narração.');
-    const narrator = resolveNarrator(req.style, req.theme);
+    const narrator = resolveNarrator(req.provider === 'local' ? LOCAL_NARRATOR : req.style, req.theme);
     const id = crypto
       .createHash('sha256')
-      .update(JSON.stringify([2, text, req.provider, narrator.id, req.voiceName, req.rate, req.mood]))
+      .update(JSON.stringify([3, text, req.provider, narrator.id, req.voiceName, req.rate, req.mood]))
       .digest('hex')
       .slice(0, 24);
     const known = this.get(id);
@@ -274,7 +279,12 @@ export class VoiceGenerator {
     const edgeVoice = chosen?.includes('-') ? chosen : undefined;
     const geminiVoice = chosen && !edgeVoice ? chosen : narrator.gemini.voice;
 
-    if (req.provider === 'gemini' && req.geminiKey && Date.now() >= this.geminiBlockedUntil) {
+    if (req.provider === 'local' && Date.now() >= this.localBlockedUntil) {
+      const outcome = await this.speakLocal(job, text);
+      if (outcome !== 'nothing') return outcome === 'complete';
+    }
+    // Com a voz local fora do ar, quem tem chave do Gemini ouve a segunda melhor voz.
+    if (req.provider !== 'edge' && req.geminiKey && Date.now() >= this.geminiBlockedUntil) {
       const outcome = await this.speakGemini(job, text, geminiVoice, narrator, req);
       if (outcome !== 'nothing') return outcome === 'complete';
     }
@@ -285,10 +295,30 @@ export class VoiceGenerator {
         narrator,
         voice: edgeVoice,
         rate: Number.parseInt(req.rate ?? '0', 10) || 0,
-        speakers: req.speakers,
         mood: req.mood,
       })
     );
+  }
+
+  private async speakLocal(job: NarrationJob, text: string): Promise<'complete' | 'partial' | 'nothing'> {
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(new Error('voz local demorou a começar')), LOCAL_FIRST_AUDIO_MS);
+    let spoke = false;
+    try {
+      for await (const pcm of this.engines.local({ text, signal: AbortSignal.any([job.signal, late.signal]) })) {
+        clearTimeout(timer);
+        spoke = true;
+        job.push(frame(FRAME.pcm, pcm));
+      }
+      return spoke ? 'complete' : 'nothing';
+    } catch (err) {
+      if (job.signal.aborted) throw err;
+      this.localBlockedUntil = Date.now() + LOCAL_PAUSE_MS;
+      console.warn('[Voz] Voz local indisponível, usando a reserva:', err instanceof Error ? err.message : err);
+      return spoke ? 'partial' : 'nothing';
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async speakGemini(

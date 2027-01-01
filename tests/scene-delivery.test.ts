@@ -8,7 +8,7 @@ import type { AIProvider } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 import type { ImageGenerator } from '../server/src/media/imageGenerator.js';
-import { directNarration, splitDialogue } from '../server/src/media/voiceDirector.js';
+import { directNarration } from '../server/src/media/voiceDirector.js';
 import { VoiceGenerator, type VoiceEngines } from '../server/src/media/voiceGenerator.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
 
@@ -16,9 +16,14 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'voz-'));
 
 /** Motores falsos: registram os pedidos e demoram o que o teste mandar. */
-function voices(opts: { geminiFirst?: number; geminiFails?: number; edgeMs?: number } = {}) {
+function voices(opts: { local?: 'ok' | 'fora'; geminiFirst?: number; geminiFails?: number; edgeMs?: number } = {}) {
   const calls: string[] = [];
   const engines: VoiceEngines = {
+    async *local(p) {
+      calls.push(`local:${p.text}`);
+      if (opts.local !== 'ok') throw new Error('desligada');
+      yield Buffer.alloc(4, 3);
+    },
     async *gemini(p) {
       calls.push(`gemini:${p.voice}`);
       if (opts.geminiFails) throw Object.assign(new Error('cota'), { status: opts.geminiFails });
@@ -40,25 +45,13 @@ function voices(opts: { geminiFirst?: number; geminiFails?: number; edgeMs?: num
 }
 
 describe('Direção de voz', () => {
-  it('separa fala e narração, com aspas ou travessão, sem confundir palavra destacada', () => {
-    expect(splitDialogue('Aldric recua. “Saiam daqui!”, grita ele.').map((s) => s.speech)).toEqual([false, true, false]);
-    expect(splitDialogue('— Saiam daqui — diz Aldric. — Agora.').map((s) => s.speech)).toEqual([true, false, true]);
-    expect(splitDialogue('O tal "herói" sorri.')).toHaveLength(1);
-  });
-
-  it('cada personagem mantém uma voz própria, diferente da do narrador', () => {
-    const narrator = resolveNarrator('epic');
-    const speakers = [
-      { name: 'Aldric', about: 'taverneiro, homem calvo' },
-      { name: 'Mirena', about: 'bruxa da floresta' },
-    ];
-    const say = (text: string) => directNarration({ text, narrator, speakers });
-    const scene = say('A porta range. “Entrem logo”, diz Aldric. “Eles já sabem”, sussurra Mirena.');
-    const voice = (part: string) => scene.find((s) => s.text.includes(part))!;
-    expect(voice('Eles já').voice).toMatch(/Francisca|Thalita/);
-    expect(voice('Entrem').voice).not.toBe(voice('Eles já').voice);
-    const { voice: v, rate, pitch } = say('Horas depois, “boa noite”, diz Aldric.').find((s) => s.text.includes('boa'))!;
-    expect({ v, rate, pitch }).toEqual({ v: voice('Entrem').voice, rate: voice('Entrem').rate, pitch: voice('Entrem').pitch });
+  it('uma voz só narra a cena, inclusive as falas', () => {
+    const scene = directNarration({
+      text: 'A porta range. “Entrem logo”, diz Aldric.\n— Eles já sabem — sussurra Mirena.',
+      narrator: resolveNarrator('mystery'),
+    });
+    expect(new Set(scene.map((s) => `${s.voice}|${s.pitch}|${s.rate}`)).size).toBe(1);
+    expect(scene.map((s) => s.text).join(' ')).toContain('Entrem logo');
   });
 
   it('suspense, grito e combate mudam o ritmo', () => {
@@ -101,9 +94,35 @@ describe('Produção da voz', () => {
     expect(calls.filter((c) => c.startsWith('edge')).every((c) => c.includes('Neural'))).toBe(true);
   });
 
+  it('com a voz local, a cena inteira vai em um pedido só, sem tocar na internet', async () => {
+    const { gen, calls } = voices({ local: 'ok' });
+    expect(await gen.start({ text, provider: 'local', geminiKey: 'k' }).firstAudio).toBe(true);
+    expect(calls).toEqual([`local:${text}`]);
+  });
+
+  it('voz local fora do ar cede lugar à reserva e não atrasa a cena seguinte', async () => {
+    const { gen, calls } = voices({ local: 'fora' });
+    expect(await gen.start({ text, provider: 'local' }).firstAudio).toBe(true);
+    expect(await gen.start({ text: 'Outra cena.', provider: 'local' }).firstAudio).toBe(true);
+    expect(calls.filter((c) => c.startsWith('local'))).toHaveLength(1);
+    expect(calls.some((c) => c.startsWith('edge'))).toBe(true);
+  });
+
+  it('a voz local assume uma vez só; depois vale a escolha do anfitrião', () => {
+    const db = new GameDatabase(':memory:');
+    db.updateAIConfig({ voiceProvider: 'edge', voiceName: 'pt-BR-FranciscaNeural' });
+    expect(db.adoptLocalVoice()).toBe(true);
+    expect(db.getInternalAIConfig()).toMatchObject({ voiceProvider: 'local', voiceName: 'auto', voiceStyle: 'mystery' });
+    db.updateAIConfig({ voiceProvider: 'off' });
+    expect(db.adoptLocalVoice()).toBe(false);
+    expect(db.getInternalAIConfig().voiceProvider).toBe('off');
+    db.close();
+  });
+
   it('voz do Edge que falha cede lugar à reserva e não é tentada de novo em seguida', async () => {
     const asked: string[] = [];
     const gen = new VoiceGenerator(tmp(), {
+      local: async function* () {},
       gemini: async function* () {},
       edge: async (s) => {
         asked.push(s.voice);
@@ -120,6 +139,7 @@ describe('Produção da voz', () => {
   it('entrega os trechos na ordem mesmo produzindo em paralelo', async () => {
     const order: string[] = [];
     const gen = new VoiceGenerator(tmp(), {
+      local: async function* () {},
       gemini: async function* () {},
       edge: async (s) => {
         await wait(s.text.startsWith('Um') ? 40 : 1);

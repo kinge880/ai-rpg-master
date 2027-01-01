@@ -27,6 +27,7 @@ import { narrationRequest } from '../ai/sceneDelivery.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
+import { localVoiceStatus, startLocalVoice } from '../media/localVoice.js';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { isAdminRequestAuthorized, resolveAdminToken } from '../auth/adminAuth.js';
@@ -390,8 +391,11 @@ export function registerApiRoutes(
     }
 
     db.updateAIConfig(updates);
+    if (updates.voiceProvider === 'local') startLocalVoice();
     return db.getPublicAIConfig();
   });
+
+  fastify.get('/api/admin/voz-local', () => localVoiceStatus());
 
   fastify.get('/api/admin/comfyui/status', async () => {
     const cfg = db.getInternalAIConfig();

@@ -11,10 +11,10 @@ const MIN_GRACE_MS = 1200;
 
 type SceneImage = { url: string; prompt: string } | undefined;
 
-/** Pedido de voz da narração, com os personagens que podem falar e o clima da cena. */
+/** Pedido de voz da narração, com o tema da história e o clima da cena. */
 export function narrationRequest(db: GameDatabase, campaignId: string, text: string) {
   const cfg = db.getInternalAIConfig();
-  if (cfg.voiceProvider !== 'gemini' && cfg.voiceProvider !== 'edge') return undefined;
+  if (cfg.voiceProvider === 'browser' || cfg.voiceProvider === 'off') return undefined;
   const camp = db.getCampaignById(campaignId);
   return {
     text,
@@ -24,10 +24,6 @@ export function narrationRequest(db: GameDatabase, campaignId: string, text: str
     voiceName: cfg.voiceName,
     rate: cfg.voiceRate,
     theme: `${camp?.theme ?? ''} ${camp?.atmosphere ?? ''}`,
-    speakers: [
-      ...db.listNPCs(campaignId).map((n) => ({ name: n.name, about: `${n.role} ${n.publicSummary}` })),
-      ...db.listCharacters(campaignId).map((c) => ({ name: c.name, about: `${c.race} ${c.archetype} ${c.appearance ?? ''}` })),
-    ],
     mood: { combat: Boolean(db.getCombat(campaignId)?.active), tension: camp?.tensionLevel },
   };
 }

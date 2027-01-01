@@ -8,6 +8,8 @@ export interface NarratorPersona {
 }
 
 export const AUTO_NARRATOR = 'auto';
+/** O único narrador com voz própria no computador do anfitrião. */
+export const LOCAL_NARRATOR = 'mystery';
 /** Usa a voz que combina com o narrador escolhido. */
 export const AUTO_VOICE = 'auto';
 
@@ -16,8 +18,8 @@ export const NARRATORS: readonly NarratorPersona[] = [
   {
     id: 'tavern',
     label: 'Mestre da Taverna',
-    description: 'Brincalhão e caloroso, exagera nas vozes dos personagens',
-    gemini: { voice: 'Sadachbia', style: 'lively tavern storyteller, playful and warm, theatrical character voices' },
+    description: 'Brincalhão e caloroso, como quem divide um segredo',
+    gemini: { voice: 'Sadachbia', style: 'lively tavern storyteller, playful and warm' },
     edge: { voice: 'pt-BR-AntonioNeural', rate: 7, pitch: 10 },
   },
   {

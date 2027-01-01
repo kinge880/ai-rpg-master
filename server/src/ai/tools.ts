@@ -132,7 +132,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
   {
     name: 'use_ability',
     description:
-      'Ativa uma habilidade ou magia da ficha do personagem debitando PE atomicamente. Falha se a habilidade não existir ou se faltar PE.',
+      'Ativa uma habilidade ou magia da ficha do personagem debitando PE atomicamente. Falha se a habilidade não existir ou se faltar PE. Para habilidade que causa dano a um inimigo, use resolve_attack com abilityName.',
     parameters: {
       type: 'object',
       properties: {
@@ -153,6 +153,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
         targetName: { type: 'string' },
         enemyMaxHp: { type: 'number' },
         enemyDefense: { type: 'number' },
+        abilityName: { type: 'string', description: 'Habilidade de dano da ficha usada no golpe. Já debita o PE: não chame use_ability junto.' },
       },
       required: ['attackerName', 'targetName'],
     },
@@ -584,6 +585,7 @@ export async function executeGMTool(
         targetName: String(args.targetName || ''),
         enemyMaxHp: typeof args.enemyMaxHp === 'number' ? args.enemyMaxHp : undefined,
         enemyDefense: typeof args.enemyDefense === 'number' ? args.enemyDefense : undefined,
+        abilityName: typeof args.abilityName === 'string' && args.abilityName.trim() ? args.abilityName : undefined,
         askPlayer: true,
       });
       return { output: res.summary, stateChanged: res.ok, failed: !res.ok };

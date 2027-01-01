@@ -468,11 +468,11 @@ describe('Autoridade do servidor — mesa em tempo real', () => {
   it('o turno espera a rolagem que o Mestre pediu e só então avança', async () => {
     const t = await table(2, (call) =>
       call === 1
-        ? [{ id: 'r1', name: 'request_roll', arguments: { targetCharacterName: 'Brida', reason: 'Golpe Devastador', attribute: 'FOR', dc: 13 } }]
+        ? [{ id: 'r1', name: 'request_roll', arguments: { targetCharacterName: 'Brida', reason: 'Empurrar o armário', attribute: 'FOR', dc: 13 } }]
         : []
     );
     t.fight(['Brida', 'Osso-Vazio', 'Vesk'], ['Osso-Vazio']);
-    t.sockets[0].emit('player:action', { text: 'Uso Golpe Devastador!', actionId: 'a1' });
+    t.sockets[0].emit('player:action', { text: 'Empurro o armário para bloquear a porta!', actionId: 'a1' });
     await t.until(() => t.narrations() === 1);
     await new Promise((r) => setTimeout(r, 80));
     expect(t.turnOf()).toBe('Brida');

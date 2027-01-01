@@ -72,7 +72,12 @@ export class MockGMProvider implements AIProvider {
     }
 
     // Active game: trigger rich tool calls depending on user text
-    const lower = userText.toLowerCase();
+    // Só o que chegou depois da última narração conta; senão uma palavra antiga pediria o mesmo teste para sempre.
+    const lastNarration = params.messages.map((m) => m.role).lastIndexOf('assistant');
+    const fresh = params.messages.slice(lastNarration + 1).filter((m) => m.role === 'user');
+    const rolled = fresh.some((m) => m.content.includes('[RESULTADO OFICIAL DO SERVIDOR]'));
+    const actions = fresh.filter((m) => m.content.startsWith('[PÚBLICO] [') && !m.content.includes('[CONVERSA DO GRUPO'));
+    const lower = rolled ? '' : (actions.length > 0 ? actions : fresh).map((m) => m.content).join('\n').toLowerCase();
     const toolCalls: AIToolCall[] = [];
 
     if (lower.includes('combate') || lower.includes('ataco') || lower.includes('emboscada')) {

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { KeyRound, MonitorPlay } from 'lucide-react';
 import { forgetRoom } from '../lib/rooms';
 import { Link } from '../lib/router';
+import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
 import { JoinDialog } from '../story/JoinDialog';
 import { loadJoinedRooms, RoomTile } from './HomePage';
@@ -24,13 +25,14 @@ export const TablesPage: React.FC = () => {
                 forgetRoom(room.roomCode);
                 rooms.reload();
               }}
-              className="mt-1 min-h-9 px-2 text-sm text-slate-400 hover:text-slate-100"
+              className="mt-1 min-h-11 px-2 text-sm text-slate-400 hover:text-slate-100"
             >
               Tirar da lista
             </button>
           </li>
         ))}
       </ul>
+      {rooms.error && <Notice tone="error">{rooms.error} <button type="button" onClick={rooms.reload} className="ml-2 font-semibold underline">Tentar de novo</button></Notice>}
       {rooms.data?.length === 0 && (
         <div className="rounded-2xl border border-line bg-panel p-8">
           <h2 className="text-2xl">Nenhuma história em andamento</h2>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { api, errorText, HOST_PIN_EVENT, setHostPin } from './api';
+import { Link } from './router';
 
 export const Dialog: React.FC<{ title: string; onClose: () => void; children: React.ReactNode }> = ({ title, onClose, children }) => {
   const ref = useRef<HTMLDialogElement>(null);
@@ -50,6 +51,53 @@ export const Notice: React.FC<{ tone?: 'error' | 'info'; children: React.ReactNo
     {children}
   </div>
 );
+
+export const NotFound: React.FC<{ title: string; text: string }> = ({ title, text }) => (
+  <div className="mx-auto max-w-xl px-4 py-16 sm:px-6 sm:py-24">
+    <h1 className="text-4xl sm:text-5xl">{title}</h1>
+    <p className="mt-3 text-lg text-slate-300">{text}</p>
+    <div className="mt-6 flex flex-wrap gap-3">
+      <Link to="/explorar" className="btn btn-primary">Ver as histórias</Link>
+      <Link to="/" className="btn btn-quiet">Ir para o início</Link>
+    </div>
+  </div>
+);
+
+/** Trilho de cartões. No dedo desliza; no mouse, que não arrasta, ganha setas enquanto houver o que mostrar. */
+export const Rail: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setRoom({ left: el.scrollLeft > 8, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 8 });
+    measure();
+    el.addEventListener('scroll', measure, { passive: true });
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener('scroll', measure);
+      observer.disconnect();
+    };
+  }, [React.Children.count(children)]);
+  const arrow = (side: 'left' | 'right') => (
+    <button
+      type="button"
+      aria-label={side === 'left' ? `${label}: voltar` : `${label}: ver mais`}
+      onClick={() => ref.current?.scrollBy({ left: (side === 'left' ? -0.8 : 0.8) * ref.current.clientWidth, behavior: 'smooth' })}
+      className={`absolute top-28 z-10 hidden size-12 place-items-center rounded-full border border-line bg-night text-slate-100 hover:bg-raised pointer-fine:grid ${side === 'left' ? '-left-4' : '-right-4'}`}
+    >
+      {side === 'left' ? <ChevronLeft className="size-6" /> : <ChevronRight className="size-6" />}
+    </button>
+  );
+  return (
+    <div className="relative">
+      <div ref={ref} className="rail rail-bleed">{children}</div>
+      {room.left && arrow('left')}
+      {room.right && arrow('right')}
+    </div>
+  );
+};
 
 /** Confirma que quem está usando é o anfitrião, quando o acesso não vem do próprio PC do servidor. */
 export const HostPinPrompt: React.FC = () => {

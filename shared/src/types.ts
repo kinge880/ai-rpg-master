@@ -265,7 +265,7 @@ export interface DiceRollRequest {
   /** Teste de uma ação secreta: só o dono vê o pedido e o resultado. */
   isPrivate?: boolean;
   /** O dado é de um ataque. A defesa do alvo não vai para a tela. */
-  attack?: { targetName: string; bonus: number };
+  attack?: { targetName: string; bonus: number; abilityName?: string };
   resolved: boolean;
 }
 
@@ -389,6 +389,8 @@ export interface CampaignPublicState {
   gmNotes?: GmNote[];
   /** A última rodada ainda pode ser desfeita ou respondida de novo. */
   canRevert?: boolean;
+  /** A última cena falhou (IA fora do ar, por exemplo) e pode ser pedida de novo. */
+  gmFailed?: boolean;
 }
 
 export interface AdminXRayState {

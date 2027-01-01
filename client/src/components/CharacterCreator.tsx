@@ -35,9 +35,11 @@ interface CharacterCreatorProps {
     portraitUrl?: string;
   }) => void;
   submitLabel?: string;
+  /** Entra depois da ficha, antes do botão de concluir. */
+  children?: React.ReactNode;
 }
 
-export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSummary, onCreate, submitLabel = 'Entrar na história' }) => {
+export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSummary, onCreate, submitLabel = 'Entrar na história', children }) => {
   const [selectedArchetype, setSelectedArchetype] = useState(ARCHETYPES[0]);
   const [name, setName] = useState('');
   const [race, setRace] = useState('Humano');
@@ -271,6 +273,8 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
           </ul>
         </div>
       </details>
+
+      {children}
 
       <div className="sticky bottom-0 -mx-4 border-t border-line bg-night px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:bottom-[var(--bottom-nav,0px)]">
         <p className="mb-2 text-center text-sm text-slate-300">Vida {previewHp}, energia {previewPe}, reflexos {10 + desMod + selectedArchetype.armorBonus}</p>

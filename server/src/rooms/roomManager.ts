@@ -177,6 +177,8 @@ export class RoomManager {
   private playedTurns = new Map<string, string>();
   /** Dados já rolados que esperam os dos colegas: o Mestre narra a cena uma vez só, com todos. */
   private heldRolls = new Map<string, string[]>();
+  /** Última cena que a IA não entregou, para pedir de novo sem o jogador repetir a ação. */
+  private failedScenes = new Map<string, { promptHint?: string; secretPlayerId?: string }>();
   private themeVotes = new Map<string, ThemeVoteState>();
   private explorationActed = new Map<string, Set<string>>();
   private explorationRoundNum = new Map<string, number>();
@@ -258,16 +260,18 @@ export class RoomManager {
   private askDirectAttack(campaignId: string, playerId: string, text: string): boolean {
     const char = this.db.getCharacterByPlayerId(campaignId, playerId);
     const intent = analyzeIntent(text);
-    if (!char || !intent.isHostileAttack || intent.kind !== 'direct_action') return false;
     if (intent.isCompound || intent.isPrivateAction || intent.exceedsActionEconomy || intent.hasPhysicalRisk) return false;
     const plain = ` ${normalizeText(text)} `;
+    const used = (char?.abilities ?? []).filter((a) => plain.includes(` ${normalizeText(a.name)} `));
+    const ability = used.length === 1 && used[0].damageDice && / (?:uso|ataco|lanco|ativo) /.test(plain) ? used[0] : undefined;
+    if (!char || intent.kind !== 'direct_action' || (!intent.isHostileAttack && !ability)) return false;
     if (/ (?:nao|se|para|enquanto|sem) /.test(plain)) return false;
-    if (char.abilities.some((a) => plain.includes(` ${normalizeText(a.name)} `))) return false;
+    if (used.length > 0 && !ability) return false;
     const foes = (this.db.getTacticalMap(campaignId)?.tokens ?? []).filter((t) => t.kind === 'enemy' && t.hpCurrent > 0);
     const named = foes.filter((t) => plain.includes(` ${normalizeText(t.name)} `));
-    const target = named.length === 1 ? named[0] : named.length === 0 && foes.length === 1 && / (?:atac|golpe)/.test(plain) ? foes[0] : undefined;
+    const target = named.length === 1 ? named[0] : named.length === 0 && foes.length === 1 && (ability || / (?:atac|golpe)/.test(plain)) ? foes[0] : undefined;
     if (!target) return false;
-    return this.world.resolveCombatAttack({ campaignId, attackerName: char.name, targetName: target.name, askPlayer: true }).ok;
+    return this.world.resolveCombatAttack({ campaignId, attackerName: char.name, targetName: target.name, abilityName: ability?.name, askPlayer: true }).ok;
   }
 
   private setupListeners(): void {
@@ -735,7 +739,7 @@ export class RoomManager {
             type: 'system',
             visibility: 'public',
             actorName: char.name,
-            content: `${char.name} (${char.archetype}) confirmou a ficha e está pronto para a aventura!`,
+            content: `${char.name}, ${char.archetype}, entrou na história.`,
           });
           this.broadcastStateSync(campaignId);
           this.emitAdminXRay(campaignId);
@@ -817,6 +821,16 @@ export class RoomManager {
         this.broadcastStateSync(campaignId);
       });
 
+      socket.on('table:try_scene_again', async () => {
+        const failed = this.failedScenes.get(campaignId);
+        if (!failed || !playerId || this.scenes.has(campaignId)) return;
+        if (failed.secretPlayerId && failed.secretPlayerId !== playerId) return;
+        await this.runScene(campaignId, async () => {
+          await this.narrate(campaignId, failed.promptHint, failed.secretPlayerId);
+          await this.settleCombat(campaignId);
+        });
+      });
+
       socket.on('player:start_theme_vote', () => {
         if (!playerId) return;
         const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
@@ -839,8 +853,8 @@ export class RoomManager {
           visibility: 'public',
           actorName: player.name,
           content: autoApprove
-            ? `${player.name} iniciou a mudança de narrativa (aprovada automaticamente).`
-            : `${player.name} propôs mudar a narrativa da campanha! Todos os jogadores devem votar.`,
+            ? `${player.name} vai escolher outra história.`
+            : `${player.name} quer trocar a história da mesa. Todos precisam concordar.`,
         });
         this.broadcastStateSync(campaignId);
       });
@@ -848,8 +862,9 @@ export class RoomManager {
       socket.on('player:vote_theme', (payload: { approve: boolean }) => {
         if (!playerId) return;
         const vote = this.themeVotes.get(campaignId);
-        if (!vote || vote.status !== 'voting') return;
+        if (!vote) return;
 
+        // Desistir vale também depois de aprovado, senão o pedido ficaria preso na tela de todos.
         if (!payload?.approve) {
           this.themeVotes.delete(campaignId);
           const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
@@ -857,11 +872,12 @@ export class RoomManager {
             campaignId,
             type: 'system',
             visibility: 'public',
-            content: `${player?.name || 'Um jogador'} recusou a mudança de tema. A narrativa atual continua.`,
+            content: `${player?.name || 'Um jogador'} preferiu continuar na história atual.`,
           });
           this.broadcastStateSync(campaignId);
           return;
         }
+        if (vote.status !== 'voting') return;
 
         if (!vote.approvals.includes(playerId)) {
           vote.approvals.push(playerId);
@@ -875,7 +891,7 @@ export class RoomManager {
             campaignId,
             type: 'system',
             visibility: 'public',
-            content: `Todos aprovaram! Aguardando ${vote.initiatedByName} definir a nova temática.`,
+            content: `Todos concordaram. ${vote.initiatedByName} escolhe a nova história.`,
           });
         }
         this.broadcastStateSync(campaignId);
@@ -923,7 +939,7 @@ export class RoomManager {
               type: 'narration',
               visibility: 'public',
               actorName: 'Mestre',
-              content: `✨ Nova Narrativa Iniciada: **${premise.title}**\n\n${premise.openingNarration}`,
+              content: premise.openingNarration,
             });
 
             this.themeVotes.delete(campaignId);
@@ -1100,7 +1116,7 @@ export class RoomManager {
     } finally {
       if (this.scenes.get(campaignId) === scene) {
         this.scenes.delete(campaignId);
-        if (this.turns.canRevert(campaignId)) this.broadcastStateSync(campaignId);
+        if (this.turns.canRevert(campaignId) || this.failedScenes.has(campaignId)) this.broadcastStateSync(campaignId);
       }
     }
   }
@@ -1111,12 +1127,13 @@ export class RoomManager {
     this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
     this.broadcastStateSync(campaignId);
     this.io.to(`room:${campaignId}`).emit('gm:typing', true);
+    this.failedScenes.delete(campaignId);
 
     try {
       const res = await this.ai.runGMTurn(campaignId, promptHint, secretPlayerId);
       if (res.error) {
         this.io.to(`admin:${campaignId}`).emit('admin:error', res.error);
-        this.io.to(`room:${campaignId}`).emit('error:message', 'O Mestre teve um contratempo de conexão. O Anfitrião pode verificar o painel ou tentar novamente.');
+        if (!res.narrationEvent) this.failedScenes.set(campaignId, { promptHint, secretPlayerId });
       }
       this.broadcastStateSync(campaignId);
       this.emitAdminXRay(campaignId);
@@ -1227,6 +1244,7 @@ export class RoomManager {
     const campaignId = accessContext.campaignId;
     const cfg = this.db.getInternalAIConfig();
 
+    const failed = this.failedScenes.get(campaignId);
     const baseMeta = {
       projectedView: view,
       campaign: view.campaign,
@@ -1247,6 +1265,7 @@ export class RoomManager {
       quests: this.db.getQuests(campaignId),
       gmNotes: this.db.getGmNotes(campaignId),
       canRevert: !this.scenes.has(campaignId) && this.turns.canRevert(campaignId),
+      gmFailed: Boolean(failed) && !this.scenes.has(campaignId) && (!failed?.secretPlayerId || (view.viewKind === 'player' && view.viewerPlayerId === failed.secretPlayerId)),
     };
 
     if (view.viewKind === 'player') {
@@ -1316,6 +1335,7 @@ export class RoomManager {
     this.turns.forget(campaignId);
     this.playedTurns.delete(campaignId);
     this.heldRolls.delete(campaignId);
+    this.failedScenes.delete(campaignId);
     this.themeVotes.delete(campaignId);
     this.explorationActed.delete(campaignId);
     this.explorationRoundNum.delete(campaignId);

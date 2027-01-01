@@ -545,7 +545,7 @@ export class WorldManager {
   private executeAttackRoll(req: DiceRollRequest, playerName: string): { result: DiceRollResult; event: GameEvent; summary: string } {
     const { campaignId, targetCharacterName: attackerName } = req;
     this.db.saveDiceRequest({ ...req, resolved: true });
-    const res = this.resolveCombatAttack({ campaignId, attackerName, targetName: req.attack!.targetName, quiet: true });
+    const res = this.resolveCombatAttack({ campaignId, attackerName, targetName: req.attack!.targetName, abilityName: req.attack!.abilityName, quiet: true });
     if (!res.ok || !res.roll) throw new Error(res.summary);
     const attack = { targetName: req.attack!.targetName, hit: Boolean(res.hit), damage: res.damage ?? 0, defeated: Boolean(res.defeated) };
     const result: DiceRollResult = {
@@ -571,7 +571,7 @@ export class WorldManager {
       type: 'roll_result',
       ...this.eventAudience(campaignId),
       actorName: attackerName,
-      content: `${attackerName} atacou ${attack.targetName}: ${detail}.`,
+      content: `${attackerName} atacou ${attack.targetName}${req.attack!.abilityName ? ` com ${req.attack!.abilityName}` : ''}: ${detail}.`,
       metadata: { ...result, detail } as unknown as Record<string, unknown>,
     });
     return { result, event, summary: res.summary };
@@ -773,6 +773,8 @@ export class WorldManager {
     targetName: string;
     enemyMaxHp?: number;
     enemyDefense?: number;
+    /** Habilidade da ficha no lugar da arma: gasta PE quando o dado rola e causa o dano dela. */
+    abilityName?: string;
     /** Se quem ataca é um jogador conectado, pede o dado a ele em vez de rolar no lugar dele. */
     askPlayer?: boolean;
     /** Sem aviso na crônica: quem chamou registra o resultado. */
@@ -795,6 +797,12 @@ export class WorldManager {
         return refuse(`${attackerChar.name} não pode atacar agora (defesa total ou condição impeditiva).`);
       }
     }
+    // O custo é conferido agora e cobrado só na hora do dado, para um pedido abandonado não gastar energia.
+    const cast = attackerChar && params.abilityName ? useCharacterAbility(attackerChar, params.abilityName) : undefined;
+    if (params.abilityName && !attackerChar) return refuse('Só personagens de jogadores usam habilidades da ficha.');
+    if (cast && !cast.ok) return refuse(cast.reason);
+    const ability = cast?.ability;
+    if (ability && !ability.damageDice) return refuse(`"${ability.name}" não causa dano. Use use_ability.`);
     const asksPlayer = Boolean(
       params.askPlayer &&
         attackerChar &&
@@ -857,7 +865,9 @@ export class WorldManager {
     const targetChar = targetToken.characterId
       ? this.db.getCharacterById(params.campaignId, targetToken.characterId)
       : undefined;
-    const weapon = attackerChar?.inventory.find((i) => i.type === 'weapon' && i.equipped && i.damageDice);
+    const weapon = ability ? undefined : attackerChar?.inventory.find((i) => i.type === 'weapon' && i.equipped && i.damageDice);
+    const attribute: AttributeKey =
+      ability?.attribute ?? (attackerChar && attackerChar.attributes.DES > attackerChar.attributes.FOR ? 'DES' : 'FOR');
 
     if (asksPlayer && attackerChar && !targetChar) {
       const open = this.db
@@ -869,13 +879,14 @@ export class WorldManager {
         campaignId: params.campaignId,
         targetPlayerId: attackerChar.playerId,
         targetCharacterName: attackerChar.name,
-        reason: `Atacar ${targetToken.name}${weapon ? ` com ${weapon.name}` : ''}`,
-        attribute: attackerChar.attributes.DES > attackerChar.attributes.FOR ? 'DES' : 'FOR',
+        reason: ability ? `${ability.name} contra ${targetToken.name}` : `Atacar ${targetToken.name}${weapon ? ` com ${weapon.name}` : ''}`,
+        attribute,
         dc: 0,
         die: 'd20',
         attack: {
           targetName: targetToken.name,
-          bonus: Math.max(attackerChar.attributes.FOR, attackerChar.attributes.DES) + 2 + getAttackModifierPenalty(attackerChar),
+          bonus: attackerChar.attributes[attribute] + 2 + getAttackModifierPenalty(attackerChar),
+          ...(ability ? { abilityName: ability.name } : {}),
         },
         ...(this.secretTurns.has(params.campaignId) ? { isPrivate: true } : {}),
         resolved: false,
@@ -887,18 +898,20 @@ export class WorldManager {
     }
 
     const attackBonus = attackerChar
-      ? Math.max(attackerChar.attributes.FOR, attackerChar.attributes.DES) + 2
+      ? attackerChar.attributes[attribute] + 2
       : (attackerToken.attackBonus ?? 3);
     const targetDefense = targetChar?.defense ?? targetToken.defense;
 
     const attackRes = resolveTokenAttack({
       attackerBonus: attackBonus,
       targetDefense,
-      damageDice: attackerChar ? (weapon?.damageDice ?? UNARMED_DAMAGE) : (attackerToken.damageDice ?? '1d6+1'),
+      damageDice: ability?.damageDice ?? (attackerChar ? (weapon?.damageDice ?? UNARMED_DAMAGE) : (attackerToken.damageDice ?? '1d6+1')),
       critRange: weapon?.critRange,
       critMultiplier: weapon?.critMultiplier,
       attackerPenalty: attackerChar ? getAttackModifierPenalty(attackerChar) : 0,
     });
+
+    if (cast?.character) this.db.saveCharacter(cast.character);
 
     let nextTargetHp = targetToken.hpCurrent ?? 0;
     let fate = '';
@@ -921,7 +934,7 @@ export class WorldManager {
       this.db.saveTacticalMap(params.campaignId, nextMap);
     }
 
-    const summary = `${attackerToken.name} atacou ${targetToken.name} (d20 ${attackRes.attackRoll} -> total ${attackRes.attackTotal} vs DEF ${targetDefense}): ${
+    const summary = `${attackerToken.name} atacou ${targetToken.name}${ability ? ` com ${ability.name} (-${ability.costPE} PE)` : ''} (d20 ${attackRes.attackRoll} -> total ${attackRes.attackTotal} vs DEF ${targetDefense}): ${
       attackRes.hit
         ? `${attackRes.critical ? 'CRÍTICO! ' : ''}ACERTO (${attackRes.damage} de dano, PV restante ${nextTargetHp}/${targetToken.hpMax}).`
         : 'ERROU.'

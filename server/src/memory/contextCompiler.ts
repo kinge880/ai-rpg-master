@@ -309,6 +309,10 @@ export function compileGMContext(
 
   // Respeita orçamento de tokens ao anexar Nível 2 e Regras, garantindo espaço mínimo para Nível 2 (FTS5)
   const maxSystemChars = Math.floor(maxContextTokens * 4 * 0.72);
+  // A mensagem mais nova sempre entra: o mínimo garantido ao Nível 2 não pode ocupar o lugar dela.
+  const formattedRecent = recentEvents.map((ev) => formatEventWithProvenance(ev, playerNamesById));
+  const newestChars = formattedRecent.at(-1)?.content.length ?? 0;
+  const hardSystemLimit = Math.max(maxSystemChars, maxContextTokens * 4 - newestChars - 1);
   const blocksWithKind: Array<{ kind: 'tier2' | 'rules'; text: string }> = [
     ...(tier2Joined ? [{ kind: 'tier2' as const, text: tier2Joined }] : []),
     ...tierRulesLines.map((text) => ({ kind: 'rules' as const, text })),
@@ -316,7 +320,7 @@ export function compileGMContext(
   for (const item of blocksWithKind) {
     if (!item.text) continue;
     const minGuaranteedTier2 = item.kind === 'tier2' ? 1400 : 0;
-    const effectiveLimit = Math.max(maxSystemChars, systemContent.length + minGuaranteedTier2 + 2);
+    const effectiveLimit = Math.min(hardSystemLimit, Math.max(maxSystemChars, systemContent.length + minGuaranteedTier2 + 2));
     if (systemContent.length + item.text.length + 2 <= effectiveLimit) {
       systemContent += `\n\n${item.text}`;
       if (item.kind === 'tier2') tier2CharsAdded += item.text.length;
@@ -337,7 +341,6 @@ export function compileGMContext(
 
   // Nível 3: Seleciona dos mais novos para os mais antigos até o orçamento, entregando em ordem cronológica crescente
   const remainingCharBudget = Math.max(0, maxContextTokens * 4 - systemContent.length);
-  const formattedRecent = recentEvents.map((ev) => formatEventWithProvenance(ev, playerNamesById));
   const selectedRecent: AIMessage[] = [];
   let recentChars = 0;
 

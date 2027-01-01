@@ -261,7 +261,7 @@ export function registerApiRoutes(
     const qrDataUrl = await QRCode.toDataURL(joinUrl, {
       margin: 2,
       width: 320,
-      color: { dark: '#0b0d12', light: '#f4ead2' },
+      color: { dark: '#0b0d12', light: '#ffffff' },
     });
     return { joinUrl, roomCode: campaign.roomCode, qrDataUrl };
   });

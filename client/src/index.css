@@ -32,8 +32,13 @@
   --font-story: 'Literata Variable', Georgia, serif;
 }
 
+/* Tela baixa: celular deitado ou com o teclado aberto. `flat` é só o deitado, com largura para uma linha só. */
+@custom-variant short (@media (max-height: 500px));
+@custom-variant flat (@media (max-height: 500px) and (min-width: 560px));
+
 @layer base {
   :root {
+    --safe-top: env(safe-area-inset-top, 0px);
     color-scheme: dark;
     --story-size: 1.125rem;
   }
@@ -91,7 +96,7 @@
   }
   .chip[aria-pressed='true'], .chip[aria-selected='true'] { @apply border-lamp bg-lamp text-night; }
 
-  .tab-item { @apply flex min-h-14 flex-col items-center justify-center gap-0.5 text-xs font-medium text-slate-400 aria-pressed:text-lamp; }
+  .tab-item { @apply flex min-h-(--tabs,3.5rem) flex-col items-center justify-center gap-0.5 text-xs font-medium text-slate-400 aria-pressed:text-lamp; }
 
   .shortcut { @apply flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-xl border border-line bg-panel px-2 text-center text-sm font-semibold hover:bg-raised sm:flex-row sm:gap-3 sm:text-base; }
 
@@ -106,6 +111,11 @@
     scrollbar-width: none;
   }
   .rail > * { @apply shrink-0 snap-start; }
+  /* Vai até a borda da tela, para o corte do último cartão mostrar que há mais. */
+  .rail-bleed { @apply -mx-4 scroll-px-4 px-4 sm:-mx-6 sm:scroll-px-6 sm:px-6; }
+
+  /* A capa some no fundo da página, sem vazar cor nos cantos arredondados. */
+  .cover-fade { mask-image: linear-gradient(to top, transparent 4%, rgb(0 0 0 / .3) 26%, #000 62%); }
 
   /* Texto da história. O leitor escolhe tamanho e fundo. */
   .reading {

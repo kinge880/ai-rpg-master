@@ -17,7 +17,7 @@ export const AchievementToast: React.FC = () => {
   }, [queue]);
   const current = ACHIEVEMENTS.find((a) => a.id === queue[0]);
   return (
-    <div role="status" className="pointer-events-none fixed inset-x-0 top-18 z-50 flex justify-center px-4">
+    <div role="status" className="pointer-events-none fixed inset-x-0 top-[calc(4.5rem+var(--safe-top))] z-50 flex justify-center px-4">
       {current && (
         <p className="flex items-center gap-3 rounded-full border border-lamp bg-night py-2 pr-5 pl-3">
           <Award className="size-6 text-lamp" aria-hidden="true" />

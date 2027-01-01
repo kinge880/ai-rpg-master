@@ -115,6 +115,63 @@ describe('O personagem é do jogador', () => {
 });
 
 describe('Dados na mão do jogador', () => {
+  it('habilidade de dano pede o dado, cobra a energia só na rolagem e fere o alvo', async () => {
+    const t = await table(['Kael'], () => ({ text: 'Kael desfere o Golpe Devastador e o pátio treme.' }));
+    app.db.saveCharacter({
+      ...t.sheet('Kael'),
+      attributes: { ...t.sheet('Kael').attributes, FOR: 30 },
+      abilities: [{ id: 'ab', name: 'Golpe Devastador', costPE: 2, attribute: 'FOR', damageDice: '1d10', description: '' }],
+    });
+    const [kael] = await t.connect();
+    t.fight(['Kael', 'Goblin'], [{ name: 'Goblin', hp: 500, defense: 12 }]);
+    const pe = t.sheet('Kael').peCurrent;
+    kael.emit('player:action', { text: 'Uso Golpe Devastador contra Goblin', actionId: 'h1' });
+    await t.until(() => t.pending().length === 1);
+    expect(t.pending()[0].reason).toBe('Golpe Devastador contra Goblin');
+    expect(t.sheet('Kael').peCurrent).toBe(pe);
+    expect(t.prompts).toHaveLength(0);
+
+    kael.emit('player:roll_dice', { requestId: t.pending()[0].id });
+    await t.until(() => t.rolls.length === 1 && t.events('narration').length >= 1);
+    expect(t.sheet('Kael').peCurrent).toBe(pe - 2);
+    expect(t.events('narration')[0].content).toContain('Golpe Devastador');
+    const { hit, damage } = t.rolls[0].attack!;
+    expect(app.db.getTacticalMap(t.id)!.tokens.find((x) => x.name === 'Goblin')!.hpCurrent).toBe(500 - damage);
+    expect(hit).toBe(t.rolls[0].natural !== 1);
+  });
+
+  it('sem energia, a habilidade é recusada e nada muda', async () => {
+    const t = await table(['Kael']);
+    app.db.saveCharacter({ ...t.sheet('Kael'), peCurrent: 1, abilities: [{ id: 'ab', name: 'Golpe Devastador', costPE: 2, damageDice: '1d10', description: '' }] });
+    t.fight(['Kael', 'Goblin'], [{ name: 'Goblin', hp: 20, defense: 5 }]);
+    const res = app.world.resolveCombatAttack({ campaignId: t.id, attackerName: 'Kael', targetName: 'Goblin', abilityName: 'Golpe Devastador' });
+    expect(res.ok).toBe(false);
+    expect(t.sheet('Kael').peCurrent).toBe(1);
+  });
+
+  it('cena que falhou avisa a mesa e pode ser pedida de novo sem repetir a ação', async () => {
+    const t = await table(['Kael'], (_m, call) => {
+      if (call === 1) throw new Error('sem conexão');
+      return { text: 'A porta range e se abre para o escuro.' };
+    });
+    const [kael] = await t.connect();
+    kael.emit('player:action', { text: 'Abro a porta', actionId: 'f1' });
+    await t.until(() => t.states[0].gmFailed);
+    expect(t.events('narration')).toHaveLength(0);
+    kael.emit('table:try_scene_again');
+    await t.until(() => t.events('narration').length === 1 && t.states[0].gmFailed === false);
+    expect(t.events('player_action')).toHaveLength(1);
+  });
+
+  it('quem propôs trocar de história pode desistir depois de aprovado', async () => {
+    const t = await table(['Kael']);
+    const [kael] = await t.connect();
+    kael.emit('player:start_theme_vote');
+    await t.until(() => t.states[0].themeVote?.status === 'approved_pending_input');
+    kael.emit('player:vote_theme', { approve: false });
+    await t.until(() => !t.states[0].themeVote);
+  });
+
   it('atacar na própria vez pede o dado sem chamar o Mestre, e uma narração conta o golpe', async () => {
     const t = await table(['Kael', 'Ana'], () => ({ text: 'O aço canta no pátio.' }));
     const [kael] = await t.connect();

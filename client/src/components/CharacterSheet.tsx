@@ -68,8 +68,8 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
             <div className="mt-2 flex flex-wrap gap-2">
               {[
                 { id: 'normal', label: 'Normal' },
-                { id: 'defensive', label: 'Defensiva, -4 e +2' },
-                { id: 'total_defense', label: 'Defesa total, +4' },
+                { id: 'defensive', label: 'Defensiva: ataque -4, defesa +2' },
+                { id: 'total_defense', label: 'Defesa total: defesa +4, sem atacar' },
               ].map((st) => (
                 <button key={st.id} type="button" aria-pressed={(character.stance || 'normal') === st.id} onClick={() => onChangeStance(st.id as CombatStance)} className="chip">
                   {st.label}
@@ -80,7 +80,7 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
         )}
 
         {character.hpCurrent <= 0 && (
-          <div role="status" className="mt-3 rounded-xl border border-rose-500/60 bg-rose-950/80 px-3 py-2 text-xs font-semibold text-rose-100">
+          <div role="status" className="mt-3 rounded-xl border border-rose-500/60 bg-rose-950/80 px-3 py-2 text-sm font-semibold text-rose-100">
             {character.conditions.includes('Morto')
               ? `${character.name} morreu.`
               : `${character.name} está inconsciente e morre ao chegar a ${character.deathThreshold} PV.${
@@ -97,7 +97,7 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
                 <span
                   key={cond}
                   title={rule?.effect}
-                  className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-rose-950/70 border border-rose-500/40 text-rose-200"
+                  className="text-sm font-semibold px-3 py-1 rounded-2xl bg-rose-950/70 border border-rose-500/40 text-rose-200"
                 >
                   {cond}
                   {rule ? ` (${rule.effect})` : ''}
@@ -204,17 +204,17 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
           <ul className="divide-y divide-line">
             {character.inventory.map((item) => (
               <li key={item.id} className="py-3.5 first:pt-0">
-                <p className="flex items-baseline justify-between gap-3">
-                  <span className="font-semibold">{item.name}{item.quantity > 1 && ` ×${item.quantity}`}</span>
+                <div className="flex items-center gap-3">
+                  <span className="min-w-0 flex-1 font-semibold">{item.name}{item.quantity > 1 && ` ×${item.quantity}`}</span>
                   {item.equipped && <span className="text-sm text-emerald-300">Em uso</span>}
-                </p>
+                  {onDrop && (
+                    <button type="button" aria-label={`Jogar fora ${item.name}`} onClick={() => window.confirm(`Jogar fora ${item.name}?`) && onDrop(item.id)} className="btn btn-ghost -my-2 -mr-3 size-11 px-0 text-slate-400"><Trash2 className="size-4" /></button>
+                  )}
+                </div>
                 {item.description && <p className="mt-0.5 text-sm text-slate-300">{item.description}</p>}
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex gap-2 empty:hidden">
                   {onUse && item.type !== 'armor' && <button type="button" onClick={() => onUse(item.name)} className="btn btn-quiet px-3">Usar</button>}
                   {onEquip && !item.equipped && (item.type === 'weapon' || item.type === 'armor') && <button type="button" onClick={() => onEquip(item.id)} className="btn btn-quiet px-3">Equipar</button>}
-                  {onDrop && (
-                    <button type="button" aria-label={`Jogar fora ${item.name}`} onClick={() => window.confirm(`Jogar fora ${item.name}?`) && onDrop(item.id)} className="btn btn-ghost px-3"><Trash2 className="size-4" /></button>
-                  )}
                 </div>
               </li>
             ))}

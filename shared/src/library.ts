@@ -24,6 +24,8 @@ export const COVER_SCENES = [
   'mar',
   'neve',
   'deserto',
+  'escola',
+  'loja',
 ] as const;
 export type CoverScene = (typeof COVER_SCENES)[number];
 

@@ -712,6 +712,9 @@ export class AIOrchestrator {
         .filter((e) => e.type === 'player_action' && (e.visibility === 'public' || e.targetPlayerId === audience.targetPlayerId))
         .map((e) => e.content);
 
+      const recentForRolls = this.db.listEvents(campaignId, 40);
+      const sinceNarration = recentForRolls.slice(recentForRolls.map((e) => e.type).lastIndexOf('narration') + 1);
+      const rolledAttacks = sinceNarration.filter((e) => e.type === 'roll_result' && e.metadata?.attack).map((e) => String(e.metadata?.reason ?? ''));
       let evalResult = evaluateGMResponse({
         narrationText: finalNarration,
         toolsExecuted,
@@ -727,6 +730,7 @@ export class AIOrchestrator {
         hasPrivateAction: audience.mode === 'private',
         combatActive: storyMode || Boolean(combat?.active),
         declaredActions,
+        rolledAttacks,
         roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
       });
 
@@ -764,6 +768,7 @@ export class AIOrchestrator {
               hasPrivateAction: audience.mode === 'private',
               combatActive: storyMode || Boolean(combat?.active),
         declaredActions,
+        rolledAttacks,
         roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
             });
           }

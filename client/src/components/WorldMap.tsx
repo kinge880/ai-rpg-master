@@ -23,6 +23,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
     worldMap.nodes.find((n) => n.id === worldMap.partyNodeId) ?? worldMap.nodes[0] ?? null
   );
 
+  /** Lugar tocável com o dedo e pelo teclado. */
+  const pick = (node: MapNode, label: string) => ({
+    role: 'button',
+    tabIndex: 0,
+    'aria-label': label,
+    className: 'cursor-pointer',
+    onClick: () => setSelectedNode(node),
+    onKeyDown: (e: React.KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), setSelectedNode(node)),
+  });
+
   return (
     <div className="space-y-3 pb-4">
       {/* Parchment Cartographic Frame */}
@@ -139,12 +149,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
                 <g
                   key={node.id}
                   transform={`translate(${node.x}, ${node.y})`}
-                  onClick={() => setSelectedNode(node)}
-                  className="cursor-pointer"
+                  {...pick(node, 'Lugar desconhecido')}
                 >
-                  <circle cx="0" cy="0" r="46" fill="#2d3340" opacity="0.55" filter="url(#fogBlur)" />
-                  <circle cx="0" cy="0" r="22" fill="#3b362d" stroke="#7a6a4f" strokeWidth="2" strokeDasharray="4 3" />
-                  <text x="0" y="6" textAnchor="middle" fontSize="18" fill="#dfd0ad" fontWeight="bold">
+                  <circle r="70" fill="transparent" />
+                  <circle cx="0" cy="0" r="56" fill="#2d3340" opacity="0.55" filter="url(#fogBlur)" />
+                  <circle cx="0" cy="0" r="34" fill="#3b362d" stroke="#7a6a4f" strokeWidth="3" strokeDasharray="5 4" />
+                  <text x="0" y="12" textAnchor="middle" fontSize="36" fill="#dfd0ad" fontWeight="bold">
                     ?
                   </text>
                 </g>
@@ -155,9 +165,10 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
               <g
                 key={node.id}
                 transform={`translate(${node.x}, ${node.y})`}
-                onClick={() => setSelectedNode(node)}
-                className="cursor-pointer"
+                {...pick(node, node.name)}
               >
+                <circle r="70" fill="transparent" />
+                <g transform="scale(1.6)">
                 {isPartyHere && (
                   <circle
                     cx="0"
@@ -180,11 +191,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
                 <text x="0" y="8" textAnchor="middle" fontSize="22">
                   {NODE_EMOJI[node.type] || '📍'}
                 </text>
+                </g>
                 <text
                   x="0"
-                  y="72"
+                  y="86"
                   textAnchor={node.x < 180 ? 'start' : node.x > 820 ? 'end' : 'middle'}
-                  fontSize="34"
+                  fontSize="40"
                   fontWeight="600"
                   fill="#33240f"
                   stroke="#eadcba"
@@ -195,7 +207,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
                   {node.name.length > 24 ? `${node.name.slice(0, 22)}…` : node.name}
                 </text>
                 {isPartyHere && (
-                  <g transform="translate(18, -24)">
+                  <g transform="translate(30, -38) scale(1.5)">
                     <circle cx="0" cy="0" r="11" fill="#b52b2b" stroke="#fff" strokeWidth="2" />
                     <text x="0" y="4" textAnchor="middle" fontSize="11" fill="#fff" fontWeight="bold">
                       ★
@@ -215,15 +227,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap, onTravel }) => {
             {selectedNode.discovered ? NODE_EMOJI[selectedNode.type] : '🌫️'}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h4 className="font-display text-sm font-bold text-lamp-soft">{selectedNode.name}</h4>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h4 className="font-display text-xl leading-tight font-semibold text-lamp-soft">{selectedNode.name}</h4>
               {selectedNode.id === worldMap.partyNodeId && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  <MapPin className="w-3 h-3" /> Grupo Aqui
+                <span className="inline-flex items-center gap-1 text-sm text-rose-300">
+                  <MapPin className="w-3 h-3" /> Vocês estão aqui
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">{selectedNode.description}</p>
+            <p className="mt-1 text-sm text-slate-300">{selectedNode.description}</p>
             {onTravel && selectedNode.discovered && selectedNode.id !== worldMap.partyNodeId && (
               <button type="button" onClick={() => onTravel(selectedNode.name)} className="btn btn-primary mt-3">Viajar para cá</button>
             )}

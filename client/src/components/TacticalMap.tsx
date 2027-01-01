@@ -17,7 +17,7 @@ export const ENEMY_STATUS: Record<EnemyHealthStatus, string> = {
 
 const TILE: Record<TacticalTileType, { label: string; className: string }> = {
   floor: { label: 'chão', className: 'bg-raised' },
-  wall: { label: 'parede', className: 'bg-night' },
+  wall: { label: 'parede', className: 'bg-slate-800/60' },
   pillar: { label: 'pilar', className: 'bg-slate-600' },
   water: { label: 'água', className: 'bg-sky-900' },
   hazard: { label: 'perigo', className: 'bg-rose-900' },
@@ -45,7 +45,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, m
                 type="button"
                 disabled={!myTurn || !onMoveToken || Boolean(token) || tile === 'wall' || tile === 'pillar'}
                 onClick={() => onMoveToken?.(x, y)}
-                aria-label={token ? token.name : `Mover para ${TILE[tile].label}, coluna ${x + 1}, linha ${y + 1}`}
+                aria-label={token ? token.name : `${tile === 'wall' || tile === 'pillar' ? '' : 'Mover para '}${TILE[tile].label}, coluna ${x + 1}, linha ${y + 1}`}
                 className={`grid aspect-square place-items-center rounded-sm enabled:hover:outline-2 enabled:hover:outline-lamp ${TILE[tile].className}`}
               >
                 {token && (

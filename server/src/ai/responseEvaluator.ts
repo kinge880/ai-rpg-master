@@ -82,6 +82,8 @@ export function evaluateGMResponse(params: {
   roundActors?: string[];
   /** O que os jogadores declararam há pouco: só isso os personagens deles podem dizer ou decidir. */
   declaredActions?: string[];
+  /** Golpes que o jogador acabou de rolar: a habilidade citada aqui já foi paga. */
+  rolledAttacks?: string[];
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
@@ -283,6 +285,10 @@ export function evaluateGMResponse(params: {
     }
   }
 
+  const paidByAttack = (ability: string) =>
+    [...(params.rolledAttacks ?? []), ...(params.toolExecutions ?? []).filter((t) => t.committed && t.toolName === 'resolve_attack').map((t) => String(t.args?.abilityName ?? ''))].some((r) =>
+      r.toLowerCase().includes(ability.toLowerCase())
+    );
   // 4c. Habilidade real de PE narrada sem `use_ability` ou atribuída ao personagem errado
   const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const owner of params.characters) {
@@ -302,7 +308,7 @@ export function evaluateGMResponse(params: {
         const isActiveUse = /\b(?:usa|utiliza|ativa|investe|desfere|executa|golpeia|aplica|com\s+o|com\s+a)\b/i.test(
           prefixWindow
         );
-        if (isActiveUse && ab.costPE > 0 && !tools.has('use_ability')) {
+        if (isActiveUse && ab.costPE > 0 && !tools.has('use_ability') && !paidByAttack(abName)) {
           resourceIntegrity = false;
           mechanics = false;
           violations.push(

@@ -41,7 +41,7 @@ export const AudioInvite: React.FC<{ narration?: Narratable; campaignId: string 
     return (
       <section aria-label="Escolha do som" className="mx-4 mt-3 rounded-xl border border-lamp/40 bg-raised p-4">
         <p className="font-semibold">Quer ouvir o Mestre narrar as cenas?</p>
-        <p className="mt-0.5 text-sm text-slate-300">Vale para todas as mesas. Mude quando quiser no botão de som, no topo.</p>
+        <p className="mt-0.5 text-sm text-slate-300">Vale para todas as mesas. Mude quando quiser no botão de som.</p>
         <div className="mt-3 flex gap-2">
           <button
             type="button"

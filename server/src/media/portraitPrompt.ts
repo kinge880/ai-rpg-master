@@ -118,6 +118,7 @@ export async function buildFaithfulPortraitPrompt(
     const res = await provider.generate({
       model: cfg.fastModel || cfg.masterModel,
       temperature: 0.2,
+      signal: AbortSignal.timeout(20_000),
       messages: [
         {
           role: 'system',

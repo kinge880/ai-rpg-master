@@ -236,6 +236,7 @@ export function registerApiRoutes(
       const res = await provider.generate({
         model: cfg.masterModel,
         temperature: 0.1,
+        signal: AbortSignal.timeout(30_000),
         messages: [
           { role: 'system', content: 'Responda apenas com: OK' },
           { role: 'user', content: 'Teste de conexão.' },
@@ -667,6 +668,7 @@ export function registerApiRoutes(
           const res = await provider.generate({
             model: cfg.fastModel || cfg.masterModel,
             temperature: 0.4,
+            signal: AbortSignal.timeout(30_000),
             messages: [
               {
                 role: 'system',
@@ -776,6 +778,7 @@ export function registerApiRoutes(
           const res = await provider.generate({
             model: cfg.fastModel || cfg.masterModel,
             temperature: 0.85,
+            signal: AbortSignal.timeout(30_000),
             messages: [
               {
                 role: 'system',

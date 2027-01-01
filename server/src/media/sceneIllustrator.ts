@@ -105,6 +105,7 @@ export async function buildScenePrompt(
       const res = await llm.provider.generate({
         model: llm.model,
         temperature: 0.2,
+        signal: AbortSignal.timeout(20_000),
         messages: [
           { role: 'system', content: SYSTEM },
           {

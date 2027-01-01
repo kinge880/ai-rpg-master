@@ -56,7 +56,7 @@ import {
   syncCharacterDefenses,
   tickBleeding,
 } from '../engine/rules.js';
-import { advanceTurn, createBattleMap, moveTokenOnGrid, resolveTokenAttack, startCombatState, type EnemySetup } from '../engine/combat.js';
+import { advanceTurn, createBattleMap, joinBattle, moveTokenOnGrid, resolveTokenAttack, startCombatState, type EnemySetup } from '../engine/combat.js';
 import { pickScenery } from '../engine/scenery.js';
 import {
   checkCharacterCanAct,
@@ -76,7 +76,8 @@ const timed = (effects: TimedEffect[] | undefined, key: 'attack' | 'reflexos') =
 const withEffect = (effects: TimedEffect[] | undefined, next: TimedEffect) => [...(effects ?? []).filter((e) => e.name !== next.name), next];
 const list = (names: string[]) => names.join(', ').replace(/, ([^,]+)$/, ' e $1');
 
-type NewItem = { name: string; type?: InventoryItem['type']; description?: string; quantity?: number };
+type NewItem = Partial<InventoryItem> & { name: string };
+const ITEM_TYPES: InventoryItem['type'][] = ['weapon', 'armor', 'consumable', 'quest', 'misc'];
 
 function canonicalCondition(name: string): string {
   const target = normalizeText(name);
@@ -96,16 +97,19 @@ function withItem(char: Character, item: NewItem): Character {
     };
   }
   const stats = Object.entries(EQUIPMENT_CATALOG).find(([name]) => normalizeText(name) === key)?.[1];
-  const type = stats?.type ?? item.type ?? 'misc';
+  const type = stats?.type ?? ITEM_TYPES.find((t) => t === item.type) ?? 'misc';
   const wearable = type === 'weapon' || type === 'armor';
   const added: InventoryItem = {
     ...(type === 'weapon' ? { damageDice: UNKNOWN_WEAPON_DAMAGE } : {}),
+    // Um item que troca de mãos mantém o que tem de próprio.
+    ...item,
     ...stats,
     id: crypto.randomUUID(),
     name: item.name.trim(),
     type,
     quantity,
     description: item.description ?? 'Item obtido na aventura.',
+    equipped: undefined,
     ...(wearable ? { equipped: !char.inventory.some((i) => i.type === type && i.equipped) } : {}),
   };
   return { ...char, inventory: [...char.inventory, added] };
@@ -115,8 +119,16 @@ function invalidQuantity(quantity: number | undefined): boolean {
   return quantity !== undefined && (!Number.isInteger(quantity) || quantity <= 0);
 }
 
+/** Marca no evento o que já entrou na ficha, para a conferência da narração não cobrar de novo. */
+const registered = (toolName: string, args: Record<string, unknown>, missed = false) => ({ registered: { toolName, args, ...(missed ? { missed } : {}) } });
+
+/** O que cabe no mapa e ainda dá para acompanhar no celular. */
+const MAX_ENEMIES = 10;
+
 /** Mais que isto vira lista, não mundo vivo. */
 const MAX_DISTANT_THREATS = 3;
+
+const MAP_NODE_TYPES: MapNode['type'][] = ['city', 'village', 'dungeon', 'forest', 'mountain', 'ruins', 'camp', 'landmark'];
 
 const skillId = (skill?: string): string | undefined => {
   const asked = normalizeText(skill ?? '');
@@ -406,6 +418,11 @@ export class WorldManager {
       return { ok: false, failed: true, summary: `Personagem "${params.characterName}" não encontrado.` };
     }
 
+    // A ficha só tem números inteiros.
+    params = { ...params };
+    for (const key of ['hpDelta', 'peDelta', 'xpDelta', 'goldDelta'] as const) {
+      if (params[key] !== undefined) params[key] = Number.isFinite(params[key]) ? Math.round(params[key]!) : 0;
+    }
     const before = char;
     const changes: string[] = [];
     const addCondition = params.addCondition ? canonicalCondition(params.addCondition) : undefined;
@@ -541,7 +558,18 @@ export class WorldManager {
         ...this.eventAudience(params.campaignId),
         actorName: char.name,
         content: summary,
-        ...(char.level > before.level ? { metadata: { card: 'level_up', detail: `${char.name} chegou ao nível ${char.level}` } } : {}),
+        metadata: {
+          ...registered('update_character', {
+            characterName: char.name,
+            hpDelta: char.hpCurrent - before.hpCurrent || params.hpDelta,
+            goldDelta: params.goldDelta,
+            addItem: params.addItem && { name: params.addItem.name },
+            removeItemName: params.removeItemName,
+            addCondition,
+            removeCondition,
+          }),
+          ...(char.level > before.level ? { card: 'level_up', detail: `${char.name} chegou ao nível ${char.level}` } : {}),
+        },
       });
       const loot = [
         (params.goldDelta ?? 0) > 0 ? `${params.goldDelta} PO` : '',
@@ -610,7 +638,6 @@ export class WorldManager {
     return { ok: true, summary: `${char.name} aprendeu ${ability.name}.` };
   }
 
-  /** Frase oficial quando a mudança derruba ou mata o personagem. */
   /** O jogador rolou o próprio ataque: acerto e dano saem juntos, do mesmo motor dos inimigos. */
   private executeAttackRoll(req: DiceRollRequest, playerName: string): { result: DiceRollResult; event: GameEvent; summary: string } {
     const { campaignId, targetCharacterName: attackerName } = req;
@@ -642,7 +669,7 @@ export class WorldManager {
       ...this.eventAudience(campaignId),
       actorName: attackerName,
       content: `${attackerName} atacou ${attack.targetName}${req.attack!.abilityName ? ` com ${req.attack!.abilityName}` : ''}: ${detail}.`,
-      metadata: { ...result, detail } as unknown as Record<string, unknown>,
+      metadata: { ...result, detail, ...registered('resolve_attack', { attackerName, targetName: attack.targetName }, !attack.hit) } as unknown as Record<string, unknown>,
     });
     return { result, event, summary: res.summary };
   }
@@ -676,6 +703,7 @@ export class WorldManager {
     return { ok: true, summary: `${kind === 'long' ? 'Descanso longo' : 'Descanso curto'}. ${lines.join('. ')}` };
   }
 
+  /** Frase oficial quando a mudança derruba ou mata o personagem. */
   private describeFate(before: Character, after: Character): string {
     const gained = (c: string) => after.conditions.includes(c) && !before.conditions.includes(c);
     if (gained('Morto')) return `${after.name} MORREU.`;
@@ -713,7 +741,7 @@ export class WorldManager {
 
     const itemName = params.itemName?.trim() ?? '';
     const quantity = params.quantity ?? 1;
-    const gold = params.gold ?? 0;
+    const gold = Math.round(params.gold ?? 0);
     if (invalidQuantity(params.quantity) || !Number.isFinite(gold) || gold < 0) {
       return refuse('Operação rejeitada: quantidade ou valor inválido.');
     }
@@ -779,6 +807,7 @@ export class WorldManager {
         ...this.eventAudience(params.campaignId),
         actorName: char.name,
         content: summary,
+        metadata: registered('trade', { characterName: char.name, action: params.action, itemName: itemLabel || undefined, gold, recipientName: receiver?.name }),
       });
     });
     return { ok: true, summary };
@@ -809,6 +838,7 @@ export class WorldManager {
       ...this.eventAudience(params.campaignId),
       actorName: tx.character.name,
       content: tx.reason,
+      metadata: registered('consume_item', { characterName: char.name, itemName: tx.consumedItem?.name ?? params.itemName }),
     });
     return { ok: true, updated: tx.character, summary: tx.reason };
   }
@@ -1192,6 +1222,7 @@ export class WorldManager {
         ...this.eventAudience(params.campaignId),
         actorName: 'Sistema D20',
         content: summary,
+        metadata: registered('resolve_attack', { attackerName: attackerToken.name, targetName: targetToken.name }, !attackRes.hit),
       });
     }
 
@@ -1220,7 +1251,7 @@ export class WorldManager {
   }): NPCEntity {
     const existing = this.db
       .listNPCs(params.campaignId)
-      .find((n) => n.name.toLowerCase() === params.name.toLowerCase());
+      .find((n) => normalizeText(n.name) === normalizeText(params.name));
 
     const npc: NPCEntity = {
       id: existing?.id ?? crypto.randomUUID(),
@@ -1309,34 +1340,51 @@ export class WorldManager {
   }) {
     const current = this.db.getWorldMap(params.campaignId);
     const nodes = [...current.nodes];
+    const text = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+    const at = (v: unknown, min: number, max: number, was?: number) => {
+      const n = v === undefined || v === null || v === '' ? NaN : Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : (was ?? (min + max) / 2);
+    };
+    /** O Mestre cita o lugar pelo identificador ou pelo nome. */
+    const place = (ref: unknown) => nodes.find((n) => n.id === text(ref)) ?? nodes.find((n) => normalizeText(n.name) === normalizeText(text(ref)) && normalizeText(n.name));
 
     for (const incoming of params.addOrUpdateNodes ?? []) {
-      const idx = nodes.findIndex((n) => n.id === incoming.id);
-      if (idx >= 0) {
-        nodes[idx] = { ...nodes[idx], ...incoming };
-      } else {
-        nodes.push({
-          ...incoming,
-          x: Math.max(60, Math.min(940, incoming.x)),
-          y: Math.max(60, Math.min(640, incoming.y)),
-        });
-      }
+      if (!incoming || typeof incoming !== 'object') continue;
+      const was = place(incoming.id) ?? place(incoming.name);
+      const name = text(incoming.name) || was?.name;
+      if (!name) continue;
+      const node: MapNode = {
+        id: was?.id ?? (text(incoming.id) || normalizeText(name).replace(/ /g, '-') || crypto.randomUUID()),
+        name,
+        type: MAP_NODE_TYPES.find((t) => t === incoming.type) ?? was?.type ?? 'landmark',
+        x: at(incoming.x, 60, 940, was?.x),
+        y: at(incoming.y, 60, 640, was?.y),
+        // Lugar já descoberto não volta a ser segredo.
+        discovered: was?.discovered || String(incoming.discovered) === 'true' || (!was && incoming.discovered === undefined),
+        description: text(incoming.description) || was?.description || '',
+      };
+      if (was) nodes[nodes.indexOf(was)] = node;
+      else nodes.push(node);
     }
 
     const routes = [...current.routes];
     for (const r of params.addRoutes ?? []) {
-      const exists = routes.some(
-        (ex) => (ex.from === r.from && ex.to === r.to) || (ex.from === r.to && ex.to === r.from)
-      );
-      if (!exists) routes.push(r);
+      const from = place(r?.from)?.id;
+      const to = place(r?.to)?.id;
+      if (!from || !to || from === to) continue;
+      if (routes.some((ex) => (ex.from === from && ex.to === to) || (ex.from === to && ex.to === from))) continue;
+      const dangerLevel = (['safe', 'moderate', 'deadly'] as const).find((d) => d === r.dangerLevel);
+      routes.push({ from, to, ...(dangerLevel ? { dangerLevel } : {}) });
     }
 
+    const party = place(params.partyNodeId)?.id ?? current.partyNodeId;
     const nextMap = {
       ...current,
       title: params.title ?? current.title,
-      nodes,
+      // Onde o grupo está não pode ser um lugar desconhecido.
+      nodes: nodes.map((n) => (n.id === party && !n.discovered ? { ...n, discovered: true } : n)),
       routes,
-      partyNodeId: params.partyNodeId ?? current.partyNodeId,
+      partyNodeId: party,
     };
     this.db.saveWorldMap(params.campaignId, nextMap);
     return nextMap;
@@ -1455,16 +1503,22 @@ export class WorldManager {
     const chars = this.db.listCharacters(params.campaignId);
     // Inimigos de mesmo nome recebem número: sem isso, ninguém saberia qual deles foi atingido.
     const totals = new Map<string, number>();
-    for (const e of params.enemies) totals.set(e.name, (totals.get(e.name) ?? 0) + 1);
+    // A IA às vezes manda "14" ou "+4" no lugar do número.
+    const number = (v: unknown) => (v === undefined || v === null || v === '' ? NaN : Number(v));
+    const foes = params.enemies.slice(0, MAX_ENEMIES);
+    for (const e of foes) totals.set(e.name, (totals.get(e.name) ?? 0) + 1);
     const seen = new Map<string, number>();
-    const enemies = params.enemies.map((e) => {
+    const enemies = foes.map((e) => {
       const n = (seen.get(e.name) ?? 0) + 1;
       seen.set(e.name, n);
       return {
         ...e,
         name: totals.get(e.name)! > 1 ? `${e.name} ${n}` : e.name,
-        hp: Number.isFinite(e.hp) && e.hp > 0 ? Math.round(e.hp) : 12,
-        defense: Number.isFinite(e.defense) ? e.defense : 12,
+        hp: number(e.hp) > 0 ? Math.round(number(e.hp)) : 12,
+        defense: Number.isFinite(number(e.defense)) ? Math.round(number(e.defense)) : 12,
+        attackBonus: Number.isFinite(number(e.attackBonus)) ? Math.round(number(e.attackBonus)) : undefined,
+        damageDice: /^\s*\d+d\d+\s*([+-]\s*\d+)?\s*$/i.test(String(e.damageDice)) ? String(e.damageDice).replace(/\s/g, '') : undefined,
+        ranged: typeof e.ranged === 'boolean' ? e.ranged : undefined,
       };
     });
     const campaign = this.db.getCampaignById(params.campaignId);
@@ -1482,6 +1536,16 @@ export class WorldManager {
     });
 
     return { combat, tacticalMap };
+  }
+
+  /** Herói criado com a luta em andamento: sem lugar na ordem, ele só assistiria até o fim. */
+  public joinCombat(campaignId: string, hero: Character): void {
+    const combat = this.db.getCombat(campaignId);
+    const map = this.db.getTacticalMap(campaignId);
+    if (!combat?.active || !map || combat.initiativeOrder.some((e) => e.characterId === hero.id)) return;
+    const joined = joinBattle(combat, map, hero);
+    this.db.saveTacticalMap(campaignId, joined.map);
+    this.db.saveCombat(campaignId, joined.combat);
   }
 
   public movePlayerToken(campaignId: string, playerId: string, targetX: number, targetY: number) {
@@ -1600,7 +1664,7 @@ export class WorldManager {
   }
 
   /** Avança para o próximo participante apto; encerra o combate quando nenhum inimigo resta de pé. */
-  public nextCombatTurn(campaignId: string) {
+  public nextCombatTurn(campaignId: string): CombatState | undefined {
     const combat = this.db.getCombat(campaignId);
     if (!combat || !combat.active) return undefined;
     const enemies = this.db.getTacticalMap(campaignId)?.tokens.filter((t) => t.kind === 'enemy') ?? [];
@@ -1625,7 +1689,13 @@ export class WorldManager {
     }
     this.db.saveCombat(campaignId, next);
     this.expireEffects(campaignId, combat, next);
-    if (next.round > combat.round) this.applyBleedingRound(campaignId);
+    if (next.round > combat.round) {
+      this.applyBleedingRound(campaignId);
+      // Quem estava de pé e desmaiou de sangrar agora não recebe a vez.
+      const current = next.initiativeOrder[next.currentTurnIndex];
+      const fainted = current.characterId && canAct(current.characterId) && (this.db.getCharacterById(campaignId, current.characterId)?.hpCurrent ?? 0) <= 0;
+      if (fainted) return this.nextCombatTurn(campaignId);
+    }
     return next;
   }
 

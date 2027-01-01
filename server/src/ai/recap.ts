@@ -43,6 +43,7 @@ export async function publishRecap(db: GameDatabase, ai: AIOrchestrator, campaig
       provider.generate({
         model,
         temperature: 0.4,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
         messages: [
           {
             role: 'system',

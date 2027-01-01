@@ -857,6 +857,7 @@ export class RoomManager {
       this.turns.forget(campaignId);
       const hero = before ? this.world.replaceFallen(before, char) : char;
       if (!before) this.db.saveCharacter(char);
+      this.world.joinCombat(campaignId, hero);
       this.db.setPlayerReady(campaignId, playerId, true);
       this.db.addEvent({
         campaignId,

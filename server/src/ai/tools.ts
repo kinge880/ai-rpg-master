@@ -8,6 +8,8 @@ import type {
   NPCEntity,
   NarrativePlan,
 } from '@rpg/shared';
+import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS } from '@rpg/shared';
+import { normalizeText } from '../engine/transactions.js';
 import type { AIToolDefinition } from './types.js';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
@@ -397,6 +399,37 @@ const STRICT_TOOLS = new Set(['update_character', 'resolve_hazard', 'trade', 'co
 /** Aceito de chamadas internas, mas fora do esquema porque o sangramento é aplicado pelo servidor. */
 const INTERNAL_FIELDS = new Set(['tickBleeding']);
 
+const DICE: DieType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'];
+const NPC_STATUS: NPCEntity['status'][] = ['alive', 'dead', 'missing', 'unknown'];
+
+const attributeKey = (value: unknown): AttributeKey | undefined => {
+  const asked = normalizeText(String(value ?? ''));
+  return ATTRIBUTE_KEYS.find((k) => asked === k.toLowerCase() || asked === normalizeText(ATTRIBUTE_LABELS[k].name));
+};
+
+/** Um dado que não existe deixaria o jogador com um teste impossível de rolar. */
+const dieType = (value: unknown): DieType => DICE.find((d) => d === String(value ?? '').trim().toLowerCase().replace(/^1(?=d)/, '')) ?? 'd20';
+
+/** O plano é lido em toda rodada: um campo no formato errado quebraria todas as seguintes. */
+function readPlan(args: Record<string, unknown>): Partial<NarrativePlan> & { worldBible?: string } {
+  const plan: Record<string, unknown> = {};
+  const lines = (v: unknown): string[] | undefined =>
+    Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map(String) : typeof v === 'string' && v.trim() ? [v.trim()] : undefined;
+  for (const key of ['worldBible', 'sceneLocation'] as const) if (typeof args[key] === 'string') plan[key] = args[key];
+  for (const key of ['hiddenThreats', 'npcLies', 'pendingConsequences', 'openMysteries', 'discoveredClues'] as const) {
+    const value = lines(args[key]);
+    if (value) plan[key] = value;
+  }
+  const danger = args.approachingDanger as Record<string, unknown> | string | undefined;
+  if (typeof danger === 'string' && danger.trim()) plan.approachingDanger = { title: danger.trim() };
+  else if (danger && typeof danger === 'object' && !Array.isArray(danger)) {
+    const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const fields = { title: text(danger.title), description: text(danger.description), progress: danger.progress, maxProgress: danger.maxProgress, preventionClues: lines(danger.preventionClues) };
+    plan.approachingDanger = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+  }
+  return plan as Partial<NarrativePlan> & { worldBible?: string };
+}
+
 function coerceValue(value: unknown, type: unknown): unknown {
   if (typeof value !== 'string') return type === 'string' && typeof value === 'number' ? String(value) : value;
   const text = value.trim();
@@ -455,7 +488,17 @@ export function normalizeToolArgs(
   return { args };
 }
 
-export async function executeGMTool(
+/** Um pedido malformado do Mestre vira recusa: sem isto, a cena inteira se perderia no meio. */
+export async function executeGMTool(...call: Parameters<typeof runGMTool>): ReturnType<typeof runGMTool> {
+  try {
+    return await runGMTool(...call);
+  } catch (err) {
+    console.error(`[Ferramenta ${call[3]}]`, err);
+    return { output: `Operação rejeitada: ${call[3]} recebeu dados inválidos.`, stateChanged: false, failed: true };
+  }
+}
+
+async function runGMTool(
   db: GameDatabase,
   world: WorldManager,
   campaignId: string,
@@ -472,10 +515,10 @@ export async function executeGMTool(
         campaignId,
         targetCharacterName: String(args.targetCharacterName || ''),
         reason: String(args.reason || 'Teste de habilidade'),
-        attribute: args.attribute as AttributeKey | undefined,
+        attribute: attributeKey(args.attribute),
         skill: args.skill ? String(args.skill) : undefined,
-        dc: Number(args.dc ?? 13),
-        die: (args.die as DieType) || 'd20',
+        dc: Number.isFinite(Number(args.dc ?? 13)) ? Math.max(5, Math.min(30, Math.round(Number(args.dc ?? 13)))) : 13,
+        die: dieType(args.die),
         advantage: Boolean(args.advantage),
         disadvantage: Boolean(args.disadvantage),
       });
@@ -696,17 +739,22 @@ export async function executeGMTool(
     }
 
     case 'upsert_npc': {
+      const name = String(args.name || '').trim();
+      if (!name) return { output: 'Operação rejeitada: o NPC precisa de um nome.', stateChanged: false, failed: true };
+      if (db.listCharacters(campaignId).some((c) => normalizeText(c.name) === normalizeText(name))) {
+        return { output: `Operação rejeitada: ${name} é personagem de jogador. Use update_character.`, stateChanged: false, failed: true };
+      }
       const npc = world.upsertNPC({
         campaignId,
-        name: String(args.name || 'NPC'),
-        role: String(args.role || 'Habitante'),
+        name,
+        role: String(args.role || ''),
         publicSummary: String(args.publicSummary || ''),
         knows: Array.isArray(args.knows) ? args.knows.map(String) : undefined,
         wants: Array.isArray(args.wants) ? args.wants.map(String) : undefined,
         hiddenAgenda: args.hiddenAgenda ? String(args.hiddenAgenda) : undefined,
         relationshipDelta: typeof args.relationshipDelta === 'number' ? args.relationshipDelta : undefined,
         location: args.location ? String(args.location) : undefined,
-        status: args.status as NPCEntity['status'] | undefined,
+        status: NPC_STATUS.find((s) => s === args.status),
       });
       return { output: `NPC ${npc.name} salvo na memória estruturada.`, stateChanged: true };
     }
@@ -726,7 +774,7 @@ export async function executeGMTool(
 
     case 'update_narrative_plan': {
       const plan = world.updateNarrativePlan(campaignId, {
-        ...(args as Partial<NarrativePlan> & { worldBible?: string }),
+        ...readPlan(args),
         resolvedThreats: Array.isArray(args.resolvedThreats) ? args.resolvedThreats.map(String) : undefined,
       });
       return {
@@ -759,7 +807,7 @@ export async function executeGMTool(
         // Com missões abertas, os objetivos visíveis são os títulos delas.
         objectives:
           Array.isArray(args.objectives) && db.getQuests(campaignId).length === 0 ? args.objectives.map(String) : undefined,
-        tensionLevel: typeof args.tensionLevel === 'number' ? Math.max(1, Math.min(5, args.tensionLevel)) : undefined,
+        tensionLevel: typeof args.tensionLevel === 'number' ? Math.max(1, Math.min(5, Math.round(args.tensionLevel))) : undefined,
         suggestedActions: Array.isArray(args.suggestedActions)
           ? args.suggestedActions.map(String).slice(0, 3)
           : undefined,

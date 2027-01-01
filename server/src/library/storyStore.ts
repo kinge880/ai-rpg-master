@@ -46,12 +46,16 @@ export function normalizeStory(
   const premise = text(r.premise, 1200);
   if (!premise) throw new Error('Escreva a premissa: é o que os jogadores leem antes de começar.');
 
+  const ids = new Set<string>();
   const mapNodes: MapNode[] = list(r.mapNodes)
     .slice(0, 12)
     .map((item, i) => {
       const n = record(item);
+      const asked = text(n.id, 40);
+      const id = asked && !ids.has(asked) ? asked : `local-${i + 1}`;
+      ids.add(id);
       return {
-        id: text(n.id, 40) || `local-${i + 1}`,
+        id,
         name: text(n.name, 60),
         type: MAP_TYPES.includes(n.type as MapNodeType) ? (n.type as MapNodeType) : 'landmark',
         x: coord(n.x, 220 + (i % 4) * 190, 1000),

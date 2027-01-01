@@ -1289,12 +1289,6 @@ export class GameDatabase {
     try {
       const clauses = ['campaign_memories_fts MATCH ?', 'f.campaign_id = ?', 'm.campaign_id = ?'];
       const params: Array<string | number> = [ftsQuery, cid, cid];
-      const since = this.getCampaignSettings(cid).storySince;
-      if (since) {
-        clauses.push('e.created_at >= ?');
-        params.push(since);
-      }
-
       if (accessContext) {
         if (accessContext.principal.type === 'anonymous') {
           clauses.push("m.visibility = 'public'");
@@ -1382,6 +1376,11 @@ export class GameDatabase {
     try {
       const clauses = ['events_fts MATCH ?', 'f.campaign_id = ?', 'e.campaign_id = ?'];
       const params: Array<string | number> = [ftsQuery, cid, cid];
+      const since = this.getCampaignSettings(cid).storySince;
+      if (since) {
+        clauses.push('e.created_at >= ?');
+        params.push(since);
+      }
 
       if (filter && filter.allowedVisibilities.length > 0) {
         const nonPrivate = filter.allowedVisibilities.filter((v) => v !== 'private');

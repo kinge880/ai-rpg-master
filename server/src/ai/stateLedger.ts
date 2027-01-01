@@ -219,6 +219,20 @@ function isGrounded(evidence: string, narration: string): boolean {
   return words.length >= 3 && words.filter((w) => present.has(w)).length / words.length >= 0.8;
 }
 
+/**
+ * O que já entrou na ficha desde a última cena, fora das ferramentas deste turno: o golpe que o jogador rolou,
+ * a poção que ele bebeu, a vez do aliado. A narração vai contar tudo isso, e nada pode valer duas vezes.
+ */
+export function registeredSinceLastScene(db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] {
+  const events = db.listStoryEvents(campaignId, 200);
+  const last = events.map((e) => e.type === 'narration' || (Boolean(playerId) && e.targetPlayerId === playerId && e.metadata?.deliveryChannel === 'player_private')).lastIndexOf(true);
+  return events.slice(last + 1).flatMap((e) => {
+    const done = e.metadata?.registered as { toolName: string; args: Record<string, unknown>; missed?: boolean } | undefined;
+    if (!done || (e.visibility !== 'public' && e.targetPlayerId !== playerId)) return [];
+    return [{ toolName: done.toolName, args: done.args, authorized: true, executed: true, committed: true, output: `${e.content}${done.missed ? ' ERROU.' : ''}` }];
+  });
+}
+
 type Mark = 'done' | 'refused';
 const key = (name: string, what: string) => `${normalizeText(name)}|${what}`;
 

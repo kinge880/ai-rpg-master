@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { RoomStoryInfo } from '@rpg/shared';
 import { api, storage } from '../lib/api';
+import { trackPlay } from '../lib/profile';
 import { Link, useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
@@ -16,6 +17,10 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
   const [token, setToken] = useState(() => storage.read(`rpg_token_${code}`));
   const room = useRequest(`room:${code}`, () => api<RoomStoryInfo>(`/api/rooms/${encodeURIComponent(code)}/story`));
   const game = useGameSocket({ campaignId: room.data?.campaignId, playerToken: token || undefined });
+
+  useEffect(() => {
+    if (game.state) trackPlay(game.state);
+  }, [game.state]);
 
   if (room.error) {
     return (

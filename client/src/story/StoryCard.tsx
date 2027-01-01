@@ -2,11 +2,13 @@ import React from 'react';
 import { STORY_GENRES, type PublicStory } from '@rpg/shared';
 import { Link } from '../lib/router';
 import { CoverArt } from './CoverArt';
+import { FavoriteButton } from './FavoriteButton';
 
 export const genreLabel = (id: string): string => STORY_GENRES.find((g) => g.id === id)?.label ?? id;
 
 export const StoryCard: React.FC<{ story: PublicStory; className?: string }> = ({ story, className = '' }) => (
-  <Link to={`/historia/${story.id}`} className={`group block ${className}`}>
+  <div className={`relative ${className}`}>
+  <Link to={`/historia/${story.id}`} className="group block">
     <div className="relative aspect-[3/4] overflow-hidden rounded-xl bg-raised">
       <CoverArt
         scene={story.coverScene}
@@ -23,4 +25,6 @@ export const StoryCard: React.FC<{ story: PublicStory; className?: string }> = (
     <p className="mt-3 line-clamp-2 text-sm text-slate-300">{story.tagline || story.premise}</p>
     <p className="mt-1 text-sm text-slate-400">{genreLabel(story.genre)}</p>
   </Link>
+  <FavoriteButton id={story.id} title={story.title} className="absolute top-2 right-2" />
+  </div>
 );

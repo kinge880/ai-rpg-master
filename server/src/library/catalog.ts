@@ -1,9 +1,10 @@
 import type { MapNode, StoryTemplate } from '@rpg/shared';
+import { NEW_ENTRIES } from './catalogNovas.js';
 
 const UPDATED = '2027-01-01T00:00:00.000Z';
 const SAFE_LIMITS = 'Sem conteúdo sexual explícito e sem violência contra crianças.';
 
-type CatalogEntry = Omit<StoryTemplate, 'source' | 'updatedAt' | 'contentLimits' | 'mapNodes'> & {
+export type CatalogEntry = Omit<StoryTemplate, 'source' | 'updatedAt' | 'contentLimits' | 'mapNodes'> & {
   places: Array<[id: string, name: string, type: MapNode['type'], x: number, y: number, description: string]>;
 };
 
@@ -547,7 +548,7 @@ const ENTRIES: CatalogEntry[] = [
   },
 ];
 
-export const STORY_CATALOG: StoryTemplate[] = ENTRIES.map(({ places, ...entry }) => ({
+export const STORY_CATALOG: StoryTemplate[] = [...ENTRIES, ...NEW_ENTRIES].map(({ places, ...entry }) => ({
   ...entry,
   source: 'catalogo',
   contentLimits: SAFE_LIMITS,

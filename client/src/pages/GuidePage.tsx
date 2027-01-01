@@ -1,0 +1,78 @@
+import React from 'react';
+import { Link } from '../lib/router';
+import { Die } from '../play/RollStage';
+
+const Topic: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+  <details className="group border-b border-line">
+    <summary className="flex min-h-14 list-none items-center justify-between gap-4 py-3 font-display text-xl font-semibold [&::-webkit-details-marker]:hidden">
+      {title}<span aria-hidden="true" className="text-2xl text-lamp transition-transform group-open:rotate-45">+</span>
+    </summary>
+    <div className="max-w-[62ch] space-y-3 pb-5 text-slate-200">{children}</div>
+  </details>
+);
+
+const STEPS = [
+  ['Escolha uma história', 'Pegue uma pronta, sorteie ou escreva a sua com a IA.'],
+  ['Escolha quem você é', 'Um herói pronto leva dois toques. Criar o seu leva uns minutos.'],
+  ['Diga o que você faz', 'Escreva como se contasse a um amigo. O Mestre narra o que acontece.'],
+];
+
+export const GuidePage: React.FC = () => (
+  <div className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
+    <h1 className="text-4xl sm:text-5xl">Como jogar</h1>
+    <p className="mt-3 max-w-[60ch] text-lg text-slate-300">Você não precisa saber nenhuma regra. O Mestre é uma IA: ele conta a história, interpreta os personagens e cuida dos números.</p>
+
+    <ol className="mt-8 space-y-5">
+      {STEPS.map(([title, text], i) => (
+        <li key={title} className="flex gap-5">
+          <span aria-hidden="true" className="w-8 shrink-0 font-display text-5xl leading-none font-semibold text-lamp">{i + 1}</span>
+          <div><h2 className="text-2xl leading-tight">{title}</h2><p className="text-slate-300">{text}</p></div>
+        </li>
+      ))}
+    </ol>
+
+    <section className="mt-12 flex items-center gap-5 rounded-2xl bg-panel p-5">
+      <Die die="d20" value="20" className="size-20" />
+      <div>
+        <h2 className="text-2xl">Quando o dado aparece</h2>
+        <p className="mt-1 text-slate-300">Se algo pode dar errado, o Mestre pede um teste. Você toca em rolar, o sistema soma seu bônus e a história segue pelo resultado.</p>
+      </div>
+    </section>
+
+    <section className="mt-12">
+      <h2 className="text-3xl">Dúvidas comuns</h2>
+      <div className="mt-3 border-t border-line">
+        <Topic title="Fazer, Falar ou Perguntar?">
+          <p><strong>Fazer</strong> descreve uma ação: “Abro a porta devagar”. <strong>Falar</strong> é a voz do seu personagem. <strong>Perguntar</strong> tira uma dúvida com o Mestre sem gastar sua vez.</p>
+        </Topic>
+        <Topic title="O que os resultados significam?">
+          <p>Sucesso: você consegue. Sucesso com custo: consegue, mas paga alguma coisa. Falha com complicação: não consegue, e a situação muda. Um 20 no dado sempre dá certo, e um 1 sempre complica.</p>
+        </Topic>
+        <Topic title="Como funciona o combate?">
+          <p>Cada um age na sua vez. Toque em um inimigo sugerido para atacar, ou escreva outra ideia: empurrar, negociar, fugir. O mapa mostra onde cada um está.</p>
+        </Topic>
+        <Topic title="Vida, energia e morte">
+          <p>Vida em zero derruba o personagem, que precisa de socorro. Energia paga as habilidades especiais. As duas voltam com descanso e itens.</p>
+        </Topic>
+        <Topic title="Missões, experiência e nível">
+          <p>Missões dão experiência, ouro e itens. Ao subir de nível você ganha 2 pontos para melhorar atributos na ficha.</p>
+        </Topic>
+        <Topic title="Não gostei do rumo da cena">
+          <p>Jogando sozinho, toque em <strong>Outra versão</strong> para o Mestre narrar de novo, ou em <strong>Desfazer</strong> para mudar o que você fez. Só não vale depois de rolar um dado. Em grupo, quem decide é o anfitrião.</p>
+          <p>Para algo permanente, como “cenas curtas” ou “sem aranhas”, use os lembretes ao Mestre, em Ajustes.</p>
+        </Topic>
+        <Topic title="Modo RPG e modo história">
+          <p>No modo RPG os dados decidem os riscos. No modo história não há dados nem combate por turnos: só suas escolhas.</p>
+        </Topic>
+        <Topic title="Como jogar com amigos?">
+          <p>Comece a história escolhendo “Com amigos”. O painel mostra um QR Code e um código de sala. Todos precisam estar na mesma rede do computador do anfitrião.</p>
+        </Topic>
+      </div>
+    </section>
+
+    <div className="mt-10 flex flex-wrap gap-3">
+      <Link to="/historia/primeiro-degrau" className="btn btn-primary px-6 text-base">Jogar a história de estreia</Link>
+      <Link to="/explorar" className="btn btn-quiet">Ver todas</Link>
+    </div>
+  </div>
+);

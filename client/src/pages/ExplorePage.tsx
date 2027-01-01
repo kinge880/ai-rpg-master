@@ -1,7 +1,8 @@
 import React from 'react';
-import { Feather, Search } from 'lucide-react';
+import { Feather, Heart, Search } from 'lucide-react';
 import { STORY_GENRES, STORY_LENGTHS, type PublicStory } from '@rpg/shared';
 import { api } from '../lib/api';
+import { useProfile } from '../lib/profile';
 import { Link, useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
@@ -15,6 +16,8 @@ export const ExplorePage: React.FC = () => {
   const genre = query.get('genero');
   const length = query.get('duracao');
   const search = query.get('busca') ?? '';
+  const onlyFavorites = query.get('favoritas') === '1';
+  const { favorites } = useProfile();
 
   const setFilter = (key: string, value: string | null) => {
     const next = new URLSearchParams(query);
@@ -28,6 +31,7 @@ export const ExplorePage: React.FC = () => {
   const results = (library.data ?? []).filter(
     (s) =>
       (!genre || s.genre === genre) &&
+      (!onlyFavorites || favorites.includes(s.id)) &&
       (!length || s.length === length) &&
       (!needle ||
         plain([s.title, s.tagline, s.premise, s.tone, genreLabel(s.genre), ...s.tags, ...s.characters.map((c) => c.name)].join(' ')).includes(needle))
@@ -35,7 +39,7 @@ export const ExplorePage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
-      <h1 className="text-5xl">Explorar histórias</h1>
+      <h1 className="text-4xl sm:text-5xl">Explorar histórias</h1>
       <div className="relative mt-6 max-w-xl">
         <Search className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-slate-400" aria-hidden="true" />
         <input
@@ -55,6 +59,7 @@ export const ExplorePage: React.FC = () => {
         ))}
       </div>
       <div role="group" aria-label="Duração" className="rail mt-2 !gap-2">
+        <button type="button" aria-pressed={onlyFavorites} onClick={() => setFilter('favoritas', onlyFavorites ? null : '1')} className="chip"><Heart className="size-4" /> Favoritas</button>
         {STORY_LENGTHS.map((l) => (
           <button key={l.id} type="button" aria-pressed={length === l.id} onClick={() => setFilter('duracao', length === l.id ? null : l.id)} className="chip">{l.label}</button>
         ))}
@@ -69,7 +74,8 @@ export const ExplorePage: React.FC = () => {
       <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-9 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
         {results.map((s) => <StoryCard key={s.id} story={s} />)}
       </div>
-      {library.data && results.length === 0 && (
+      {library.data && results.length === 0 && onlyFavorites && <p className="text-slate-300">Toque no coração de uma história para guardá-la aqui.</p>}
+      {library.data && results.length === 0 && !onlyFavorites && (
         <div className="rounded-2xl border border-line bg-panel p-8">
           <h2 className="text-2xl">Essa história ainda não foi escrita</h2>
           <p className="mt-2 text-slate-300">Conte a ideia em uma frase e a IA prepara o resto com você.</p>

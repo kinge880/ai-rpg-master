@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AttributeKey, Character, DiceRollRequest, DiceRollResult, DieType } from '@rpg/shared';
 import { ATTRIBUTE_LABELS, SKILLS } from '@rpg/shared';
+import { diceSkin, useProfile } from '../lib/profile';
 import { DEGREE } from './Chronicle';
 
 const SHAPE: Record<DieType, string> = {
@@ -28,13 +29,17 @@ export function successChance(req: DiceRollRequest, bonus: number): number {
   return Math.round(final * 100);
 }
 
-export const Die: React.FC<{ die: DieType; value: number | string; spinning?: boolean; className?: string }> = ({ die, value, spinning, className = 'size-24' }) => (
-  <svg viewBox="0 0 100 100" aria-hidden="true" className={`${className} shrink-0 ${spinning ? 'animate-dice-tumble' : ''}`}>
-    <polygon points={SHAPE[die]} fill="#ffb84d" stroke="#ffdca3" strokeWidth="2.5" strokeLinejoin="round" />
-    {die === 'd20' && <path d="M50 6 L76 64 H24 Z M10 28 L24 64 M90 28 L76 64 M24 64 L50 94 L76 64" fill="none" stroke="#c77f1c" strokeWidth="1.5" strokeLinejoin="round" opacity=".7" />}
-    <text x="50" y={die === 'd4' ? 72 : 60} textAnchor="middle" fontFamily="Grenze, Georgia, serif" fontWeight="600" fontSize="30" fill="#0a1618">{value}</text>
-  </svg>
-);
+export const Die: React.FC<{ die: DieType; value: number | string; spinning?: boolean; className?: string; skin?: string }> = ({ die, value, spinning, className = 'size-24', skin }) => {
+  const mine = useProfile().dice;
+  const c = diceSkin(skin ?? mine);
+  return (
+    <svg viewBox="0 0 100 100" aria-hidden="true" className={`${className} shrink-0 ${spinning ? 'animate-dice-tumble' : ''}`}>
+      <polygon points={SHAPE[die]} fill={c.fill} stroke={c.edge} strokeWidth="2.5" strokeLinejoin="round" />
+      {die === 'd20' && <path d="M50 6 L76 64 H24 Z M10 28 L24 64 M90 28 L76 64 M24 64 L50 94 L76 64" fill="none" stroke={c.line} strokeWidth="1.5" strokeLinejoin="round" opacity=".7" />}
+      <text x="50" y={die === 'd4' ? 72 : 60} textAnchor="middle" fontFamily="Grenze, Georgia, serif" fontWeight="600" fontSize="30" fill={c.ink}>{value}</text>
+    </svg>
+  );
+};
 
 interface RollStageProps {
   request?: DiceRollRequest;

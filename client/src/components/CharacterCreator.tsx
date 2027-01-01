@@ -9,16 +9,10 @@ import {
   POINT_BUY_TOTAL,
   scoreToModifier,
 } from '@rpg/shared';
-import {
-  Check,
-  HelpCircle,
-  Image as ImageIcon,
-  Minus,
-  Plus,
-  RefreshCw,
-  Sparkles,
-  UserPlus,
-} from 'lucide-react';
+import { Dices, Minus, Plus, Sparkles } from 'lucide-react';
+import { randomName } from '../lib/names';
+import { Notice } from '../lib/ui';
+import { Portrait } from './Portrait';
 import { VoiceMicButton } from './VoiceMicButton';
 
 interface CharacterCreatorProps {
@@ -40,9 +34,10 @@ interface CharacterCreatorProps {
     proficientSkills?: string[];
     portraitUrl?: string;
   }) => void;
+  submitLabel?: string;
 }
 
-export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSummary, onCreate }) => {
+export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSummary, onCreate, submitLabel = 'Entrar na história' }) => {
   const [selectedArchetype, setSelectedArchetype] = useState(ARCHETYPES[0]);
   const [name, setName] = useState('');
   const [race, setRace] = useState('Humano');
@@ -58,7 +53,6 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
   const [portraitUrl, setPortraitUrl] = useState<string | undefined>(undefined);
   const [generatingPortrait, setGeneratingPortrait] = useState(false);
   const [generatingFullChar, setGeneratingFullChar] = useState(false);
-  const [imgLoading, setImgLoading] = useState(false);
 
   const totalUsed = ATTRIBUTE_KEYS.reduce((sum, k) => sum + (scores[k] ?? 10), 0);
   const remaining = POINT_BUY_TOTAL - totalUsed;
@@ -101,6 +95,8 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       } else {
         setSuggestError(data.error || 'Não foi possível consultar a IA.');
       }
+    } catch {
+      setSuggestError('Sem conexão com o servidor.');
     } finally {
       setSuggesting(false);
     }
@@ -121,13 +117,11 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
           visualStyle: campaignSummary?.visualStyle,
         }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as { portraitUrl?: string };
-        if (data.portraitUrl) {
-          setImgLoading(true);
-          setPortraitUrl(data.portraitUrl);
-        }
-      }
+      const data = (await res.json()) as { portraitUrl?: string; error?: string };
+      if (data.portraitUrl) setPortraitUrl(data.portraitUrl);
+      else setSuggestError(data.error || 'O retrato não pôde ser gerado agora.');
+    } catch {
+      setSuggestError('Sem conexão com o servidor.');
     } finally {
       setGeneratingPortrait(false);
     }
@@ -164,9 +158,10 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       if (data.explanations) setExplanations(data.explanations);
       if (data.tacticalTip) setTacticalTip(data.tacticalTip);
       if (data.portraitUrl) {
-        setImgLoading(true);
         setPortraitUrl(data.portraitUrl);
       }
+    } catch {
+      setSuggestError('Sem conexão com o servidor.');
     } finally {
       setGeneratingFullChar(false);
     }
@@ -194,295 +189,95 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
   const previewHp = Math.max(8, selectedArchetype.baseHp + conMod * 2);
   const previewPe = Math.max(4, selectedArchetype.basePe + Math.max(0, intMod, sabMod));
 
+  const signed = (n: number) => (n >= 0 ? `+${n}` : String(n));
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-4 pb-10">
-      {/* Full AI Auto-Generation Banner */}
-      <div className="rounded-2xl bg-panel border border-lamp/35 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="text-xs font-bold text-lamp-soft">Quer começar rápido?</div>
-          <div className="text-xs text-slate-400">
-            A IA cria nome, raça, classe, história, 84 pontos e retrato combinando com a mesa.
+    <form onSubmit={handleSubmit} className="space-y-8">
+      <div>
+        <label htmlFor="hero-name" className="field-label">Nome</label>
+        <div className="flex gap-2">
+          <input id="hero-name" required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} className="field min-w-0" />
+          <button type="button" onClick={() => setName(randomName())} className="btn btn-quiet shrink-0"><Dices className="size-5" /> Sortear</button>
+        </div>
+      </div>
+
+      <fieldset>
+        <legend className="field-label">O que você faz bem?</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {ARCHETYPES.map((arch) => (
+            <button key={arch.id} type="button" aria-pressed={arch.id === selectedArchetype.id} onClick={() => handleSelectArchetype(arch)} className="rounded-xl border border-line p-4 text-left aria-pressed:border-lamp aria-pressed:bg-raised">
+              <span className="font-display text-xl leading-tight font-semibold">{arch.name}</span>
+              <span className="mt-0.5 block text-sm text-slate-300">{arch.tagline}</span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
+      <section className="rounded-xl bg-panel p-4">
+        <label htmlFor="hero-idea" className="field-label">Ou deixe a IA criar</label>
+        <div className="flex gap-2">
+          <input id="hero-idea" value={concept} onChange={(e) => setConcept(e.target.value)} placeholder="Ex.: arqueira que tem medo de altura" className="field min-w-0" />
+          <VoiceMicButton onTranscript={(t) => setConcept((prev) => (prev ? `${prev} ${t}` : t))} />
+        </div>
+        <button type="button" disabled={generatingFullChar} onClick={handleGenerateFullCharacter} className="btn btn-quiet mt-3 w-full"><Sparkles className="size-4 text-lamp" /> {generatingFullChar ? 'Criando…' : 'Criar com a IA'}</button>
+      </section>
+      {suggestError && <Notice tone="error">{suggestError}</Notice>}
+
+      <details className="fold" open={Boolean(portraitUrl) || undefined}>
+        <summary>Aparência e passado <span>opcional</span></summary>
+        <div className="space-y-4 pb-5">
+          <div className="flex items-center gap-4">
+            <Portrait name={name || '?'} url={portraitUrl} className="size-24 shrink-0 rounded-xl text-3xl" />
+            <button type="button" disabled={generatingPortrait} onClick={handleGeneratePortrait} className="btn btn-quiet">{generatingPortrait ? 'Desenhando…' : portraitUrl ? 'Desenhar outro' : 'Desenhar retrato'}</button>
+          </div>
+          <div>
+            <label htmlFor="hero-race" className="field-label">Povo</label>
+            <input id="hero-race" value={race} onChange={(e) => setRace(e.target.value)} placeholder="Humano, elfo, androide" className="field" />
+          </div>
+          <div>
+            <label htmlFor="hero-looks" className="field-label">Aparência</label>
+            <div className="flex gap-2">
+              <input id="hero-looks" value={appearance} onChange={(e) => setAppearance(e.target.value)} className="field min-w-0" />
+              <VoiceMicButton onTranscript={(t) => setAppearance((prev) => (prev ? `${prev} ${t}` : t))} />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="hero-past" className="field-label">De onde você veio e o que procura</label>
+            <div className="flex items-start gap-2">
+              <textarea id="hero-past" rows={3} value={backstory} onChange={(e) => setBackstory(e.target.value)} className="field min-w-0" />
+              <VoiceMicButton onTranscript={(t) => setBackstory((prev) => (prev ? `${prev} ${t}` : t))} />
+            </div>
           </div>
         </div>
-        <button
-          type="button"
-          disabled={generatingFullChar}
-          onClick={handleGenerateFullCharacter}
-          className="px-4 py-2.5 rounded-xl bg-lamp disabled:opacity-60 text-night font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 shadow"
-        >
-          <Sparkles className={`w-4 h-4 ${generatingFullChar ? 'animate-spin' : ''}`} />
-          {generatingFullChar ? 'Criando ficha e retrato...' : 'Gerar Ficha & Aparência c/ IA'}
+      </details>
+
+      <details className="fold" open={remaining !== 0 || undefined}>
+        <summary>Atributos <span>{remaining === 0 ? 'já distribuídos' : remaining > 0 ? `faltam ${remaining}` : `${-remaining} a mais`}</span></summary>
+        <div className="pb-5">
+          <button type="button" disabled={suggesting} onClick={handleAISuggest} className="btn btn-quiet"><Sparkles className="size-4 text-lamp" /> {suggesting ? 'Pensando…' : 'Distribuir com a IA'}</button>
+          {tacticalTip && <p className="mt-3 text-sm text-slate-300">{tacticalTip}</p>}
+          <ul className="mt-3 divide-y divide-line">
+            {ATTRIBUTE_KEYS.map((k) => (
+              <li key={k} className="flex items-center gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">{ATTRIBUTE_LABELS[k].name} <span className="text-lamp">{signed(scoreToModifier(scores[k]))}</span></p>
+                  <p className="text-sm text-slate-400">{explanations[k] || ATTRIBUTE_LABELS[k].desc}</p>
+                </div>
+                <button type="button" aria-label={`Diminuir ${ATTRIBUTE_LABELS[k].name}`} disabled={scores[k] <= ATTR_SCORE_MIN} onClick={() => adjustScore(k, -1)} className="btn btn-quiet size-11 px-0"><Minus className="size-4" /></button>
+                <span className="w-7 text-center font-display text-2xl font-semibold">{scores[k]}</span>
+                <button type="button" aria-label={`Aumentar ${ATTRIBUTE_LABELS[k].name}`} disabled={scores[k] >= ATTR_SCORE_MAX} onClick={() => adjustScore(k, 1)} className="btn btn-quiet size-11 px-0"><Plus className="size-4" /></button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </details>
+
+      <div className="sticky bottom-0 -mx-4 border-t border-line bg-night px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:bottom-[var(--bottom-nav,0px)]">
+        <p className="mb-2 text-center text-sm text-slate-300">Vida {previewHp}, energia {previewPe}, reflexos {10 + desMod + selectedArchetype.armorBonus}</p>
+        <button type="submit" disabled={!name.trim() || remaining !== 0} className="btn btn-primary min-h-12 w-full text-base">
+          {!name.trim() ? 'Escolha um nome' : remaining > 0 ? `Distribua mais ${remaining} pontos` : remaining < 0 ? `Tire ${-remaining} pontos` : submitLabel}
         </button>
       </div>
-
-      {/* Step 1: Archetypes */}
-      <div className="space-y-2">
-        <label className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          1. Escolha seu Arquétipo
-        </label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {ARCHETYPES.map((arch) => {
-            const active = arch.id === selectedArchetype.id;
-            return (
-              <button
-                type="button"
-                key={arch.id}
-                onClick={() => handleSelectArchetype(arch)}
-                className={`text-left rounded-xl p-3.5 border transition ${
-                  active
-                    ? 'bg-raised border-lamp shadow-md shadow-amber-950/30'
-                    : 'bg-panel border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-display text-sm font-bold text-lamp-soft">{arch.name}</span>
-                  {active && <Check className="w-4 h-4 text-lamp" />}
-                </div>
-                <p className="text-xs text-slate-300 mt-1">{arch.tagline}</p>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Step 2: Identity & Portrait Preview */}
-      <div className="space-y-3 rounded-xl bg-panel border border-slate-800 p-3.5">
-        <label className="text-xs font-semibold uppercase tracking-wider text-slate-400 block">
-          2. Identidade & Aparência
-        </label>
-        <div className="grid grid-cols-2 gap-2.5">
-          <input
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Nome (ex: Kaelen)"
-            className="bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none"
-          />
-          <input
-            type="text"
-            value={race}
-            onChange={(e) => setRace(e.target.value)}
-            placeholder="Raça (Humano, Elfo, Anão...)"
-            className="bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none"
-          />
-        </div>
-
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={appearance}
-            onChange={(e) => setAppearance(e.target.value)}
-            placeholder="Descreva sua aparência (ou fale no mic)"
-            className="flex-1 bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none"
-          />
-          <VoiceMicButton
-            onTranscript={(t) => setAppearance((prev) => (prev ? `${prev} ${t}` : t))}
-          />
-        </div>
-
-        {/* Portrait Preview Box */}
-        <div className="rounded-xl bg-night border border-slate-800 p-3 flex items-center gap-3">
-          {portraitUrl ? (
-            <div className="relative w-20 h-24 rounded-xl overflow-hidden border-2 border-lamp/70 shrink-0 bg-raised">
-              <img
-                src={portraitUrl}
-                alt="Prévia do personagem"
-                onLoad={() => setImgLoading(false)}
-                onError={() => setImgLoading(false)}
-                className="w-full h-full object-cover object-top"
-              />
-              {imgLoading && (
-                <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-xs text-lamp-soft font-semibold text-center px-1">
-                  Desenhando...
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="w-20 h-24 rounded-xl bg-raised border border-dashed border-slate-700 flex items-center justify-center text-slate-500 shrink-0">
-              <ImageIcon className="w-7 h-7" />
-            </div>
-          )}
-          <div className="flex-1 space-y-1.5">
-            <div className="text-xs text-slate-300 font-medium">
-              {imgLoading
-                ? 'Renderizando retrato...'
-                : portraitUrl
-                ? 'Gostou da aparência?'
-                : 'Visualize seu personagem antes de confirmar'}
-            </div>
-            <button
-              type="button"
-              disabled={generatingPortrait || imgLoading}
-              onClick={handleGeneratePortrait}
-              className="px-3 py-1.5 rounded-lg bg-raised hover:bg-line disabled:opacity-60 border border-lamp/40 text-lamp-soft text-xs font-semibold flex items-center gap-1.5"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${generatingPortrait || imgLoading ? 'animate-spin' : ''}`} />
-              {generatingPortrait || imgLoading
-                ? 'Gerando retrato...'
-                : portraitUrl
-                ? 'Gerar Outra Aparência'
-                : 'Gerar Aparência'}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-2">
-          <textarea
-            rows={2}
-            value={backstory}
-            onChange={(e) => setBackstory(e.target.value)}
-            placeholder="Breve história ou motivação (opcional)"
-            className="flex-1 bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none resize-none"
-          />
-          <VoiceMicButton
-            onTranscript={(t) => setBackstory((prev) => (prev ? `${prev} ${t}` : t))}
-          />
-        </div>
-      </div>
-
-      {/* Step 3: 84-Point Distribution + AI Suggestion */}
-      <div className="rounded-xl bg-panel border border-lamp/30 p-3.5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            3. Distribuição (84 Pontos)
-          </span>
-          <span
-            className={`text-xs font-bold px-2.5 py-1 rounded-full border ${
-              remaining === 0
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                : remaining > 0
-                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-            }`}
-          >
-            {remaining === 0
-              ? '84 / 84 OK'
-              : remaining > 0
-              ? `Faltam ${remaining} pts`
-              : `Excedeu ${Math.abs(remaining)} pts`}
-          </span>
-        </div>
-
-        {/* AI Suggestion Box */}
-        <div className="rounded-xl bg-night border border-slate-800 p-2.5 space-y-2">
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              value={concept}
-              onChange={(e) => setConcept(e.target.value)}
-              placeholder="Estilo (ex: arqueiro furtivo, médico...)"
-              className="flex-1 bg-panel border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-lamp"
-            />
-            <VoiceMicButton
-              onTranscript={(t) => setConcept((prev) => (prev ? `${prev} ${t}` : t))}
-            />
-            <button
-              type="button"
-              disabled={suggesting}
-              onClick={handleAISuggest}
-              className="px-3 py-1.5 rounded-lg bg-lamp/20 hover:bg-lamp/30 border border-lamp/50 text-lamp-soft text-xs font-semibold flex items-center gap-1.5 shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {suggesting ? 'Pensando...' : 'Sugerir c/ IA'}
-            </button>
-          </div>
-          {suggestError && (
-            <p className="text-xs text-rose-200 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
-              {suggestError}
-            </p>
-          )}
-          {tacticalTip && (
-            <p className="text-xs text-amber-200/90 bg-amber-950/30 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
-              <strong>Dica da IA:</strong> {tacticalTip}
-            </p>
-          )}
-        </div>
-
-        {/* 6 Attribute Steppers */}
-        <div className="space-y-2">
-          {ATTRIBUTE_KEYS.map((k) => {
-            const val = scores[k];
-            const mod = scoreToModifier(val);
-            const info = ATTRIBUTE_LABELS[k];
-            const aiText = explanations[k];
-            return (
-              <div key={k} className="rounded-xl bg-night border border-slate-800/90 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-display text-sm font-bold text-lamp-soft">{k}</span>
-                      <span className="text-xs font-medium text-white">{info.name}</span>
-                      <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-raised text-lamp">
-                        {mod >= 0 ? `+${mod}` : mod}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5 flex items-start gap-1">
-                      <HelpCircle className="w-3 h-3 shrink-0 mt-0.5 text-slate-500" />
-                      <span>{aiText || info.desc}</span>
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => adjustScore(k, -1)}
-                      disabled={val <= ATTR_SCORE_MIN}
-                      className="w-7 h-7 rounded-lg bg-raised hover:bg-line disabled:opacity-30 flex items-center justify-center"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="w-7 text-center font-display text-base font-bold text-white">{val}</span>
-                    <button
-                      type="button"
-                      onClick={() => adjustScore(k, 1)}
-                      disabled={val >= ATTR_SCORE_MAX}
-                      className="w-7 h-7 rounded-lg bg-raised hover:bg-line disabled:opacity-30 flex items-center justify-center"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Live Defenses & Vitals Preview */}
-        <div className="grid grid-cols-5 gap-1.5 text-center pt-1">
-          <div className="rounded-lg bg-night border border-rose-500/30 py-1.5">
-            <div className="text-xs text-rose-300 uppercase">PV</div>
-            <div className="font-bold text-xs">{previewHp}</div>
-          </div>
-          <div className="rounded-lg bg-night border border-sky-500/30 py-1.5">
-            <div className="text-xs text-sky-300 uppercase">PE</div>
-            <div className="font-bold text-xs">{previewPe}</div>
-          </div>
-          <div className="rounded-lg bg-night border border-lamp/30 py-1.5">
-            <div className="text-xs text-lamp uppercase">Fortitude</div>
-            <div className="font-bold text-xs">{10 + conMod}</div>
-          </div>
-          <div className="rounded-lg bg-night border border-lamp/30 py-1.5">
-            <div className="text-xs text-lamp uppercase">Reflexos</div>
-            <div className="font-bold text-xs">{10 + desMod + selectedArchetype.armorBonus}</div>
-          </div>
-          <div className="rounded-lg bg-night border border-lamp/30 py-1.5">
-            <div className="text-xs text-lamp uppercase">Vontade</div>
-            <div className="font-bold text-xs">{10 + sabMod}</div>
-          </div>
-        </div>
-      </div>
-
-      <button
-        type="submit"
-        disabled={!name.trim() || remaining !== 0}
-        className="w-full py-3.5 rounded-xl bg-lamp text-night font-bold text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-40 active:scale-[0.99] transition"
-      >
-        <UserPlus className="w-4 h-4" />
-        {remaining !== 0
-          ? `Ajuste os atributos para 84 pontos (${totalUsed}/84)`
-          : 'Entrar na história'}
-      </button>
     </form>
   );
 };

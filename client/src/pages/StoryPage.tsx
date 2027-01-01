@@ -1,26 +1,14 @@
 import React, { useState } from 'react';
-import { BookOpenText, Dices, Pencil, Play, Trash2, User, Users } from 'lucide-react';
-import { ARCHETYPES, STORY_LENGTHS, type PlayMode, type PublicStory } from '@rpg/shared';
+import { BookOpenText, Dices, Download, Pencil, Play, Trash2, User, Users } from 'lucide-react';
+import { ARCHETYPES, STORY_LENGTHS, type PlayMode, type PublicStory, type StoryTemplate } from '@rpg/shared';
 import { api, asHost, errorText } from '../lib/api';
 import { getPlayerName, joinRoom, startStory } from '../lib/rooms';
 import { Link, useRouter } from '../lib/router';
-import { Dialog, Notice } from '../lib/ui';
+import { Choice, Dialog, Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
 import { CoverArt } from '../story/CoverArt';
+import { FavoriteButton } from '../story/FavoriteButton';
 import { genreLabel } from '../story/StoryCard';
-
-const Choice: React.FC<{ name: string; checked: boolean; onSelect: () => void; icon: React.ReactNode; title: string; text: string }> = ({
-  name, checked, onSelect, icon, title, text,
-}) => (
-  <label className="flex cursor-pointer gap-3 rounded-xl border border-line p-4 has-checked:border-lamp has-checked:bg-raised has-focus-visible:outline-2 has-focus-visible:outline-lamp">
-    <input type="radio" name={name} checked={checked} onChange={onSelect} className="sr-only" />
-    <span className={checked ? 'text-lamp' : 'text-slate-400'}>{icon}</span>
-    <span>
-      <span className="block font-semibold">{title}</span>
-      <span className="mt-0.5 block text-sm text-slate-300">{text}</span>
-    </span>
-  </label>
-);
 
 const StartDialog: React.FC<{ story: PublicStory; onClose: () => void }> = ({ story, onClose }) => {
   const { navigate } = useRouter();
@@ -74,6 +62,17 @@ const StartDialog: React.FC<{ story: PublicStory; onClose: () => void }> = ({ st
   );
 };
 
+/** Arquivo para mandar a um amigo, que importa em Criar. Leva os segredos, por isso só o anfitrião baixa. */
+const exportStory = async (story: PublicStory) => {
+  const full = await asHost(() => api<StoryTemplate>(`/api/admin/library/${story.id}`)).catch(() => undefined);
+  if (!full) return;
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(full, null, 2)], { type: 'application/json' }));
+  link.download = `${story.id}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+};
+
 export const StoryPage: React.FC<{ id: string }> = ({ id }) => {
   const { navigate } = useRouter();
   const { data: story, error, loading } = useRequest(`story:${id}`, () => api<PublicStory>(`/api/library/${encodeURIComponent(id)}`));
@@ -104,8 +103,10 @@ export const StoryPage: React.FC<{ id: string }> = ({ id }) => {
             <button type="button" onClick={() => setStarting(true)} className="btn btn-primary px-7 text-base">
               <Play className="size-5 fill-current" /> Jogar
             </button>
+            <FavoriteButton id={story.id} title={story.title} />
             {story.source === 'criada' && (
               <>
+                <button type="button" onClick={() => void exportStory(story)} className="btn btn-quiet"><Download className="size-4" /> Baixar</button>
                 <Link to={`/criar/${story.id}`} className="btn btn-quiet"><Pencil className="size-4" /> Editar</Link>
                 <button type="button" onClick={() => setDeleting(true)} className="btn btn-danger bg-night/60"><Trash2 className="size-4" /> Excluir</button>
               </>

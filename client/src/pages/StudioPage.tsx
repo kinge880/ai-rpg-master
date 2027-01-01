@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { ImagePlus, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { ImagePlus, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
   ARCHETYPES, COVER_SCENES, STORY_GENRES, STORY_LENGTHS, VISUAL_STYLES,
   type CoverScene, type StoryHero, type StoryNpc, type StoryTemplate,
 } from '@rpg/shared';
 import { api, asHost, errorText, storage } from '../lib/api';
+import { STORY_SPARKS } from '../lib/names';
+import { earn } from '../lib/profile';
 import { Link, useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
@@ -21,14 +23,8 @@ const EMPTY: Draft = {
 
 const SCENE_LABEL: Record<CoverScene, string> = {
   farol: 'Farol', castelo: 'Castelo', estacao: 'Estação espacial', sertao: 'Sertão', cidade: 'Cidade à noite', baile: 'Baile', mata: 'Mata', trem: 'Trem',
+  masmorra: 'Masmorra', mar: 'Mar e navio', neve: 'Neve', deserto: 'Deserto',
 };
-
-const SPARKS = [
-  'Uma vila onde ninguém sonha há um ano',
-  'O último dragão trabalha em uma lavanderia',
-  'Uma expedição ao fundo do mar encontra um elevador',
-  'O vilão morreu e deixou tudo para você no testamento',
-];
 
 const Field: React.FC<{ id: string; label: string; hint?: string; children: React.ReactNode }> = ({ id, label, hint, children }) => (
   <div>
@@ -49,6 +45,14 @@ const Group: React.FC<{ title: string; text: string; children: React.ReactNode }
 );
 
 const lines = (value: string) => value.split('\n');
+
+/** Só aceita campos conhecidos e do tipo certo; o servidor confere de novo ao salvar. */
+const importStory = (raw: unknown): Draft => {
+  const source = raw as Record<string, unknown> | null;
+  if (!source || typeof source.title !== 'string' || typeof source.premise !== 'string') throw new Error('formato');
+  const known = Object.entries(EMPTY).filter(([k, v]) => typeof source[k] === typeof v && Array.isArray(source[k]) === Array.isArray(v));
+  return { ...EMPTY, ...Object.fromEntries(known.map(([k]) => [k, source[k]])) };
+};
 
 const IdeaStep: React.FC<{ initialIdea: string; onReady: (draft: Draft, note?: string) => void }> = ({ initialIdea, onReady }) => {
   const [idea, setIdea] = useState(initialIdea);
@@ -89,7 +93,7 @@ const IdeaStep: React.FC<{ initialIdea: string; onReady: (draft: Draft, note?: s
           <textarea id="idea" required rows={4} maxLength={1200} value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Uma cidade onde o nevoeiro apaga memórias, e alguém está vendendo as que sumiram" className="field font-story text-lg" />
         </Field>
         <div className="flex flex-wrap gap-2">
-          {SPARKS.map((s) => <button key={s} type="button" onClick={() => setIdea(s)} className="chip !h-auto py-2 text-left">{s}</button>)}
+          {STORY_SPARKS.slice(0, 4).map((s) => <button key={s} type="button" onClick={() => setIdea(s)} className="chip !shrink py-2 text-left">{s}</button>)}
         </div>
         <Field id="idea-genre" label="Gênero">
           <select id="idea-genre" value={genre} onChange={(e) => setGenre(e.target.value)} className="field">
@@ -101,6 +105,24 @@ const IdeaStep: React.FC<{ initialIdea: string; onReady: (draft: Draft, note?: s
         <div className="flex flex-wrap gap-3">
           <button type="submit" disabled={busy} className="btn btn-primary px-6 text-base"><Sparkles className="size-5" /> {busy ? 'Escrevendo…' : 'Escrever com a IA'}</button>
           <button type="button" onClick={() => onReady({ ...EMPTY, premise: idea })} className="btn btn-ghost">Escrever eu mesmo</button>
+          <label className="btn btn-ghost cursor-pointer has-focus-visible:outline-2 has-focus-visible:outline-lamp">
+            <Upload className="size-4" /> Importar arquivo
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                try {
+                  onReady(importStory(JSON.parse(await file.text())), 'História importada. Confira e salve para colocar na sua biblioteca.');
+                } catch {
+                  setError('Este arquivo não é uma história baixada daqui.');
+                }
+              }}
+            />
+          </label>
         </div>
         {busy && <p role="status" className="text-sm text-slate-400">A IA está criando personagens, lugares e um segredo. Pode levar até um minuto.</p>}
       </form>
@@ -134,6 +156,7 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
       );
       if (saved) {
         if (!storyId) localStorage.removeItem(DRAFT_KEY);
+        earn(['autor']);
         navigate(`/historia/${saved.id}`);
       }
     } catch (err) {
@@ -166,7 +189,7 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
       <Group title="Capa e gancho" text="O que faz alguém querer jogar.">
         <div className="grid gap-5 sm:grid-cols-[11rem_1fr]">
           <div>
-            <CoverArt scene={draft.coverScene} imageUrl={draft.coverImageUrl} className="aspect-[3/4] w-full rounded-xl" />
+            <CoverArt scene={draft.coverScene} imageUrl={draft.coverImageUrl} className="aspect-[3/4] w-36 rounded-xl sm:w-full" />
             <button type="button" disabled={busy !== undefined || !(draft.imagePrompt || draft.premise)} onClick={generateCover} className="btn btn-quiet mt-3 w-full"><ImagePlus className="size-4" /> {busy === 'cover' ? 'Gerando…' : 'Capa com IA'}</button>
             {draft.coverImageUrl && <button type="button" onClick={() => set('coverImageUrl', undefined)} className="btn btn-ghost w-full">Usar capa desenhada</button>}
           </div>

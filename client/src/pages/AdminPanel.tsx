@@ -233,7 +233,7 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               <div className="reading mt-5 flex h-[min(42rem,70dvh)] flex-col overflow-hidden rounded-xl bg-panel">
-                <Chronicle key={selected.id} events={state?.events ?? []} sceneTitle={state?.campaign.currentScene ?? ''} sceneImageUrl={state?.campaign.sceneImageUrl} cover={coverOf(selected).scene} gmTyping={game.gmTyping || preparing} />
+                <Chronicle key={selected.id} events={state?.events ?? []} sceneTitle={state?.campaign.currentScene ?? ''} sceneImageUrl={state?.campaign.sceneImageUrl} cover={coverOf(selected).scene} gmTyping={game.gmTyping || preparing} onUndo={state?.canRevert ? game.undoTurn : undefined} onRetry={state?.canRevert ? game.retryTurn : undefined} />
               </div>
 
               {(turn || (state?.explorationRound && state.explorationRound.totalOnlinePlayers > 1)) && (

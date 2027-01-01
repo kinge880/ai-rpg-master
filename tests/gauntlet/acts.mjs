@@ -37,6 +37,8 @@ async function runGMTurnWithOracle(harness, campId, actorName, actionText, opts 
   const promptIdxBefore = harness.capturedPrompts.length;
   const t0 = Date.now();
   const res = await app.ai.runGMTurn(campId);
+  // Os bastidores desta cena têm pedidos próprios: sem esperar, eles cairiam na conta da próxima.
+  await app.ai.backstageDone(campId);
   const latencyMs = Date.now() - t0;
 
   const afterChars = app.db.listCharacters(campId).map((c) => ({

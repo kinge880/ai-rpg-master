@@ -882,6 +882,8 @@ export class AIOrchestrator {
       if (isLatest()) await openRolls(parseSceneFacts(res, scene));
       return true;
     };
+    // O acerto tardio sairia como aviso para a mesa inteira: numa cena secreta, a conferência espera o que for preciso.
+    const ledgerPatience: [number, number] = audience.mode === 'private' ? [8000, 2] : [LEDGER_LIMIT_MS, 1];
     const reconcile = async (narration: string): Promise<string> => {
       if (!ledgerEnabled || !narration.trim() || this.db.listCharacters(campaignId).length === 0) return narration;
       let current = narration;
@@ -894,7 +896,7 @@ export class AIOrchestrator {
         const playerActions = roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`);
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         try {
-          const res = await ask('conferencia', ledgerRequest(current, facts), LEDGER_LIMIT_MS, 1);
+          const res = await ask('conferencia', ledgerRequest(current, facts), ...ledgerPatience);
           changes = parseLedgerResponse(res);
           ({ leaks } = parseLedgerNews(res, { narration: current, playerActions, facts, npcs: this.db.listNPCs(campaignId) }));
           sceneFacts = parseSceneFacts(res, current);
@@ -1167,7 +1169,7 @@ export class AIOrchestrator {
       // A rodada pode ter sido desfeita, ou a mesa trocado de história, enquanto a IA respondia.
       const stands = () => this.db.listStoryEvents(campaignId, 60).some((e) => e.id === scene.id);
       const run = async () => {
-        if (ledger.status === 'unavailable') changed = await settleLate(cleanNarration, stands).catch(() => false);
+        if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands).catch(() => false);
         if (changed) this.onMediaReady?.(campaignId);
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         const res = await ask(

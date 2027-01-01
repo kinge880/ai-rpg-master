@@ -197,6 +197,31 @@ describe('Regras e roteiro ao mesmo tempo', () => {
   });
 });
 
+describe('Cena secreta com etapas correndo juntas', () => {
+  it('só os pedidos da própria cena secreta conhecem o que aconteceu nela', async () => {
+    const t = table((s, nth) => (s === 'narracao' && nth === 1 ? { text: 'Kael acha o Selo Negro sob o altar e o guarda na manga, sem ninguém ver.' } : s === 'update_backstage' ? { ms: 150 } : {}));
+    await t.act('Procuro o Selo Negro', true);
+    const own = t.asked.length;
+    await t.act('Alguém achou algo no altar?');
+    await t.ai.backstageDone(t.id);
+    const later = t.asked.slice(own).filter((a) => JSON.stringify(a.req.messages).includes('Selo Negro'));
+    // O único pedido atrasado que pode citar o segredo é o bastidor da própria cena secreta.
+    expect(later.length).toBeLessThanOrEqual(1);
+    for (const a of later) expect(a.stage === 'update_backstage' && !JSON.stringify(a.req.messages).includes('Alguém achou algo')).toBe(true);
+    const open = db.listStoryEvents(t.id, 50).filter((e) => e.visibility === 'public');
+    expect(JSON.stringify(open)).not.toContain('Selo Negro');
+  });
+
+  it('a ficha de uma cena secreta nunca é acertada com aviso para a mesa inteira', async () => {
+    const hurt = { changes: [{ a_status: 'concluido', b_nature: 'numero_da_ficha', kind: 'damage', character: 'Kael', amount: 3, evidence: 'corta a mão de Kael' }] };
+    const t = table((s) => (s === 'narracao' ? { text: 'A lâmina escondida no altar corta a mão de Kael, e ninguém percebe o gemido abafado.' } : s === 'report_narrated_changes' ? { ms: 5000, args: hurt } : {}));
+    await t.act('Procuro no altar', true);
+    await t.ai.backstageDone(t.id);
+    expect(db.listCharacters(t.id)[0].hpCurrent).toBe(db.listCharacters(t.id)[0].hpMax - 3);
+    expect(JSON.stringify(db.listStoryEvents(t.id, 50).filter((e) => e.visibility === 'public'))).not.toMatch(/HP -3|Kael/);
+  }, 15000);
+});
+
 describe('Quem está morto pode estar na cena', () => {
   const scene = 'Kael chama por Marta junto à lareira. Ela não se move. O fogo estala e uma sombra passa pela janela da taverna.';
   const play = async (text: string, actors: unknown[]) => {

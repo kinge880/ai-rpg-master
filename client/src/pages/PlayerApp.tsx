@@ -11,10 +11,20 @@ import { PlayTable } from '../play/PlayTable';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 import { JoinForm } from '../story/JoinDialog';
 
+/** Quem vem do endereço comum para o seguro traz a própria chave depois do #. Ela é guardada e some da barra. */
+function adoptKey(code: string): string {
+  const key = new URLSearchParams(window.location.hash.slice(1)).get('chave');
+  if (key) {
+    storage.write(`rpg_token_${code}`, key);
+    window.history.replaceState(window.history.state, '', window.location.pathname);
+  }
+  return storage.read(`rpg_token_${code}`);
+}
+
 export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
   const code = roomCode.toUpperCase();
   const { navigate } = useRouter();
-  const [token, setToken] = useState(() => storage.read(`rpg_token_${code}`));
+  const [token, setToken] = useState(() => adoptKey(code));
   const room = useRequest(`room:${code}`, () => api<RoomStoryInfo>(`/api/rooms/${encodeURIComponent(code)}/story`));
   const game = useGameSocket({ campaignId: room.data?.campaignId, playerToken: token || undefined });
 

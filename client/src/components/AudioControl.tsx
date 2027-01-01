@@ -1,24 +1,25 @@
 import React, { useRef } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import { Tv, Volume2, VolumeX } from 'lucide-react';
 import { audioManager, type Narratable } from '../audio/audioManager';
 import { useVoiceNarrator } from '../hooks/useVoiceNarrator';
 
 /** Liga e desliga a voz em um toque. A escolha vale para todas as cenas e mesas deste aparelho. */
 export const AudioControl: React.FC<{ className?: string; labelClassName?: string }> = ({ className = '', labelClassName = '' }) => {
   const voice = useVoiceNarrator();
-  const speaking = voice.enabled && voice.status === 'playing' && !voice.blocked;
+  const onTv = voice.enabled && voice.elsewhere;
+  const speaking = voice.active && voice.status === 'playing' && !voice.blocked;
   // Com o som preso pelo navegador, qualquer toque já o libera; este aqui não deve também desligar.
   const wasBlocked = useRef(false);
-  const Icon = voice.enabled ? Volume2 : VolumeX;
+  const Icon = onTv ? Tv : voice.enabled ? Volume2 : VolumeX;
   return (
     <button
       type="button"
-      aria-label={voice.blocked ? 'Tocar a voz do Mestre' : 'Voz do Mestre'}
+      aria-label={onTv ? 'Som na TV. Ouvir também aqui' : voice.blocked ? 'Tocar a voz do Mestre' : 'Voz do Mestre'}
       aria-pressed={voice.enabled}
-      title={voice.enabled ? 'Voz ligada em todas as mesas. Toque para silenciar.' : 'Voz desligada em todas as mesas. Toque para ouvir.'}
+      title={onTv ? 'O som está na TV. Toque para ouvir também aqui.' : voice.enabled ? 'Voz ligada em todas as mesas. Toque para silenciar.' : 'Voz desligada em todas as mesas. Toque para ouvir.'}
       onPointerDown={() => (wasBlocked.current = voice.blocked)}
       onClick={() => {
-        voice.setEnabled(wasBlocked.current || !voice.enabled);
+        voice.setEnabled(onTv || wasBlocked.current || !voice.enabled);
         wasBlocked.current = false;
       }}
       className={`relative ${className} ${voice.enabled ? 'text-lamp' : ''}`}
@@ -28,7 +29,7 @@ export const AudioControl: React.FC<{ className?: string; labelClassName?: strin
       ) : (
         <Icon className="size-5" />
       )}
-      <span className={labelClassName}>{voice.enabled ? 'Som' : 'Mudo'}</span>
+      <span className={labelClassName}>{onTv ? 'Na TV' : voice.enabled ? 'Som' : 'Mudo'}</span>
       {voice.blocked && <span className="absolute top-1 right-1.5 size-2 animate-pulse rounded-full bg-ember" />}
     </button>
   );
@@ -37,6 +38,7 @@ export const AudioControl: React.FC<{ className?: string; labelClassName?: strin
 /** Primeira mesa neste aparelho: a pessoa escolhe antes de qualquer som tocar. */
 export const AudioInvite: React.FC<{ narration?: Narratable; campaignId: string }> = ({ narration, campaignId }) => {
   const voice = useVoiceNarrator();
+  if (voice.elsewhere) return null;
   if (voice.preference === null) {
     return (
       <section aria-label="Escolha do som" className="mx-4 mt-3 rounded-xl border border-lamp/40 bg-raised p-4">

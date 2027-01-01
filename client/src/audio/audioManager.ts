@@ -1,11 +1,19 @@
+import type { AmbientSound } from '@rpg/shared';
+import { AmbiencePlayer } from './ambiencePlayer';
 import { NarrationStream } from './narrationStream';
 
 export interface AudioState {
   /** Escolha do jogador, válida em todas as mesas deste aparelho. null: ainda não escolheu. */
   preference: boolean | null;
+  /** O som desta mesa sai da TV: este aparelho fica quieto, a menos que a pessoa peça. */
+  elsewhere: boolean;
+  /** Este aparelho toca sozinho as cenas: ligado e sem outro tocando por ele. */
+  active: boolean;
   status: 'idle' | 'loading' | 'playing' | 'paused';
   speakingId: string | null;
   volume: number;
+  /** Volume do som ambiente, separado da voz. Zero desliga. */
+  ambience: number;
   /** O navegador só libera o som depois de um toque na página. */
   blocked: boolean;
   lastError: string | null;
@@ -28,6 +36,7 @@ export interface SpeakOptions {
 const PREFERENCE_KEY = 'rpg_audio';
 const LEGACY_PREFERENCE_KEY = 'rpg_player_voice_enabled';
 const VOLUME_KEY = 'rpg_master_audio_volume';
+const AMBIENCE_KEY = 'rpg_ambience_volume';
 /** Voz que chega muito depois do texto quebra a cena mais do que o silêncio. */
 const LATE_VOICE_MS = 4000;
 
@@ -54,9 +63,9 @@ function savedPreference(): boolean | null {
   return legacy === null ? null : legacy === 'true';
 }
 
-function savedVolume(): number {
-  const saved = Number(read(VOLUME_KEY) ?? 0.9);
-  return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 0.9;
+function savedVolume(key: string, fallback: number): number {
+  const saved = Number(read(key) ?? fallback);
+  return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : fallback;
 }
 
 /** Uma narração carregada mas ainda muda. `ready` avisa quando o primeiro som pode tocar. */
@@ -74,12 +83,17 @@ export class AudioManager {
   private ctx?: AudioContext;
   private gain?: GainNode;
   private current?: { stop: () => void };
+  private background?: AmbiencePlayer;
+  private place: AmbientSound[] = [];
   private listeners = new Set<() => void>();
   private state: AudioState = {
     preference: savedPreference(),
+    elsewhere: false,
+    active: savedPreference() === true,
     status: 'idle',
     speakingId: null,
-    volume: savedVolume(),
+    volume: savedVolume(VOLUME_KEY, 0.9),
+    ambience: savedVolume(AMBIENCE_KEY, 0.35),
     blocked: false,
     lastError: null,
   };
@@ -107,7 +121,35 @@ export class AudioManager {
 
   private emit(patch: Partial<AudioState>): void {
     this.state = { ...this.state, ...patch };
+    this.state.active = this.state.preference === true && !this.state.elsewhere;
+    this.playBackground();
     for (const l of this.listeners) l();
+  }
+
+  /** Troca o som do lugar. Ele abaixa enquanto o Mestre fala e some quando o som está desligado. */
+  setAmbience = (place: AmbientSound[]): void => {
+    if (place.join() === this.place.join()) return;
+    this.place = place;
+    this.playBackground();
+  };
+
+  setAmbienceVolume = (volume: number): void => {
+    write(AMBIENCE_KEY, String(volume));
+    this.emit({ ambience: volume });
+  };
+
+  /** A TV assumiu ou largou o som da mesa. */
+  setElsewhere = (elsewhere: boolean): void => {
+    if (elsewhere === this.state.elsewhere) return;
+    this.emit({ elsewhere });
+    if (elsewhere) this.stop();
+  };
+
+  private playBackground(): void {
+    const sounds = this.state.active && this.state.ambience > 0 ? this.place : [];
+    if (!this.background && sounds.length === 0) return;
+    this.background ??= new AmbiencePlayer(this.output().ctx);
+    this.background.play(sounds, this.state.ambience * (this.state.status === 'playing' ? 0.45 : 1));
   }
 
   private output(): { ctx: AudioContext; gain: GainNode } {
@@ -132,7 +174,7 @@ export class AudioManager {
   /** Chame a partir de um toque: é ele que libera o som no navegador. */
   setEnabled = (enabled: boolean): void => {
     write(PREFERENCE_KEY, enabled ? 'on' : 'off');
-    this.emit({ preference: enabled, lastError: null });
+    this.emit({ preference: enabled, elsewhere: false, lastError: null });
     if (enabled) void this.unlock();
     else this.stop();
   };

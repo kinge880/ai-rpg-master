@@ -63,8 +63,13 @@ export function registerApiRoutes(
   port: number,
   imageGen?: ImageGenerator,
   ai?: AIOrchestrator,
-  authOptions?: { adminToken?: string; requireLocalAdminAuth?: boolean; wiki?: WikiEngine }
+  authOptions?: { adminToken?: string; requireLocalAdminAuth?: boolean; wiki?: WikiEngine; securePort?: () => number | undefined }
 ): void {
+  const joinCode = async (roomCode: string) => {
+    const joinUrl = `http://${getLanIp()}:${port}/play/${roomCode}`;
+    const qrDataUrl = await QRCode.toDataURL(joinUrl, { margin: 2, width: 320, color: { dark: '#0b0d12', light: '#ffffff' } });
+    return { joinUrl, roomCode, qrDataUrl };
+  };
   const expectedAdminToken = resolveAdminToken(authOptions?.adminToken);
 
   fastify.addHook('onRequest', async (req, reply) => {
@@ -114,6 +119,7 @@ export function registerApiRoutes(
       lanIp,
       port,
       baseUrl: `http://${lanIp}:${port}`,
+      ...(authOptions?.securePort?.() ? { secureUrl: `https://${lanIp}:${authOptions.securePort()}` } : {}),
     };
   });
 
@@ -256,14 +262,7 @@ export function registerApiRoutes(
     const campaign = db.getCampaignById(id);
     if (!campaign) return reply.code(404).send({ error: 'Campanha não encontrada' });
 
-    const lanIp = getLanIp();
-    const joinUrl = `http://${lanIp}:${port}/play/${campaign.roomCode}`;
-    const qrDataUrl = await QRCode.toDataURL(joinUrl, {
-      margin: 2,
-      width: 320,
-      color: { dark: '#0b0d12', light: '#ffffff' },
-    });
-    return { joinUrl, roomCode: campaign.roomCode, qrDataUrl };
+    return joinCode(campaign.roomCode);
   });
 
   fastify.get('/api/admin/campaigns/:id/xray', async (req, reply) => {
@@ -518,6 +517,12 @@ export function registerApiRoutes(
   });
 
   // --- Public Room Join ---
+  fastify.get('/api/rooms/:code/qrcode', async (req, reply) => {
+    const campaign = db.getCampaignByRoomCode((req.params as { code: string }).code);
+    if (!campaign) return reply.code(404).send({ error: 'Sala não encontrada' });
+    return joinCode(campaign.roomCode);
+  });
+
   fastify.get('/api/rooms/:code/info', async (req, reply) => {
     const { code } = req.params as { code: string };
     const campaign = db.getCampaignByRoomCode(code);

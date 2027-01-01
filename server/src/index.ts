@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import type https from 'node:https';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +13,7 @@ import { GameDatabase } from './db/database.js';
 import { WorldManager } from './world/worldManager.js';
 import { AIOrchestrator } from './ai/orchestrator.js';
 import { RoomManager } from './rooms/roomManager.js';
+import { createLocalHttps } from './net/localHttps.js';
 import { getLanIp, registerApiRoutes } from './routes/api.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { StoryStore } from './library/storyStore.js';
@@ -27,6 +31,8 @@ export interface AppServerInstance {
   rooms: RoomManager;
   wiki?: WikiEngine;
   adminToken: string;
+  /** Abre a porta segura, que o microfone do celular exige. */
+  listenHttps: (port: number) => Promise<boolean>;
   close: () => Promise<void>;
 }
 
@@ -71,8 +77,10 @@ export async function createAppServer(options?: {
     adminToken,
     requireLocalAdminAuth: options?.requireLocalAdminAuth,
   });
+  const secure: { port?: number; server?: https.Server } = {};
   registerApiRoutes(fastify, db, world, rooms, port, imageGen, ai, {
     adminToken,
+    securePort: () => secure.port,
     requireLocalAdminAuth: options?.requireLocalAdminAuth,
     wiki,
   });
@@ -115,7 +123,23 @@ export async function createAppServer(options?: {
     rooms,
     wiki,
     adminToken,
+    listenHttps: async (securePort) => {
+      const dir = db.dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-https-')) : path.dirname(db.dbPath);
+      const server = await createLocalHttps(fastify, getLanIp(), path.join(dir, 'certificado-local.json'));
+      if (!server) return false;
+      const open = await new Promise<boolean>((resolve) => {
+        server.once('error', () => resolve(false));
+        server.listen(securePort, '0.0.0.0', () => resolve(true));
+      });
+      if (!open) return false;
+      io.attach(server);
+      secure.server = server;
+      secure.port = (server.address() as AddressInfo).port;
+      return true;
+    },
     close: async () => {
+      secure.server?.closeAllConnections();
+      secure.server?.close();
       await io.close();
       await fastify.close();
       db.close();
@@ -241,6 +265,8 @@ if (isDirectRun) {
     }
 
     await app.fastify.listen({ host: '0.0.0.0', port });
+    const securePort = Number(process.env.HTTPS_PORT || port + 443);
+    const secure = securePort > 0 && (await app.listenHttps(securePort));
     const lanIp = getLanIp();
     const activeCfg = app.db.getPublicAIConfig();
     console.log('\n==================================================');
@@ -250,6 +276,8 @@ if (isDirectRun) {
     console.log(`  Painel do Anfitrião (PC):  http://localhost:${port}/admin`);
     console.log(`  Biblioteca de Histórias:   http://localhost:${port}/`);
     console.log(`  Acesso Celulares (Wi-Fi):  http://${lanIp}:${port}`);
+    console.log(`  Tela da TV:                http://${lanIp}:${port}/tv`);
+    if (secure) console.log(`  Microfone no celular:      https://${lanIp}:${securePort} (aviso de segurança na primeira vez)`);
     console.log('==================================================\n');
   });
 }

@@ -8,6 +8,8 @@ interface TacticalMapProps {
   combat?: CombatState;
   me?: Character;
   onMoveToken?: (x: number, y: number) => void;
+  /** Só o tabuleiro, para a TV. */
+  boardOnly?: boolean;
 }
 
 export const ENEMY_STATUS: Record<EnemyHealthStatus, string> = {
@@ -35,7 +37,7 @@ const SHARED: Partial<Record<TacticalTileType, { color: string; icon: LucideIcon
   door: { color: '#6b4a1e', icon: DoorOpen },
 };
 
-export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, me, onMoveToken }) => {
+export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, me, onMoveToken, boardOnly }) => {
   if (!tacticalMap) return null;
   const turn = combat?.active ? combat.initiativeOrder[combat.currentTurnIndex] : undefined;
   const mine = me && tacticalMap.tokens.find((t) => t.id === `char-${me.id}`);
@@ -49,10 +51,10 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, m
 
   return (
     <section>
-      <h3 className="text-xl">{tacticalMap.title}</h3>
-      <p className="mt-1 text-sm text-slate-300">
+      {!boardOnly && <h3 className="text-xl">{tacticalMap.title}</h3>}
+      {!boardOnly && <p className="mt-1 text-sm text-slate-300">
         {myTurn ? (left > 0 ? `Sua vez. Você ainda anda ${left === 1 ? '1 casa' : `${left} casas`}: toque em uma casa acesa.` : 'Sua vez. Você já andou tudo neste turno.') : turn ? `Vez de ${turn.name}.` : ''}
-      </p>
+      </p>}
       <div className="mt-3 grid gap-0.5" style={{ gridTemplateColumns: `repeat(${tacticalMap.width}, minmax(0, 1fr))` }}>
         {tacticalMap.tiles.map((row, y) =>
           row.map((tile, x) => {
@@ -74,7 +76,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, m
                 {!token && Icon && <Icon className="size-3/5 text-white/50" aria-hidden="true" />}
                 {token && (
                   <span
-                    className={`relative grid size-[88%] place-items-center rounded-full text-xs font-bold text-white ${turn?.tokenId === token.id ? 'outline-2 outline-offset-1 outline-lamp' : ''}`}
+                    className={`relative grid size-[88%] place-items-center rounded-full ${boardOnly ? 'text-[clamp(0.9rem,1.2vw,1.5rem)]' : 'text-xs'} font-bold text-white ${turn?.tokenId === token.id ? 'outline-2 outline-offset-1 outline-lamp' : ''}`}
                     style={{ background: token.color }}
                   >
                     {token.avatarInitials}
@@ -85,7 +87,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, m
           })
         )}
       </div>
-      <ul className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-400">
+      {!boardOnly && <><ul className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-400">
         {shown.has('pillar') && <li className="flex items-center gap-1.5"><look.icon className="size-4" aria-hidden="true" /> {nameOf('pillar')}: bloqueia</li>}
         {shown.has('water') && <li className="flex items-center gap-1.5"><Waves className="size-4" aria-hidden="true" /> {nameOf('water')}: custa 2</li>}
         {shown.has('hazard') && <li className="flex items-center gap-1.5"><Flame className="size-4" aria-hidden="true" /> {nameOf('hazard')}: machuca quem para ali</li>}
@@ -98,7 +100,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({ tacticalMap, combat, m
             <span className="text-slate-300">{t.hpCurrent !== undefined ? `Vida ${t.hpCurrent}/${t.hpMax}` : t.status && ENEMY_STATUS[t.status]}</span>
           </li>
         ))}
-      </ul>
+      </ul></>}
     </section>
   );
 };

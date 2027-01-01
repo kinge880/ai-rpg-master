@@ -15,6 +15,8 @@ export function rollDice(sides: number, count = 1): number[] {
 }
 
 export function rollDiceExpression(expr: string): { rolls: number[]; bonus: number; total: number } {
+  // Valor fixo, como a duração "1" de uma habilidade, não é sorteado.
+  if (/^\d{1,3}$/.test(expr.trim())) return { rolls: [], bonus: Number(expr), total: Number(expr) };
   const match = expr.trim().match(/^(\d+)d(\d+)([+-]\d+)?$/i);
   if (!match) {
     const fallback = rollDice(6, 1);

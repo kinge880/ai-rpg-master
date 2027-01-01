@@ -35,6 +35,8 @@ interface SocketAuth {
   admin?: boolean;
   audioOn?: boolean;
   adminToken?: string;
+  tv?: boolean;
+  roomCode?: string;
 }
 
 export type ActionDeduplicationResult =
@@ -218,6 +220,12 @@ export class RoomManager {
   }
 
   /** Alguém conectado a esta campanha está com o som ligado? */
+  /** Telas de TV nesta mesa, e se alguma está com som. */
+  private tvOf(campaignId: string): { connected: boolean; sound: boolean } {
+    const screens = [...(this.io.sockets.adapter.rooms.get(`tv:${campaignId}`) ?? [])];
+    return { connected: screens.length > 0, sound: screens.some((id) => this.io.sockets.sockets.get(id)?.data.audioOn) };
+  }
+
   private hasAudioListeners(campaignId: string): boolean {
     for (const id of this.io.sockets.adapter.rooms.get(`room:${campaignId}`) ?? []) {
       if (this.io.sockets.sockets.get(id)?.data.audioOn) return true;
@@ -309,10 +317,11 @@ export class RoomManager {
   private setupListeners(): void {
     this.io.on('connection', (socket: Socket) => {
       const auth = (socket.handshake.auth || {}) as SocketAuth;
-      const campaignId = auth.campaignId;
+      const campaignId = auth.campaignId ?? '';
       socket.data.audioOn = auth.audioOn === true;
       socket.on('client:audio', (payload?: { enabled?: boolean }) => {
         socket.data.audioOn = payload?.enabled === true;
+        if (socket.rooms.has(`tv:${campaignId}`)) this.broadcastStateSync(campaignId);
       });
 
       if (!campaignId) {
@@ -347,6 +356,19 @@ export class RoomManager {
           if (payload) socket.emit('state:sync', payload);
         });
         this.emitAdminXRay(campaignId);
+      }
+
+      // A TV só assiste: recebe a visão pública, sem ficha, sussurro nem ação secreta de ninguém.
+      if (auth.tv) {
+        if (!auth.roomCode || this.db.getCampaignByRoomCode(auth.roomCode)?.id !== campaignId) {
+          socket.emit('error:message', 'Sala não encontrada.');
+          return;
+        }
+        socket.join(`room:${campaignId}`);
+        socket.join(`tv:${campaignId}`);
+        socket.on('disconnect', () => this.broadcastStateSync(campaignId));
+        this.broadcastStateSync(campaignId);
+        return;
       }
 
       let playerId = '';
@@ -1317,6 +1339,8 @@ export class RoomManager {
       journal: view.journal,
       activeAIProvider: cfg.defaultProvider,
       showSuggestedActions: cfg.showSuggestedActions,
+      tv: this.tvOf(campaignId),
+      awaitedNames: this.groupRolls(campaignId).map((r) => r.targetCharacterName),
       themeVote: this.themeVotes.get(campaignId),
       explorationRound: this.getExplorationRoundState(campaignId),
       quests: this.db.getQuests(campaignId),
@@ -1346,6 +1370,7 @@ export class RoomManager {
 
     return {
       ...baseMeta,
+      gmNotes: [],
       myPlayerId: '',
     };
   }
@@ -1367,6 +1392,11 @@ export class RoomManager {
       if (payload) {
         this.io.to(`player:${p.id}`).emit('state:sync', payload);
       }
+    }
+
+    if (this.tvOf(campaignId).connected) {
+      const payload = await this.buildProjectedStatePayload(AccessContextFactory.createAnonymous(campaignId));
+      if (payload) this.io.to(`tv:${campaignId}`).emit('state:sync', payload);
     }
 
     const hostCtx = AccessContextFactory.createHost({

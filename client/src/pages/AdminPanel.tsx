@@ -4,6 +4,7 @@ import { Check, Copy, Download, EyeOff, Library, MonitorPlay, Pause, Play, Plus,
 import { useGameSocket } from '../hooks/useGameSocket';
 import { AudioControl, AudioInvite } from '../components/AudioControl';
 import { useSyncedScene } from '../hooks/useSyncedScene';
+import { useTableSound } from '../hooks/useTableSound';
 import { Backstage } from '../host/Backstage';
 import { PartyPanel } from '../host/PartyPanel';
 import { SettingsPanel } from '../host/SettingsPanel';
@@ -67,6 +68,7 @@ export const AdminPanel: React.FC = () => {
 
   const game = useGameSocket({ campaignId: selected?.id, admin: true });
   const { state, preparing } = useSyncedScene(game.state);
+  useTableSound(state);
   const latest = [...(state?.events ?? [])].reverse().find((e) => e.type === 'narration' || e.type === 'npc_dialogue');
 
   const qr = useRequest(`qr:${selected?.id ?? ''}`, async () =>
@@ -285,6 +287,7 @@ export const AdminPanel: React.FC = () => {
                     {copied ? <Check className="size-4" /> : <Copy className="size-4" />} {copied ? 'Endereço copiado' : 'Copiar endereço'}
                   </button>
                   <a href={`/play/${qr.data.roomCode}`} target="_blank" rel="noreferrer" className="btn mt-1 w-full hover:underline">Jogar neste computador</a>
+                  <a href={`/tv/${qr.data.roomCode}`} target="_blank" rel="noreferrer" className="btn w-full hover:underline">Abrir a tela da TV</a>
                 </section>
               )}
               {state && <PartyPanel state={state} />}

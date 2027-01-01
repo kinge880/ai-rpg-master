@@ -96,14 +96,14 @@ export const VoiceMicButton: React.FC<VoiceMicButtonProps> = ({
         className={`p-2.5 rounded-xl border transition shrink-0 ${
           listening
             ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
-            : 'bg-[#131722] border-slate-700/80 hover:border-[#d4a853] text-[#d4a853]'
+            : 'bg-panel border-slate-700/80 hover:border-lamp text-lamp'
         } disabled:opacity-40 ${className}`}
       >
         {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
       </button>
 
       {hint && (
-        <div className="absolute bottom-12 right-0 w-60 rounded-xl bg-[#1a2030] border border-[#d4a853]/50 p-2.5 text-[11px] text-amber-100 shadow-2xl z-50">
+        <div className="absolute bottom-12 right-0 w-60 rounded-xl bg-raised border border-lamp/50 p-2.5 text-xs text-amber-100 shadow-2xl z-50">
           {hint}
         </div>
       )}

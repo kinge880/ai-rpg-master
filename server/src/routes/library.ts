@@ -46,7 +46,7 @@ export function registerLibraryRoutes(
       theme: campaign.theme,
       phase: campaign.phase,
       premise: campaign.publicBriefing ?? '',
-      mode: link?.mode ?? 'rpg',
+      mode: campaign.playMode ?? 'rpg',
       story: story ? toPublicStory(story) : undefined,
     };
     return info;

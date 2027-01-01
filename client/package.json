@@ -8,6 +8,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^6.0.2",
+    "@fontsource-variable/literata": "^6.0.3",
+    "@fontsource/grenze": "^6.0.2",
     "@rpg/shared": "*",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

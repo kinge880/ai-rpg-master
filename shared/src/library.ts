@@ -1,7 +1,4 @@
-import type { CampaignPhase, MapNode, NPCAttitude } from './types.js';
-
-/** 'rpg' usa dados, testes e combate por turnos; 'story' resolve tudo pela narrativa. */
-export type PlayMode = 'rpg' | 'story';
+import type { CampaignPhase, MapNode, NPCAttitude, PlayMode } from './types.js';
 
 export const STORY_GENRES = [
   { id: 'fantasia', label: 'Fantasia' },
@@ -110,7 +107,6 @@ export interface RoomStoryInfo {
 
 export interface CampaignStoryLink {
   storyId: string;
-  mode: PlayMode;
   coverScene: CoverScene;
   coverImageUrl?: string;
 }

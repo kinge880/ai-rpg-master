@@ -4,9 +4,6 @@ import { STORY_GENRES } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { StoryStore } from './storyStore.js';
 
-const STORY_MODE_RULE =
-  'MODO HISTÓRIA: esta mesa joga sem dados. Não peça testes, não inicie combate por turnos e resolva riscos pelas escolhas e consequências narrativas. Continue registrando na ficha itens, dinheiro e ferimentos.';
-
 /** Cria uma mesa pronta para jogar a partir de uma história da biblioteca. */
 export function startStory(
   db: GameDatabase,
@@ -23,6 +20,7 @@ export function startStory(
   });
 
   db.updateCampaignMeta(campaign.id, {
+    playMode: mode,
     phase: 'char_creation',
     currentScene: story.openingScene,
     atmosphere: story.tone,
@@ -32,14 +30,7 @@ export function startStory(
     sceneImageUrl: story.coverImageUrl,
   });
 
-  const bible = [
-    mode === 'story' ? STORY_MODE_RULE : '',
-    story.contentLimits ? `LIMITES DE CONTEÚDO DA MESA (respeite sempre): ${story.contentLimits}` : '',
-    story.worldBible,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-  db.updateCampaignSecrets(campaign.id, { worldBible: bible });
+  db.updateCampaignSecrets(campaign.id, { worldBible: story.worldBible });
 
   if (story.mapNodes.length > 0) {
     const map = db.getWorldMap(campaign.id);
@@ -79,7 +70,6 @@ export function startStory(
 
   store.link(campaign.id, {
     storyId: story.id,
-    mode,
     coverScene: story.coverScene,
     coverImageUrl: story.coverImageUrl,
   });

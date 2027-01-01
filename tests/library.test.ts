@@ -71,9 +71,8 @@ describe('biblioteca de histórias', () => {
     expect(app.db.listNPCs(id).map((n) => n.name)).toContain('Brasa');
     expect(app.db.getWorldMap(id).nodes.filter((n) => n.discovered)).toHaveLength(1);
     expect(app.db.listEvents(id)[0].content).toContain('Cinza cai sobre a ponte');
-    const bible = app.db.getCampaignSecrets(id).worldBible;
-    expect(bible).toContain('MODO HISTÓRIA');
-    expect(bible).toContain('LIMITES DE CONTEÚDO');
+    expect(campaign.playMode).toBe('story');
+    expect(campaign.contentLimits).toContain('Sem conteúdo sexual');
     const room = (await app.fastify.inject({ url: `/api/rooms/${roomCode}/story` })).json();
     expect(room.mode).toBe('story');
     expect(room.story.heroes).toHaveLength(3);

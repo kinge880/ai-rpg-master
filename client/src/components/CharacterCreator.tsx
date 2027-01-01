@@ -197,11 +197,11 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
     <form onSubmit={handleSubmit} className="space-y-4 pb-10">
       {/* Campaign Summary Card */}
       {campaignSummary && (
-        <div className="rounded-2xl bg-gradient-to-br from-[#1f263a] to-[#131722] border border-[#d4a853]/45 p-4 shadow-lg">
-          <div className="flex items-center gap-2 text-[#d4a853] text-[11px] font-bold uppercase tracking-widest">
+        <div className="rounded-2xl bg-gradient-to-br from-raised to-panel border border-lamp/45 p-4 shadow-lg">
+          <div className="flex items-center gap-2 text-lamp text-xs font-bold uppercase tracking-widest">
             <BookOpen className="w-3.5 h-3.5" /> Sobre Esta Mesa · {campaignSummary.theme}
           </div>
-          <h2 className="font-display text-lg text-[#f3d48b] mt-1">{campaignSummary.title}</h2>
+          <h2 className="font-display text-lg text-lamp-soft mt-1">{campaignSummary.title}</h2>
           <p className="text-xs text-slate-200 mt-1.5 leading-relaxed">
             {campaignSummary.publicBriefing ||
               'Prepare seu personagem! As sugestões da IA abaixo já consideram o estilo desta campanha.'}
@@ -210,10 +210,10 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       )}
 
       {/* Full AI Auto-Generation Banner */}
-      <div className="rounded-2xl bg-[#131722] border border-[#d4a853]/35 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="rounded-2xl bg-panel border border-lamp/35 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="text-xs font-bold text-[#f3d48b]">Quer começar rápido?</div>
-          <div className="text-[11px] text-slate-400">
+          <div className="text-xs font-bold text-lamp-soft">Quer começar rápido?</div>
+          <div className="text-xs text-slate-400">
             A IA cria nome, raça, classe, história, 84 pontos e retrato combinando com a mesa.
           </div>
         </div>
@@ -221,7 +221,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
           type="button"
           disabled={generatingFullChar}
           onClick={handleGenerateFullCharacter}
-          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#d4a853] to-[#b8862d] disabled:opacity-60 text-[#0b0d12] font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 shadow"
+          className="px-4 py-2.5 rounded-xl bg-lamp disabled:opacity-60 text-night font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 shadow"
         >
           <Sparkles className={`w-4 h-4 ${generatingFullChar ? 'animate-spin' : ''}`} />
           {generatingFullChar ? 'Criando ficha e retrato...' : 'Gerar Ficha & Aparência c/ IA'}
@@ -243,13 +243,13 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
                 onClick={() => handleSelectArchetype(arch)}
                 className={`text-left rounded-xl p-3.5 border transition ${
                   active
-                    ? 'bg-[#1c2335] border-[#d4a853] shadow-md shadow-amber-950/30'
-                    : 'bg-[#131722] border-slate-800 hover:border-slate-600'
+                    ? 'bg-raised border-lamp shadow-md shadow-amber-950/30'
+                    : 'bg-panel border-slate-800 hover:border-slate-600'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-display text-sm font-bold text-[#f3d48b]">{arch.name}</span>
-                  {active && <Check className="w-4 h-4 text-[#d4a853]" />}
+                  <span className="font-display text-sm font-bold text-lamp-soft">{arch.name}</span>
+                  {active && <Check className="w-4 h-4 text-lamp" />}
                 </div>
                 <p className="text-xs text-slate-300 mt-1">{arch.tagline}</p>
               </button>
@@ -259,7 +259,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       </div>
 
       {/* Step 2: Identity & Portrait Preview */}
-      <div className="space-y-3 rounded-xl bg-[#131722] border border-slate-800 p-3.5">
+      <div className="space-y-3 rounded-xl bg-panel border border-slate-800 p-3.5">
         <label className="text-xs font-semibold uppercase tracking-wider text-slate-400 block">
           2. Identidade & Aparência
         </label>
@@ -270,14 +270,14 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Nome (ex: Kaelen)"
-            className="bg-[#0b0d12] border border-slate-700 focus:border-[#d4a853] rounded-lg px-3 py-2 text-sm text-white outline-none"
+            className="bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none"
           />
           <input
             type="text"
             value={race}
             onChange={(e) => setRace(e.target.value)}
             placeholder="Raça (Humano, Elfo, Anão...)"
-            className="bg-[#0b0d12] border border-slate-700 focus:border-[#d4a853] rounded-lg px-3 py-2 text-sm text-white outline-none"
+            className="bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none"
           />
         </div>
 
@@ -287,7 +287,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
             value={appearance}
             onChange={(e) => setAppearance(e.target.value)}
             placeholder="Descreva sua aparência (ou fale no mic)"
-            className="flex-1 bg-[#0b0d12] border border-slate-700 focus:border-[#d4a853] rounded-lg px-3 py-2 text-sm text-white outline-none"
+            className="flex-1 bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none"
           />
           <VoiceMicButton
             onTranscript={(t) => setAppearance((prev) => (prev ? `${prev} ${t}` : t))}
@@ -295,9 +295,9 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
         </div>
 
         {/* Portrait Preview Box */}
-        <div className="rounded-xl bg-[#0b0d12] border border-slate-800 p-3 flex items-center gap-3">
+        <div className="rounded-xl bg-night border border-slate-800 p-3 flex items-center gap-3">
           {portraitUrl ? (
-            <div className="relative w-20 h-24 rounded-xl overflow-hidden border-2 border-[#d4a853]/70 shrink-0 bg-[#171c29]">
+            <div className="relative w-20 h-24 rounded-xl overflow-hidden border-2 border-lamp/70 shrink-0 bg-raised">
               <img
                 src={portraitUrl}
                 alt="Prévia do personagem"
@@ -306,13 +306,13 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
                 className="w-full h-full object-cover object-top"
               />
               {imgLoading && (
-                <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-[10px] text-[#f3d48b] font-semibold text-center px-1">
+                <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-xs text-lamp-soft font-semibold text-center px-1">
                   Desenhando...
                 </div>
               )}
             </div>
           ) : (
-            <div className="w-20 h-24 rounded-xl bg-[#171c29] border border-dashed border-slate-700 flex items-center justify-center text-slate-500 shrink-0">
+            <div className="w-20 h-24 rounded-xl bg-raised border border-dashed border-slate-700 flex items-center justify-center text-slate-500 shrink-0">
               <ImageIcon className="w-7 h-7" />
             </div>
           )}
@@ -328,7 +328,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
               type="button"
               disabled={generatingPortrait || imgLoading}
               onClick={handleGeneratePortrait}
-              className="px-3 py-1.5 rounded-lg bg-[#1c2233] hover:bg-[#252d42] disabled:opacity-60 border border-[#d4a853]/40 text-[#f3d48b] text-xs font-semibold flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-lg bg-raised hover:bg-line disabled:opacity-60 border border-lamp/40 text-lamp-soft text-xs font-semibold flex items-center gap-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${generatingPortrait || imgLoading ? 'animate-spin' : ''}`} />
               {generatingPortrait || imgLoading
@@ -346,7 +346,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
             value={backstory}
             onChange={(e) => setBackstory(e.target.value)}
             placeholder="Breve história ou motivação (opcional)"
-            className="flex-1 bg-[#0b0d12] border border-slate-700 focus:border-[#d4a853] rounded-lg px-3 py-2 text-sm text-white outline-none resize-none"
+            className="flex-1 bg-night border border-slate-700 focus:border-lamp rounded-lg px-3 py-2 text-sm text-white outline-none resize-none"
           />
           <VoiceMicButton
             onTranscript={(t) => setBackstory((prev) => (prev ? `${prev} ${t}` : t))}
@@ -355,7 +355,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       </div>
 
       {/* Step 3: 84-Point Distribution + AI Suggestion */}
-      <div className="rounded-xl bg-[#131722] border border-[#d4a853]/30 p-3.5 space-y-3">
+      <div className="rounded-xl bg-panel border border-lamp/30 p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
             3. Distribuição (84 Pontos)
@@ -378,14 +378,14 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
         </div>
 
         {/* AI Suggestion Box */}
-        <div className="rounded-xl bg-[#0b0d12] border border-slate-800 p-2.5 space-y-2">
+        <div className="rounded-xl bg-night border border-slate-800 p-2.5 space-y-2">
           <div className="flex items-center gap-2">
             <input
               type="text"
               value={concept}
               onChange={(e) => setConcept(e.target.value)}
               placeholder="Estilo (ex: arqueiro furtivo, médico...)"
-              className="flex-1 bg-[#131722] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#d4a853]"
+              className="flex-1 bg-panel border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-lamp"
             />
             <VoiceMicButton
               onTranscript={(t) => setConcept((prev) => (prev ? `${prev} ${t}` : t))}
@@ -394,19 +394,19 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
               type="button"
               disabled={suggesting}
               onClick={handleAISuggest}
-              className="px-3 py-1.5 rounded-lg bg-[#d4a853]/20 hover:bg-[#d4a853]/30 border border-[#d4a853]/50 text-[#f3d48b] text-xs font-semibold flex items-center gap-1.5 shrink-0"
+              className="px-3 py-1.5 rounded-lg bg-lamp/20 hover:bg-lamp/30 border border-lamp/50 text-lamp-soft text-xs font-semibold flex items-center gap-1.5 shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5" />
               {suggesting ? 'Pensando...' : 'Sugerir c/ IA'}
             </button>
           </div>
           {suggestError && (
-            <p className="text-[11px] text-rose-200 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+            <p className="text-xs text-rose-200 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
               {suggestError}
             </p>
           )}
           {tacticalTip && (
-            <p className="text-[11px] text-amber-200/90 bg-amber-950/30 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+            <p className="text-xs text-amber-200/90 bg-amber-950/30 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
               <strong>Dica da IA:</strong> {tacticalTip}
             </p>
           )}
@@ -420,17 +420,17 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
             const info = ATTRIBUTE_LABELS[k];
             const aiText = explanations[k];
             return (
-              <div key={k} className="rounded-xl bg-[#0b0d12] border border-slate-800/90 p-2.5">
+              <div key={k} className="rounded-xl bg-night border border-slate-800/90 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-display text-sm font-bold text-[#f3d48b]">{k}</span>
+                      <span className="font-display text-sm font-bold text-lamp-soft">{k}</span>
                       <span className="text-xs font-medium text-white">{info.name}</span>
-                      <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-[#1c2233] text-[#d4a853]">
+                      <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-raised text-lamp">
                         {mod >= 0 ? `+${mod}` : mod}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 flex items-start gap-1">
+                    <p className="text-xs text-slate-400 mt-0.5 flex items-start gap-1">
                       <HelpCircle className="w-3 h-3 shrink-0 mt-0.5 text-slate-500" />
                       <span>{aiText || info.desc}</span>
                     </p>
@@ -441,7 +441,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
                       type="button"
                       onClick={() => adjustScore(k, -1)}
                       disabled={val <= ATTR_SCORE_MIN}
-                      className="w-7 h-7 rounded-lg bg-[#1c2233] hover:bg-[#252d42] disabled:opacity-30 flex items-center justify-center"
+                      className="w-7 h-7 rounded-lg bg-raised hover:bg-line disabled:opacity-30 flex items-center justify-center"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
@@ -450,7 +450,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
                       type="button"
                       onClick={() => adjustScore(k, 1)}
                       disabled={val >= ATTR_SCORE_MAX}
-                      className="w-7 h-7 rounded-lg bg-[#1c2233] hover:bg-[#252d42] disabled:opacity-30 flex items-center justify-center"
+                      className="w-7 h-7 rounded-lg bg-raised hover:bg-line disabled:opacity-30 flex items-center justify-center"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -463,24 +463,24 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
 
         {/* Live Defenses & Vitals Preview */}
         <div className="grid grid-cols-5 gap-1.5 text-center pt-1">
-          <div className="rounded-lg bg-[#0b0d12] border border-rose-500/30 py-1.5">
-            <div className="text-[9px] text-rose-300 uppercase">PV</div>
+          <div className="rounded-lg bg-night border border-rose-500/30 py-1.5">
+            <div className="text-xs text-rose-300 uppercase">PV</div>
             <div className="font-bold text-xs">{previewHp}</div>
           </div>
-          <div className="rounded-lg bg-[#0b0d12] border border-sky-500/30 py-1.5">
-            <div className="text-[9px] text-sky-300 uppercase">PE</div>
+          <div className="rounded-lg bg-night border border-sky-500/30 py-1.5">
+            <div className="text-xs text-sky-300 uppercase">PE</div>
             <div className="font-bold text-xs">{previewPe}</div>
           </div>
-          <div className="rounded-lg bg-[#0b0d12] border border-[#d4a853]/30 py-1.5">
-            <div className="text-[9px] text-[#d4a853] uppercase">Fortitude</div>
+          <div className="rounded-lg bg-night border border-lamp/30 py-1.5">
+            <div className="text-xs text-lamp uppercase">Fortitude</div>
             <div className="font-bold text-xs">{10 + conMod}</div>
           </div>
-          <div className="rounded-lg bg-[#0b0d12] border border-[#d4a853]/30 py-1.5">
-            <div className="text-[9px] text-[#d4a853] uppercase">Reflexos</div>
+          <div className="rounded-lg bg-night border border-lamp/30 py-1.5">
+            <div className="text-xs text-lamp uppercase">Reflexos</div>
             <div className="font-bold text-xs">{10 + desMod + selectedArchetype.armorBonus}</div>
           </div>
-          <div className="rounded-lg bg-[#0b0d12] border border-[#d4a853]/30 py-1.5">
-            <div className="text-[9px] text-[#d4a853] uppercase">Vontade</div>
+          <div className="rounded-lg bg-night border border-lamp/30 py-1.5">
+            <div className="text-xs text-lamp uppercase">Vontade</div>
             <div className="font-bold text-xs">{10 + sabMod}</div>
           </div>
         </div>
@@ -489,7 +489,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       <button
         type="submit"
         disabled={!name.trim() || remaining !== 0}
-        className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#d4a853] to-[#b8862d] text-[#0b0d12] font-bold text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-40 active:scale-[0.99] transition"
+        className="w-full py-3.5 rounded-xl bg-lamp text-night font-bold text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-40 active:scale-[0.99] transition"
       >
         <UserPlus className="w-4 h-4" />
         {remaining !== 0

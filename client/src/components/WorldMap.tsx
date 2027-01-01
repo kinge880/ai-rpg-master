@@ -28,10 +28,10 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
       <div className="relative rounded-2xl overflow-hidden border-2 border-[#b79452]/70 shadow-2xl bg-[#dfd0ad]">
         <div className="bg-gradient-to-r from-[#2c2113] via-[#3a2b18] to-[#2c2113] px-4 py-2 flex items-center justify-between border-b border-[#b79452]/50">
           <div className="flex items-center gap-2">
-            <Compass className="w-4 h-4 text-[#f3d48b]" />
-            <span className="font-display text-sm font-bold text-[#f3d48b]">{worldMap.title}</span>
+            <Compass className="w-4 h-4 text-lamp-soft" />
+            <span className="font-display text-sm font-bold text-lamp-soft">{worldMap.title}</span>
           </div>
-          <span className="text-[10px] uppercase tracking-widest text-[#d4be8d]">
+          <span className="text-xs uppercase tracking-widest text-[#d4be8d]">
             {worldMap.nodes.filter((n) => n.discovered).length}/{worldMap.nodes.length} Descobertos
           </span>
         </div>
@@ -97,7 +97,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
             <polygon points="0,38 7,7 0,12 -7,7" fill="#5a4120" />
             <polygon points="-38,0 -7,-7 -12,0 -7,7" fill="#5a4120" />
             <polygon points="38,0 7,-7 12,0 7,7" fill="#5a4120" />
-            <text x="0" y="-44" textAnchor="middle" fontSize="14" fontWeight="bold" fill="#4a3316" fontFamily="Cinzel">
+            <text x="0" y="-44" textAnchor="middle" fontSize="14" fontWeight="bold" fill="#4a3316" fontFamily="Grenze, Georgia, serif">
               N
             </text>
           </g>
@@ -205,7 +205,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
                   fontSize="13"
                   fontWeight="700"
                   fill="#f4e6c8"
-                  fontFamily="Inter, sans-serif"
+                  fontFamily="inherit"
                 >
                   {node.name.length > 20 ? `${node.name.slice(0, 18)}…` : node.name}
                 </text>
@@ -225,15 +225,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({ worldMap }) => {
 
       {/* Selected Node Details */}
       {selectedNode && (
-        <div className="rounded-xl bg-[#131722] border border-[#d4a853]/35 p-3.5 flex items-start gap-3">
-          <div className="w-10 h-10 rounded-lg bg-[#1d2333] flex items-center justify-center text-xl shrink-0">
+        <div className="rounded-xl bg-panel border border-lamp/35 p-3.5 flex items-start gap-3">
+          <div className="w-10 h-10 rounded-lg bg-raised flex items-center justify-center text-xl shrink-0">
             {selectedNode.discovered ? NODE_EMOJI[selectedNode.type] : '🌫️'}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <h4 className="font-display text-sm font-bold text-[#f3d48b]">{selectedNode.name}</h4>
+              <h4 className="font-display text-sm font-bold text-lamp-soft">{selectedNode.name}</h4>
               {selectedNode.id === worldMap.partyNodeId && (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
                   <MapPin className="w-3 h-3" /> Grupo Aqui
                 </span>
               )}

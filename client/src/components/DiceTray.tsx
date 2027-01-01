@@ -44,7 +44,7 @@ function DieShape({ die, value, spinning }: { die: DieType; value: number | stri
       <polygon
         points={shapes[die]}
         fill={`url(#grad-${die})`}
-        stroke="#d4a853"
+        stroke="#ffb84d"
         strokeWidth="3.5"
         strokeLinejoin="round"
       />
@@ -52,10 +52,10 @@ function DieShape({ die, value, spinning }: { die: DieType; value: number | stri
         x="50"
         y={die === 'd4' ? '66' : '58'}
         textAnchor="middle"
-        fontFamily="Cinzel, Georgia, serif"
+        fontFamily="Grenze, Georgia, serif"
         fontWeight="700"
         fontSize="28"
-        fill="#f3d48b"
+        fill="#ffdca3"
       >
         {value}
       </text>
@@ -105,22 +105,22 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
       {/* Pending GM Requests */}
       {pendingRolls.length > 0 && (
         <div className="space-y-2">
-          <div className="text-xs font-bold uppercase tracking-widest text-[#d4a853] flex items-center gap-1.5">
+          <div className="text-xs font-bold uppercase tracking-widest text-lamp flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5" /> Testes Solicitados pelo Mestre
           </div>
           {pendingRolls.map((req) => (
             <button
               key={req.id}
               onClick={() => onRoll({ requestId: req.id })}
-              className="w-full rounded-xl bg-gradient-to-r from-[#242c42] to-[#171d2c] border border-[#d4a853]/60 p-3.5 flex items-center justify-between gap-3 text-left shadow-lg active:scale-[0.99] transition"
+              className="w-full rounded-xl bg-gradient-to-r from-raised to-panel border border-lamp/60 p-3.5 flex items-center justify-between gap-3 text-left shadow-lg active:scale-[0.99] transition"
             >
               <div>
-                <div className="text-xs text-[#d4a853] font-bold uppercase">
+                <div className="text-xs text-lamp font-bold uppercase">
                   {req.die.toUpperCase()} · CD {req.dc} {req.attribute ? `· ${req.attribute}` : ''}
                 </div>
                 <div className="text-sm font-medium text-white mt-0.5">{req.reason}</div>
               </div>
-              <span className="px-3.5 py-2 rounded-lg bg-[#d4a853] text-[#0b0d12] font-bold text-xs shrink-0">
+              <span className="px-3.5 py-2 rounded-lg bg-lamp text-night font-bold text-xs shrink-0">
                 Rolar Agora
               </span>
             </button>
@@ -129,8 +129,8 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
       )}
 
       {/* RollFate-inspired Velvet Obsidian Tray */}
-      <div className="rounded-2xl bg-[radial-gradient(circle_at_center,#182034_0%,#0b0e16_80%)] border border-[#d4a853]/30 p-6 flex flex-col items-center justify-center min-h-[240px] shadow-2xl relative overflow-hidden">
-        <div className="text-[11px] uppercase tracking-[0.2em] text-slate-400 mb-3">
+      <div className="rounded-2xl bg-[radial-gradient(circle_at_center,#182034_0%,#0b0e16_80%)] border border-lamp/30 p-6 flex flex-col items-center justify-center min-h-[240px] shadow-2xl relative overflow-hidden">
+        <div className="text-xs uppercase tracking-[0.2em] text-slate-400 mb-3">
           Bandeja Autoritativa do Servidor
         </div>
 
@@ -155,7 +155,7 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
                   Prof: <strong>+{lastRoll.proficiencyMod}</strong>
                 </span>
               )}
-              <span className="px-2.5 py-0.5 rounded bg-[#d4a853]/20 border border-[#d4a853]/50 text-[#f3d48b] font-bold">
+              <span className="px-2.5 py-0.5 rounded bg-lamp/20 border border-lamp/50 text-lamp-soft font-bold">
                 Total: {lastRoll.total}
               </span>
             </div>
@@ -173,15 +173,15 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
       </div>
 
       {/* Optional Attribute Modifier */}
-      <div className="rounded-xl bg-[#131722] border border-slate-800 p-3">
-        <div className="text-[11px] uppercase tracking-wider text-slate-400 mb-2">
+      <div className="rounded-xl bg-panel border border-slate-800 p-3">
+        <div className="text-xs uppercase tracking-wider text-slate-400 mb-2">
           Somar Atributo (opcional para rolagem livre)
         </div>
         <div className="grid grid-cols-7 gap-1">
           <button
             onClick={() => setSelectedAttr('')}
             className={`py-1.5 rounded-lg text-xs font-semibold transition ${
-              selectedAttr === '' ? 'bg-[#d4a853] text-[#0b0d12]' : 'bg-[#0b0d12] text-slate-400'
+              selectedAttr === '' ? 'bg-lamp text-night' : 'bg-night text-slate-400'
             }`}
           >
             Nenhum
@@ -191,7 +191,7 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
               key={k}
               onClick={() => setSelectedAttr(k)}
               className={`py-1.5 rounded-lg text-xs font-semibold transition ${
-                selectedAttr === k ? 'bg-[#d4a853] text-[#0b0d12]' : 'bg-[#0b0d12] text-slate-300'
+                selectedAttr === k ? 'bg-lamp text-night' : 'bg-night text-slate-300'
               }`}
             >
               {k}
@@ -201,8 +201,8 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
       </div>
 
       {/* Active Defense Quick Rolls (D20 SF) */}
-      <div className="rounded-xl bg-[#131722] border border-slate-800 p-3">
-        <div className="text-[11px] uppercase tracking-wider text-slate-400 mb-2">
+      <div className="rounded-xl bg-panel border border-slate-800 p-3">
+        <div className="text-xs uppercase tracking-wider text-slate-400 mb-2">
           Defesa Ativa Rápida (1d20 + Atributo)
         </div>
         <div className="grid grid-cols-3 gap-2">
@@ -219,7 +219,7 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
                 setSpinning(true);
                 onRoll({ die: 'd20', attribute: def.attr, reason: def.reason });
               }}
-              className="py-2 px-2 rounded-lg bg-[#0b0d12] hover:bg-[#1c2233] border border-[#d4a853]/30 text-[11px] font-semibold text-[#f3d48b] transition active:scale-95"
+              className="py-2 px-2 rounded-lg bg-night hover:bg-raised border border-lamp/30 text-xs font-semibold text-lamp-soft transition active:scale-95"
             >
               {def.label}
             </button>
@@ -233,10 +233,10 @@ export const DiceTray: React.FC<DiceTrayProps> = ({ pendingRolls, lastRoll, onRo
           <button
             key={die}
             onClick={() => handleManualRoll(die)}
-            className="rounded-xl bg-[#131722] hover:bg-[#1c2334] border border-slate-700/80 hover:border-[#d4a853]/60 py-3.5 px-3 flex items-center justify-center gap-2 transition active:scale-95"
+            className="rounded-xl bg-panel hover:bg-raised border border-slate-700/80 hover:border-lamp/60 py-3.5 px-3 flex items-center justify-center gap-2 transition active:scale-95"
           >
-            <Dices className="w-4 h-4 text-[#d4a853]" />
-            <span className="font-display font-bold text-sm text-[#f3d48b]">{die.toUpperCase()}</span>
+            <Dices className="w-4 h-4 text-lamp" />
+            <span className="font-display font-bold text-sm text-lamp-soft">{die.toUpperCase()}</span>
           </button>
         ))}
       </div>

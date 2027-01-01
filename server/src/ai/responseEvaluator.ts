@@ -26,6 +26,33 @@ export interface EvaluationResult {
   checkedAt: string;
 }
 
+const SPEECH = '(?:diz|responde|fala|grita|sussurra|murmura|pergunta|exclama|retruca|declara|anuncia)';
+const CHOICE = '(?:decide|concorda|aceita|recusa|promete|jura|confessa)';
+const LINK = '(?:\\s+(?!(?:e|que|quando|enquanto|ela|ele|mas|onde|ouve|vê|a|ao|para)\\s)[a-zà-ÿ]+){0,3}';
+
+/** Personagens de jogadores que ganharam, na narração, uma fala ou decisão que ninguém declarou. */
+export function findPuppetedCharacters(text: string, characters: Character[], declared: string[]): string[] {
+  const said = normalizeText(declared.join(' '));
+  const words = new Set(said.split(' '));
+  const wasSaid = (quote: string) => {
+    const parts = normalizeText(quote).split(' ').filter((w) => w.length > 2);
+    return parts.length === 0 || parts.filter((w) => words.has(w)).length / parts.length >= 0.6;
+  };
+  return characters
+    .filter((c) => {
+      const name = c.name.split(' ')[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const start = `(?<![\\p{L}])${name}(?![\\p{L}])`;
+      const speech = [
+        new RegExp(`${start}${LINK}\\s+${SPEECH}(?![\\p{L}])[^.!?"“”\\n]{0,40}["“]([^"”\\n]+)["”]`, 'gu'),
+        new RegExp(`["“]([^"”\\n]+)["”][\\s,—–-]*${SPEECH}\\s+(?:[oa]\\s+)?${start}`, 'gu'),
+      ];
+      if (speech.some((re) => [...text.matchAll(re)].some((m) => !wasSaid(m[1])))) return true;
+      const choices = text.matchAll(new RegExp(`${start}${LINK}\\s+(${CHOICE})(?![\\p{L}])`, 'gu'));
+      return [...choices].some((m) => !said.includes(normalizeText(m[1]).slice(0, 5)));
+    })
+    .map((c) => c.name);
+}
+
 /**
  * Avaliador determinístico independente (Narrative-State Consistency)
  * em 8 dimensões reais sem mascaramento por média.
@@ -53,6 +80,8 @@ export function evaluateGMResponse(params: {
   combatActive?: boolean;
   /** Quem agiu nesta rodada; em grupo, cada um precisa receber uma resposta. */
   roundActors?: string[];
+  /** O que os jogadores declararam há pouco: só isso os personagens deles podem dizer ou decidir. */
+  declaredActions?: string[];
 }): EvaluationResult {
   const text = (params.narrationText || '').trim();
   const lower = text.toLowerCase();
@@ -93,7 +122,8 @@ export function evaluateGMResponse(params: {
     claimsHpChange &&
     !tools.has('update_character') &&
     !tools.has('resolve_hazard') &&
-    !tools.has('resolve_attack')
+    !tools.has('resolve_attack') &&
+    !tools.has('rest')
   ) {
     mechanics = false;
     violations.push(
@@ -147,6 +177,15 @@ export function evaluateGMResponse(params: {
       intent = false;
       violations.push(`A narração não respondeu à ação de: ${ignored.join(', ')}. Cite cada um pelo nome e mostre o resultado do que fez.`);
     }
+  }
+
+  // 2c. O personagem é do jogador: o Mestre não fala nem decide por ele
+  const puppeted = findPuppetedCharacters(text, params.characters, params.declaredActions ?? []);
+  if (puppeted.length > 0) {
+    intent = false;
+    violations.push(
+      `A narração falou ou decidiu por ${puppeted.join(', ')}. Isso é escolha do jogador: retire a fala ou a decisão, mostre só o resultado do que foi declarado e devolva a palavra a ele.`
+    );
   }
 
   // 3. Estado: personagem Morto, Inconsciente ou Paralisado não pode agir fisicamente

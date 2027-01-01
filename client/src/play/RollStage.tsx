@@ -16,6 +16,7 @@ const SHAPE: Record<DieType, string> = {
 const signed = (n: number) => (n >= 0 ? `+${n}` : String(n));
 
 export const rollBonus = (req: DiceRollRequest, character?: Character): number =>
+  req.attack?.bonus ??
   (req.attribute ? character?.attributes[req.attribute] ?? 0 : 0) +
   (req.skill && character?.proficientSkills.includes(req.skill) ? 2 : 0);
 
@@ -92,10 +93,11 @@ export const RollStage: React.FC<RollStageProps> = ({ request, result, character
       <div role="status" className="flex items-center gap-5 p-4 sm:p-5">
         <Die die={die} value={revealed.natural} />
         <div className="min-w-0 flex-1">
-          <p className={`font-display text-3xl leading-none font-semibold ${degree?.className ?? 'text-slate-100'}`}>{degree?.label ?? `Total ${revealed.total}`}</p>
+          <p className={`font-display text-3xl leading-none font-semibold ${degree?.className ?? 'text-slate-100'}`}>{revealed.attack ? (revealed.attack.hit ? (revealed.degree === 'critical_success' ? 'Acerto crítico' : 'Acertou') : 'Errou') : degree?.label ?? `Total ${revealed.total}`}</p>
           <p className="mt-2 text-sm text-slate-300">
             {revealed.natural} no dado {signed(revealed.attributeMod + revealed.proficiencyMod)} de bônus = <strong className="text-slate-100">{revealed.total}</strong>
             {revealed.dc !== undefined && `, precisava de ${revealed.dc}`}
+            {revealed.attack?.hit && <span className="mt-1 block"><strong className="text-slate-100">{revealed.attack.damage} de dano</strong> em {revealed.attack.targetName}</span>}
           </p>
           <button type="button" onClick={onDone} className="btn btn-quiet mt-3">Continuar</button>
         </div>
@@ -120,12 +122,12 @@ export const RollStage: React.FC<RollStageProps> = ({ request, result, character
       <div className="flex items-start gap-4">
         <Die die={die} value={die.slice(1)} className="size-16 sm:size-20" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm text-slate-400">{request.isPrivate ? 'Teste secreto, só você vê' : 'O Mestre pede um teste'}</p>
+          <p className="text-sm text-slate-400">{request.attack ? 'Seu ataque' : request.isPrivate ? 'Teste secreto, só você vê' : 'O Mestre pede um teste'}</p>
           <p className="mt-0.5 font-display text-2xl leading-tight font-semibold">{request.reason}</p>
           <p className="mt-1.5 text-sm text-slate-300">
-            {skill ?? (ATTRIBUTE_LABELS[request.attribute as AttributeKey]?.name || 'Sorte')}, seu bônus {signed(bonus)}. Precisa de {request.dc}
+            {request.attack ? `Seu bônus ${signed(bonus)}. Precisa vencer a defesa de ${request.attack.targetName}.` : <>{skill ?? (ATTRIBUTE_LABELS[request.attribute as AttributeKey]?.name || 'Sorte')}, seu bônus {signed(bonus)}. Precisa de {request.dc}
             {request.advantage && !request.disadvantage ? ', com vantagem' : request.disadvantage && !request.advantage ? ', com desvantagem' : ''}:{' '}
-            <strong className="text-slate-100">{successChance(request, bonus)}% de chance</strong>.
+            <strong className="text-slate-100">{successChance(request, bonus)}% de chance</strong>.</>}
           </p>
         </div>
       </div>

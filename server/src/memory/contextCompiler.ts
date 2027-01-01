@@ -72,6 +72,9 @@ function formatEventWithProvenance(ev: GameEvent, playerNamesById: Map<string, s
       content: `${visTag} [${ev.actorName || 'Jogador'}]: ${ev.content}`,
     };
   }
+  if (ev.type === 'table_talk') {
+    return { role: 'user', content: `${visTag} [CONVERSA DO GRUPO · não é ação] ${ev.actorName || 'Jogador'}: ${ev.content}` };
+  }
   if (ev.type === 'whisper') {
     return {
       role: 'assistant',
@@ -127,12 +130,12 @@ export function compileGMContext(
   const summaries = db.listMemorySummaries(campaignId, 3);
   // listEvents retorna em ordem cronológica crescente (mais antigo -> mais novo)
   // Só ações e falas contam para o limite: registros de dados e de ficha não empurram a história para fora.
-  const window = db.listEvents(campaignId, recentLimit * 3);
+  const window = db.listEvents(campaignId, recentLimit * 6).filter((e) => e.metadata?.card !== 'recap');
   let storyCount = 0;
   let start = window.length;
   while (start > 0 && storyCount < recentLimit) {
     start -= 1;
-    if (!['state_change', 'system', 'roll_result'].includes(window[start].type)) storyCount += 1;
+    if (!['state_change', 'system', 'roll_result', 'table_talk'].includes(window[start].type)) storyCount += 1;
   }
   const rawRecentEvents = window.slice(start);
   const totalEventsInDb = db.countEvents(campaignId);

@@ -186,6 +186,7 @@ function indexExecutions(world: WorldManager, campaignId: string, executions: To
         if (reward?.item) set(name, `gain:${itemKey(reward.item)}`);
       }
     }
+    if (ex.toolName === 'rest' && ex.committed) for (const name of world.characterNames(campaignId)) set(name, 'heal');
     if (ex.toolName === 'resolve_hazard') set(who, 'damage');
     if (ex.toolName === 'consume_item') set(who, `loss:${itemKey(a.itemName)}`);
     if (ex.toolName === 'resolve_attack') {

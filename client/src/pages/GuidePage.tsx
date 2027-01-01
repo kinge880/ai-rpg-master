@@ -42,17 +42,17 @@ export const GuidePage: React.FC = () => (
     <section className="mt-12">
       <h2 className="text-3xl">Dúvidas comuns</h2>
       <div className="mt-3 border-t border-line">
-        <Topic title="Fazer, Falar ou Perguntar?">
-          <p><strong>Fazer</strong> descreve uma ação: “Abro a porta devagar”. <strong>Falar</strong> é a voz do seu personagem. <strong>Perguntar</strong> tira uma dúvida com o Mestre sem gastar sua vez.</p>
+        <Topic title="Fazer, Falar, Grupo ou Perguntar?">
+          <p><strong>Fazer</strong> descreve uma ação: “Abro a porta devagar”. <strong>Falar</strong> é a voz do seu personagem. Com amigos, <strong>Grupo</strong> serve para combinar o plano sem gastar a vez. <strong>Perguntar</strong> tira uma dúvida com o Mestre sem gastar sua vez.</p>
         </Topic>
         <Topic title="O que os resultados significam?">
           <p>Sucesso: você consegue. Sucesso com custo: consegue, mas paga alguma coisa. Falha com complicação: não consegue, e a situação muda. Um 20 no dado sempre dá certo, e um 1 sempre complica.</p>
         </Topic>
         <Topic title="Como funciona o combate?">
-          <p>Cada um age na sua vez. Toque em um inimigo sugerido para atacar, ou escreva outra ideia: empurrar, negociar, fugir. O mapa mostra onde cada um está.</p>
+          <p>Cada um age na sua vez. Toque em um inimigo sugerido para atacar e role o seu dado, ou escreva outra ideia: empurrar, negociar, fugir. O mapa mostra onde cada um está.</p>
         </Topic>
         <Topic title="Vida, energia e morte">
-          <p>Vida em zero derruba o personagem, que precisa de socorro. Energia paga as habilidades especiais. As duas voltam com descanso e itens.</p>
+          <p>Vida em zero derruba o personagem, que precisa de socorro. Energia paga as habilidades especiais. As duas voltam com itens e descanso: diga ao Mestre que o grupo quer parar. Um respiro recupera parte, uma noite recupera tudo, mas o perigo não espera. Em combate não dá para descansar.</p>
         </Topic>
         <Topic title="Missões, experiência e nível">
           <p>Missões dão experiência, ouro e itens. Ao subir de nível você ganha 2 pontos para melhorar atributos na ficha.</p>

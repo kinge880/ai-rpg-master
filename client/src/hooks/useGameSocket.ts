@@ -85,6 +85,8 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     socketRef.current?.emit('player:action', { text, actionId });
   };
 
+  const tableTalk = (text: string) => void socketRef.current?.emit('player:table_talk', { text });
+
   const rollDice = (payload: {
     requestId?: string;
     die?: DieType;
@@ -180,6 +182,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     lastRoll,
     errorMsg,
     sendAction,
+    tableTalk,
     rollDice,
     createCharacter,
     setReady,

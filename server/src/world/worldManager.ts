@@ -265,7 +265,7 @@ export class WorldManager {
     attribute?: AttributeKey;
     skill?: string;
     reason?: string;
-  }): { result: DiceRollResult; event: GameEvent } {
+  }): { result: DiceRollResult; event: GameEvent; summary?: string } {
     const player = this.db.listPlayers(params.campaignId).find((p) => p.id === params.playerId);
     const char = this.db.getCharacterByPlayerId(params.campaignId, params.playerId);
     const req = params.requestId ? this.db.getDiceRequest(params.campaignId, params.requestId) : undefined;
@@ -279,6 +279,8 @@ export class WorldManager {
     if (req && req.targetPlayerId !== params.playerId) {
       throw new Error('Esta solicitação de rolagem pertence a outro jogador.');
     }
+
+    if (req?.attack) return this.executeAttackRoll(req, player?.name ?? 'Jogador');
 
     const die = req?.die ?? params.die ?? 'd20';
     const attribute = req?.attribute ?? params.attribute;
@@ -539,6 +541,71 @@ export class WorldManager {
   }
 
   /** Frase oficial quando a mudança derruba ou mata o personagem. */
+  /** O jogador rolou o próprio ataque: acerto e dano saem juntos, do mesmo motor dos inimigos. */
+  private executeAttackRoll(req: DiceRollRequest, playerName: string): { result: DiceRollResult; event: GameEvent; summary: string } {
+    const { campaignId, targetCharacterName: attackerName } = req;
+    this.db.saveDiceRequest({ ...req, resolved: true });
+    const res = this.resolveCombatAttack({ campaignId, attackerName, targetName: req.attack!.targetName, quiet: true });
+    if (!res.ok || !res.roll) throw new Error(res.summary);
+    const attack = { targetName: req.attack!.targetName, hit: Boolean(res.hit), damage: res.damage ?? 0, defeated: Boolean(res.defeated) };
+    const result: DiceRollResult = {
+      requestId: req.id,
+      playerId: req.targetPlayerId,
+      playerName,
+      characterName: attackerName,
+      reason: req.reason,
+      die: 'd20',
+      rolls: [res.roll.natural],
+      natural: res.roll.natural,
+      attributeMod: res.roll.total - res.roll.natural,
+      proficiencyMod: 0,
+      total: res.roll.total,
+      degree: res.critical ? 'critical_success' : res.hit ? 'success' : 'failure',
+      attack,
+    };
+    const detail = attack.hit
+      ? `${res.critical ? 'Acerto crítico' : 'Acertou'}, ${attack.damage} de dano${attack.defeated ? `. ${attack.targetName} caiu` : ''}`
+      : 'Errou';
+    const event = this.db.addEvent({
+      campaignId,
+      type: 'roll_result',
+      ...this.eventAudience(campaignId),
+      actorName: attackerName,
+      content: `${attackerName} atacou ${attack.targetName}: ${detail}.`,
+      metadata: { ...result, detail } as unknown as Record<string, unknown>,
+    });
+    return { result, event, summary: res.summary };
+  }
+
+  /** O ataque desta vez já foi rolado e ainda não foi narrado. */
+  private attackAlreadyRolled(campaignId: string, attackerName: string): boolean {
+    for (const e of this.db.listEvents(campaignId, 60).reverse()) {
+      if (e.type === 'narration') return false;
+      if (e.type === 'roll_result' && e.actorName === attackerName && e.metadata?.attack) return true;
+    }
+    return false;
+  }
+
+  /** Descanso do grupo. Mortos não voltam, e quem sangra precisa de socorro antes de dormir. */
+  public restParty(campaignId: string, kind: 'short' | 'long'): { ok: boolean; summary: string } {
+    if (this.db.getCombat(campaignId)?.active) return { ok: false, summary: 'Operação rejeitada: ninguém descansa no meio do combate.' };
+    const alive = this.db.listCharacters(campaignId).filter((c) => !c.conditions.includes('Morto'));
+    const bleeding = alive.filter((c) => c.conditions.includes('Sangrando'));
+    if (bleeding.length > 0) {
+      return { ok: false, summary: `Operação rejeitada: ${bleeding.map((c) => c.name).join(', ')} está sangrando e precisa de primeiros socorros antes do descanso.` };
+    }
+    const share = (max: number, part: number) => (kind === 'long' ? max : Math.ceil(max * part));
+    const lines = alive.map((c) => {
+      const hpDelta = Math.min(c.hpMax - c.hpCurrent, share(c.hpMax - Math.min(0, c.hpCurrent), 0.25));
+      const peDelta = Math.min(c.peMax - c.peCurrent, share(c.peMax, 0.5));
+      if (hpDelta <= 0 && peDelta <= 0) return `${c.name}: já estava inteiro`;
+      return this.updateCharacterState({ campaignId, characterName: c.name, hpDelta, peDelta }).summary;
+    });
+    // O mundo não espera: uma noite parada custa mais que um respiro.
+    for (let i = 0; i < (kind === 'long' ? 4 : 1); i++) this.advanceDangerClock(campaignId, false);
+    return { ok: true, summary: `${kind === 'long' ? 'Descanso longo' : 'Descanso curto'}. ${lines.join('. ')}` };
+  }
+
   private describeFate(before: Character, after: Character): string {
     const gained = (c: string) => after.conditions.includes(c) && !before.conditions.includes(c);
     if (gained('Morto')) return `${after.name} MORREU.`;
@@ -706,7 +773,19 @@ export class WorldManager {
     targetName: string;
     enemyMaxHp?: number;
     enemyDefense?: number;
-  }): { ok: boolean; summary: string; hit?: boolean; critical?: boolean; damage?: number } {
+    /** Se quem ataca é um jogador conectado, pede o dado a ele em vez de rolar no lugar dele. */
+    askPlayer?: boolean;
+    /** Sem aviso na crônica: quem chamou registra o resultado. */
+    quiet?: boolean;
+  }): {
+    ok: boolean;
+    summary: string;
+    hit?: boolean;
+    critical?: boolean;
+    damage?: number;
+    defeated?: boolean;
+    roll?: { natural: number; total: number };
+  } {
     const refuse = (summary: string) => ({ ok: false, summary });
     const attackerChar = this.findCharacter(params.campaignId, params.attackerName);
     if (attackerChar) {
@@ -715,6 +794,14 @@ export class WorldManager {
       if (!canCharacterAttack(attackerChar)) {
         return refuse(`${attackerChar.name} não pode atacar agora (defesa total ou condição impeditiva).`);
       }
+    }
+    const asksPlayer = Boolean(
+      params.askPlayer &&
+        attackerChar &&
+        this.db.listPlayers(params.campaignId).some((p) => p.id === attackerChar.playerId && p.online)
+    );
+    if (asksPlayer && this.attackAlreadyRolled(params.campaignId, attackerChar!.name)) {
+      return refuse(`Operação rejeitada: ${attackerChar!.name} já rolou o ataque desta vez. Narre o resultado registrado.`);
     }
 
     if (!this.db.getCombat(params.campaignId)?.active) {
@@ -772,6 +859,33 @@ export class WorldManager {
       : undefined;
     const weapon = attackerChar?.inventory.find((i) => i.type === 'weapon' && i.equipped && i.damageDice);
 
+    if (asksPlayer && attackerChar && !targetChar) {
+      const open = this.db
+        .listPendingDiceRequests(params.campaignId)
+        .some((r) => !r.resolved && r.attack && r.targetPlayerId === attackerChar.playerId);
+      if (open) return refuse(`Operação rejeitada: ${attackerChar.name} já tem um ataque esperando o dado.`);
+      this.db.saveDiceRequest({
+        id: crypto.randomUUID(),
+        campaignId: params.campaignId,
+        targetPlayerId: attackerChar.playerId,
+        targetCharacterName: attackerChar.name,
+        reason: `Atacar ${targetToken.name}${weapon ? ` com ${weapon.name}` : ''}`,
+        attribute: attackerChar.attributes.DES > attackerChar.attributes.FOR ? 'DES' : 'FOR',
+        dc: 0,
+        die: 'd20',
+        attack: {
+          targetName: targetToken.name,
+          bonus: Math.max(attackerChar.attributes.FOR, attackerChar.attributes.DES) + 2 + getAttackModifierPenalty(attackerChar),
+        },
+        ...(this.secretTurns.has(params.campaignId) ? { isPrivate: true } : {}),
+        resolved: false,
+      });
+      return {
+        ok: true,
+        summary: `${attackerChar.name} vai rolar o ataque contra ${targetToken.name}. Narre só até o golpe partir, sem dizer se acertou.`,
+      };
+    }
+
     const attackBonus = attackerChar
       ? Math.max(attackerChar.attributes.FOR, attackerChar.attributes.DES) + 2
       : (attackerToken.attackBonus ?? 3);
@@ -813,17 +927,21 @@ export class WorldManager {
         : 'ERROU.'
     }${fate ? ` ${fate}` : ''}`;
 
-    this.db.addEvent({
-      campaignId: params.campaignId,
-      type: 'state_change',
-      ...this.eventAudience(params.campaignId),
-      actorName: 'Sistema D20',
-      content: summary,
-    });
+    if (!params.quiet) {
+      this.db.addEvent({
+        campaignId: params.campaignId,
+        type: 'state_change',
+        ...this.eventAudience(params.campaignId),
+        actorName: 'Sistema D20',
+        content: summary,
+      });
+    }
 
     return {
       ok: true,
       summary,
+      defeated: attackRes.hit && nextTargetHp <= 0,
+      roll: { natural: attackRes.attackRoll, total: attackRes.attackTotal },
       hit: attackRes.hit,
       critical: attackRes.critical,
       damage: attackRes.damage,

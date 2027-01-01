@@ -11,10 +11,11 @@ const DEFENSES: Array<[label: string, attribute: AttributeKey, reason: string]> 
   ['Resistir', 'SAB', 'Defesa Ativa de Vontade'],
 ];
 
-type Mode = 'fazer' | 'falar' | 'perguntar';
+type Mode = 'fazer' | 'falar' | 'grupo' | 'perguntar';
 const MODES: Array<{ id: Mode; label: string; prompt: string }> = [
   { id: 'fazer', label: 'Fazer', prompt: 'O que você faz?' },
   { id: 'falar', label: 'Falar', prompt: 'O que você diz?' },
+  { id: 'grupo', label: 'Grupo', prompt: 'Combine sem gastar a vez' },
   { id: 'perguntar', label: 'Perguntar', prompt: 'Tire uma dúvida com o Mestre' },
 ];
 
@@ -24,6 +25,10 @@ interface ComposerProps {
   onSend: (text: string) => void;
   onFreeRoll?: (roll: { die: DieType; attribute?: AttributeKey; reason: string }) => void;
   onAsk: (text: string) => Promise<{ answer?: string; error?: string }>;
+  /** Só existe com mais gente na mesa. */
+  onTalk?: (text: string) => void;
+  /** Colegas que ainda vão rolar um dado desta cena. */
+  awaitedDice: string[];
   gmTyping: boolean;
   disabled: boolean;
   disabledReason?: string;
@@ -38,7 +43,7 @@ interface ComposerProps {
 }
 
 export const Composer: React.FC<ComposerProps> = (props) => {
-  const { draft, onDraft, onSend, onFreeRoll, onAsk, gmTyping, combat, tacticalMap, round, players, myPlayerId } = props;
+  const { draft, onDraft, onSend, onFreeRoll, onAsk, onTalk, awaitedDice, gmTyping, combat, tacticalMap, round, players, myPlayerId } = props;
   const [mode, setMode] = useState<Mode>('fazer');
   const [asked, setAsked] = useState<{ question: string; answer?: string; error?: string }>();
   const [diceOpen, setDiceOpen] = useState(false);
@@ -51,10 +56,11 @@ export const Composer: React.FC<ComposerProps> = (props) => {
   const waitingNames = group
     ? players.filter((p) => p.online && !group.actedPlayerIds.includes(p.id)).map((p) => p.name)
     : [];
-  const blocked = props.disabled || gmTyping || !myTurn || (Boolean(group) && acted);
+  const blocked = props.disabled || gmTyping || awaitedDice.length > 0 || !myTurn || (Boolean(group) && acted);
   const asking = Boolean(asked && !asked.answer && !asked.error);
-  // Perguntar não gasta a vez, então vale enquanto se espera os outros.
-  const locked = mode === 'perguntar' ? props.disabled || asking : blocked;
+  // Perguntar e combinar não gastam a vez, então valem enquanto se espera os outros.
+  const lockedIn = (m: Mode) => (m === 'perguntar' ? props.disabled || asking : m === 'grupo' ? props.disabled : blocked);
+  const locked = lockedIn(mode);
   const enemies = combat?.active && myTurn ? (tacticalMap?.tokens ?? []).filter((t) => t.kind === 'enemy' && t.status !== 'down') : [];
 
   // A caixa cresce com o texto, inclusive quando ele vem da ficha ou do mapa.
@@ -68,12 +74,16 @@ export const Composer: React.FC<ComposerProps> = (props) => {
 
   const submit = async (text: string, as: Mode = mode) => {
     const clean = text.trim();
-    if (!clean || (as === 'perguntar' ? locked : blocked)) return;
+    if (!clean || lockedIn(as)) return;
     onDraft('');
     if (as === 'perguntar') {
       setAsked({ question: clean });
       const reply = await onAsk(clean);
       setAsked({ question: clean, ...reply });
+      return;
+    }
+    if (as === 'grupo') {
+      onTalk?.(clean);
       return;
     }
     onSend(as === 'falar' ? `Digo: "${clean}"` : clean);
@@ -84,7 +94,9 @@ export const Composer: React.FC<ComposerProps> = (props) => {
     ? props.disabledReason
     : gmTyping
       ? undefined
-      : !myTurn
+      : awaitedDice.length > 0
+        ? `A cena espera o dado de ${awaitedDice.join(', ')}.`
+        : !myTurn
         ? `Vez de ${turn?.name}. Você age em seguida.`
         : group && acted
           ? `Sua ação está registrada. Falta ${waitingNames.join(', ')}.`
@@ -117,7 +129,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
         <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-slate-300">
           <Hourglass className="size-4 shrink-0 text-lamp" aria-hidden="true" />
           <span className="flex-1">{status}</span>
-          {group && acted && <button type="button" onClick={props.onResolveRound} className="btn btn-quiet">Continuar sem esperar</button>}
+          {((awaitedDice.length > 0 && !combat?.active) || (group && acted)) && <button type="button" onClick={props.onResolveRound} className="btn btn-quiet">Continuar sem esperar</button>}
         </div>
       )}
 
@@ -164,9 +176,9 @@ export const Composer: React.FC<ComposerProps> = (props) => {
         </div>
       )}
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <div role="group" aria-label="Tipo de mensagem" className="flex gap-1.5">
-          {MODES.map((m) => (
+          {MODES.filter((m) => m.id !== 'grupo' || onTalk).map((m) => (
             <button
               key={m.id}
               type="button"
@@ -203,7 +215,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
           rows={1}
           value={draft}
           disabled={locked}
-          maxLength={mode === 'perguntar' ? 500 : 1500}
+          maxLength={mode === 'perguntar' || mode === 'grupo' ? 500 : 1500}
           enterKeyHint="send"
           aria-label={MODES.find((m) => m.id === mode)?.prompt}
           onChange={(e) => onDraft(e.target.value)}
@@ -213,7 +225,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
               void submit(draft);
             }
           }}
-          placeholder={gmTyping && mode !== 'perguntar' ? 'O Mestre está escrevendo' : MODES.find((m) => m.id === mode)?.prompt}
+          placeholder={gmTyping && mode !== 'perguntar' && mode !== 'grupo' ? 'O Mestre está escrevendo' : MODES.find((m) => m.id === mode)?.prompt}
           className="max-h-40 min-h-12 min-w-0 flex-1 resize-none rounded-xl border border-line bg-night px-3.5 py-3 text-base placeholder:text-slate-500 focus:border-lamp focus:outline-none disabled:opacity-60"
         />
         {draft.trim() ? (

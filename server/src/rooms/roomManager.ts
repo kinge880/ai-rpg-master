@@ -7,7 +7,7 @@ import { AIOrchestrator } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { analyzeIntent } from '../ai/intentAnalyzer.js';
 import { createCharacterFromInput } from '../engine/rules.js';
-import { checkCharacterCanAct } from '../engine/transactions.js';
+import { checkCharacterCanAct, normalizeText } from '../engine/transactions.js';
 import {
   AccessContextFactory,
   ALL_HOST_CAMPAIGN_CAPABILITIES,
@@ -25,6 +25,7 @@ import { illustrateScene } from '../media/sceneIllustrator.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import { registerPlayerTools } from '../play/playerTools.js';
+import { needsRecap, publishRecap } from '../ai/recap.js';
 import { TurnHistory } from '../play/turnHistory.js';
 
 interface SocketAuth {
@@ -174,6 +175,8 @@ export class RoomManager {
   private scenes = new Map<string, Promise<void>>();
   /** Turno de combate já jogado que só espera uma rolagem pedida pelo Mestre para avançar. */
   private playedTurns = new Map<string, string>();
+  /** Dados já rolados que esperam os dos colegas: o Mestre narra a cena uma vez só, com todos. */
+  private heldRolls = new Map<string, string[]>();
   private themeVotes = new Map<string, ThemeVoteState>();
   private explorationActed = new Map<string, Set<string>>();
   private explorationRoundNum = new Map<string, number>();
@@ -235,6 +238,38 @@ export class RoomManager {
     return undefined;
   }
 
+  private groupRolls(campaignId: string) {
+    return this.awaitedRolls(campaignId).filter((r) => !r.isPrivate);
+  }
+
+  /** Fora do combate, enquanto falta um dado da cena, ninguém declara outra ação. */
+  private rollWaitBlock(campaignId: string): string | undefined {
+    if (this.db.getCombat(campaignId)?.active) return undefined;
+    const names = this.groupRolls(campaignId).map((r) => r.targetCharacterName);
+    return names.length > 0
+      ? `A cena espera o dado de ${names.join(', ')}. Enquanto isso, dá para conversar com o grupo.`
+      : undefined;
+  }
+
+  /**
+   * "Ataco o goblin" na própria vez não precisa de interpretação: o dado vai direto para a mão do jogador.
+   * Devolve false quando a frase pede o julgamento do Mestre (habilidade, condição, alvo incerto, ação composta).
+   */
+  private askDirectAttack(campaignId: string, playerId: string, text: string): boolean {
+    const char = this.db.getCharacterByPlayerId(campaignId, playerId);
+    const intent = analyzeIntent(text);
+    if (!char || !intent.isHostileAttack || intent.kind !== 'direct_action') return false;
+    if (intent.isCompound || intent.isPrivateAction || intent.exceedsActionEconomy || intent.hasPhysicalRisk) return false;
+    const plain = ` ${normalizeText(text)} `;
+    if (/ (?:nao|se|para|enquanto|sem) /.test(plain)) return false;
+    if (char.abilities.some((a) => plain.includes(` ${normalizeText(a.name)} `))) return false;
+    const foes = (this.db.getTacticalMap(campaignId)?.tokens ?? []).filter((t) => t.kind === 'enemy' && t.hpCurrent > 0);
+    const named = foes.filter((t) => plain.includes(` ${normalizeText(t.name)} `));
+    const target = named.length === 1 ? named[0] : named.length === 0 && foes.length === 1 && / (?:atac|golpe)/.test(plain) ? foes[0] : undefined;
+    if (!target) return false;
+    return this.world.resolveCombatAttack({ campaignId, attackerName: char.name, targetName: target.name, askPlayer: true }).ok;
+  }
+
   private setupListeners(): void {
     this.io.on('connection', (socket: Socket) => {
       const auth = (socket.handshake.auth || {}) as SocketAuth;
@@ -290,6 +325,16 @@ export class RoomManager {
         socket.join(`room:${campaignId}`);
         socket.join(`player:${playerId}`);
         this.broadcastStateSync(campaignId);
+        if (!this.scenes.has(campaignId) && needsRecap(this.db, campaignId)) {
+          this.runInBackground(campaignId, async () => {
+            this.io.to(`room:${campaignId}`).emit('gm:typing', true);
+            try {
+              if (await publishRecap(this.db, this.ai, campaignId)) this.broadcastStateSync(campaignId);
+            } finally {
+              this.io.to(`room:${campaignId}`).emit('gm:typing', false);
+            }
+          });
+        }
       }
 
       registerPlayerTools({
@@ -369,6 +414,13 @@ export class RoomManager {
           return;
         }
 
+        const roundBlock = this.rollWaitBlock(campaignId);
+        if (roundBlock) {
+          if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
+          socket.emit('error:message', roundBlock);
+          return;
+        }
+
         const intent = analyzeIntent(payload.text.trim(), campaign?.currentScene || '');
         // Sozinho na mesa não há de quem esconder: a cena segue com imagem, voz e sugestões
         const visibility =
@@ -408,7 +460,11 @@ export class RoomManager {
               this.io.to(`room:${campaignId}`).emit('event:new', ev);
             }
 
-            if (campaign && campaign.phase !== 'paused') {
+            const key = this.turnKey(campaignId);
+            if (campaign?.phase !== 'paused' && key && this.askDirectAttack(campaignId, playerId, payload.text)) {
+              this.playedTurns.set(campaignId, key);
+              this.broadcastStateSync(campaignId);
+            } else if (campaign && campaign.phase !== 'paused') {
               await this.runScene(campaignId, async () => {
                 const played = this.turnKey(campaignId);
                 await this.narrate(
@@ -509,6 +565,11 @@ export class RoomManager {
           );
           return;
         }
+        const roundBlock = this.rollWaitBlock(campaignId);
+        if (roundBlock) {
+          socket.emit('error:message', roundBlock);
+          return;
+        }
         const player = this.db.listPlayers(campaignId).find((p) => p.id === playerId);
         const char = this.db.getCharacterByPlayerId(campaignId, playerId);
         const actorName = char?.name || player?.name || 'Jogador';
@@ -574,8 +635,16 @@ export class RoomManager {
           socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
           return;
         }
-        const combat = this.db.getCombat(campaignId);
-        if (combat?.active) return;
+        // Em combate, só o anfitrião destrava: ninguém cancela o golpe do colega.
+        if (this.db.getCombat(campaignId)?.active) return;
+        if (this.groupRolls(campaignId).length > 0) {
+          if (this.groupRolls(campaignId).some((r) => r.targetPlayerId === playerId)) {
+            socket.emit('error:message', 'Role o seu dado primeiro.');
+            return;
+          }
+          await this.narrateHeldRolls(campaignId, this.expireRolls(campaignId));
+          return;
+        }
         this.explorationActed.get(campaignId)?.clear();
         this.advanceExplorationRound(campaignId);
         this.broadcastStateSync(campaignId);
@@ -605,25 +674,33 @@ export class RoomManager {
             });
           } catch (err) {
             socket.emit('error:message', (err as Error).message || 'Não foi possível validar a rolagem.');
+            // Ataque que perdeu o sentido (alvo caído, por exemplo) devolve a vez em vez de travar a mesa.
+            if (payload.requestId && this.awaitedRolls(campaignId).length === 0 && !this.scenes.has(campaignId)) {
+              this.playedTurns.delete(campaignId);
+            }
+            this.broadcastStateSync(campaignId);
             return;
           }
-          const { result, event } = rollOutcome;
+          const { result, event, summary } = rollOutcome;
           const secret = event.visibility === 'private';
           const audience = secret ? `player:${playerId}` : `room:${campaignId}`;
           this.io.to(audience).emit('roll:resolved', result);
           this.io.to(audience).emit('event:new', event);
           this.broadcastStateSync(campaignId);
 
-          if (payload.requestId) {
+          if (!payload.requestId) return;
+          const hint = result.attack
+            ? `O jogador ${result.characterName} rolou o próprio ataque. ${summary} Narre este golpe em um ou dois parágrafos curtos, sem números e sem outro ataque.`
+            : `O jogador ${result.characterName} rolou ${result.die} para "${result.reason}": total ${result.total} (natural ${result.natural}, grau: ${result.degree}). Continue a narrativa reagindo ao resultado.`;
+          if (secret) {
             await this.runScene(campaignId, async () => {
-              await this.narrate(
-                campaignId,
-                `O jogador ${result.characterName} rolou ${result.die} para "${result.reason}": total ${result.total} (natural ${result.natural}, grau: ${result.degree}). Continue a narrativa reagindo ao resultado.`,
-                secret ? playerId : undefined
-              );
+              await this.narrate(campaignId, hint, playerId);
               await this.settleCombat(campaignId);
             });
+            return;
           }
+          this.heldRolls.set(campaignId, [...(this.heldRolls.get(campaignId) ?? []), hint]);
+          if (this.groupRolls(campaignId).length === 0) await this.narrateHeldRolls(campaignId);
         }
       );
 
@@ -880,6 +957,10 @@ export class RoomManager {
           socket.emit('error:message', 'Aguarde o Mestre terminar a cena atual...');
           return;
         }
+        if (this.groupRolls(campaignId).length > 0) {
+          await this.narrateHeldRolls(campaignId, this.expireRolls(campaignId));
+          return;
+        }
         const combat = this.db.getCombat(campaignId);
         if (combat?.active) return;
         this.explorationActed.get(campaignId)?.clear();
@@ -918,12 +999,39 @@ export class RoomManager {
         if (playerId) {
           this.db.setPlayerOnline(campaignId, playerId, false);
           this.broadcastStateSync(campaignId);
+          if (this.heldRolls.has(campaignId) && this.groupRolls(campaignId).length === 0) {
+            this.narrateHeldRolls(campaignId).catch((err) => console.error('[RoomManager] Falha ao narrar os dados:', err));
+            return;
+          }
           // Se o turno só esperava a rolagem de quem saiu, a mesa segue sem travar.
           if (this.playedTurns.has(campaignId) && this.awaitedRolls(campaignId).length === 0) {
             this.runInBackground(campaignId, () => this.settleCombat(campaignId));
           }
         }
       });
+    });
+  }
+
+  /** Quem não rolou a tempo perde o teste. Devolve os nomes para o Mestre. */
+  private expireRolls(campaignId: string): string[] {
+    const late = this.groupRolls(campaignId);
+    for (const r of late) this.db.saveDiceRequest({ ...r, resolved: true });
+    return late.map((r) => r.targetCharacterName);
+  }
+
+  /** Todos os dados da cena já caíram: uma narração responde a todos de uma vez. */
+  private async narrateHeldRolls(campaignId: string, late: string[] = []): Promise<void> {
+    await this.runScene(campaignId, async () => {
+      const held = this.heldRolls.get(campaignId) ?? [];
+      this.heldRolls.delete(campaignId);
+      if (held.length === 0 && late.length === 0) return;
+      const hints = [
+        ...held,
+        held.length > 1 ? 'Junte todos esses resultados em uma cena só, respondendo a cada personagem pelo nome.' : '',
+        late.length ? `${late.join(', ')} não rolou a tempo: a oportunidade passa, sem castigo, e a cena segue.` : '',
+      ];
+      await this.narrate(campaignId, hints.filter(Boolean).join('\n'));
+      await this.settleCombat(campaignId);
     });
   }
 
@@ -964,6 +1072,11 @@ export class RoomManager {
     if (this.scenes.has(campaignId)) return undefined;
     const next = this.world.nextCombatTurn(campaignId);
     if (!next) return undefined;
+    // Um ataque que ficou sem dado não pode cair na vez de outro.
+    for (const r of this.db.listPendingDiceRequests(campaignId)) {
+      if (r.attack && !r.resolved) this.db.saveDiceRequest({ ...r, resolved: true });
+    }
+    this.heldRolls.delete(campaignId);
     this.playedTurns.delete(campaignId);
     this.broadcastStateSync(campaignId);
     this.runInBackground(campaignId, () => this.settleCombat(campaignId));
@@ -1032,6 +1145,8 @@ export class RoomManager {
     let enemyTurns = this.db.getCombat(campaignId)?.initiativeOrder.length ?? 0;
     for (;;) {
       const key = this.turnKey(campaignId);
+      // O golpe que abriu o combate ainda está no ar: ninguém age antes do dado.
+      if (key && key !== played && this.awaitedRolls(campaignId).some((r) => r.attack)) return;
       if (key && key === played) {
         if (this.awaitedRolls(campaignId).length > 0) {
           this.playedTurns.set(campaignId, key);
@@ -1048,11 +1163,38 @@ export class RoomManager {
       if (this.db.getCampaignById(campaignId)?.phase === 'paused' || enemyTurns-- <= 0) return;
 
       played = this.turnKey(campaignId);
+      const foes = this.enemiesInARow(campaignId);
       await this.narrate(
         campaignId,
-        `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`
+        foes.length > 1
+          ? `Turno dos inimigos, nesta ordem: ${foes.map((f) => `"${f.name}"`).join(', ')} (Rodada ${combat.round} de combate). Cada um age uma vez. Chame as ferramentas de todos na mesma resposta e conte tudo em uma cena só, curta.`
+          : `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`
       );
+      // Os colegas já agiram na mesma narração. Se o Mestre avançou o turno por conta própria, a chave mudou.
+      if (this.turnKey(campaignId) !== played) continue;
+      const acted = new Set(foes.slice(1).map((f) => f.tokenId));
+      while (acted.size > 0) {
+        const next = this.world.nextCombatTurn(campaignId);
+        const entry = next?.active ? next.initiativeOrder[next.currentTurnIndex] : undefined;
+        played = undefined;
+        if (!entry || !acted.delete(entry.tokenId)) break;
+        played = this.turnKey(campaignId);
+        enemyTurns -= 1;
+      }
     }
+  }
+
+  /** Inimigos de pé que agem em sequência a partir do turno atual, sem virar a rodada. Até quatro por narração. */
+  private enemiesInARow(campaignId: string) {
+    const combat = this.db.getCombat(campaignId)!;
+    const standing = new Set((this.db.getTacticalMap(campaignId)?.tokens ?? []).filter((t) => t.hpCurrent > 0).map((t) => t.id));
+    const row: typeof combat.initiativeOrder = [];
+    for (const entry of combat.initiativeOrder.slice(combat.currentTurnIndex)) {
+      if (!standing.has(entry.tokenId) && row.length > 0) continue;
+      if (entry.kind !== 'enemy' || row.length === 4) break;
+      row.push(entry);
+    }
+    return row;
   }
 
   private advanceExplorationRound(campaignId: string): void {
@@ -1173,6 +1315,7 @@ export class RoomManager {
     this.scenes.delete(campaignId);
     this.turns.forget(campaignId);
     this.playedTurns.delete(campaignId);
+    this.heldRolls.delete(campaignId);
     this.themeVotes.delete(campaignId);
     this.explorationActed.delete(campaignId);
     this.explorationRoundNum.delete(campaignId);

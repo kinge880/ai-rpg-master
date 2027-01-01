@@ -37,6 +37,15 @@ export function registerPlayerTools(ctx: PlayerToolsContext): void {
     return playerId ? db.getCharacterByPlayerId(campaignId, playerId) : undefined;
   };
 
+  // Conversa do grupo: vale a qualquer momento, até com o Mestre escrevendo, e não conta como ação.
+  socket.on('player:table_talk', (payload?: { text?: string }) => {
+    const text = String(payload?.text ?? '').trim().slice(0, 500);
+    if (!playerId || !text) return;
+    const name = db.getCharacterByPlayerId(campaignId, playerId)?.name ?? db.listPlayers(campaignId).find((p) => p.id === playerId)?.name;
+    db.addEvent({ campaignId, type: 'table_talk', visibility: 'public', actorName: name ?? 'Jogador', content: text });
+    ctx.sync();
+  });
+
   socket.on('table:save_note', (payload?: { id?: string; text?: string }) => {
     if (!playerId && !isHost) return;
     const text = String(payload?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_LENGTH);

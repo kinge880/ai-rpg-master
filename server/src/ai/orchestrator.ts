@@ -50,7 +50,7 @@ export function extractSuggestedActionsFromText(text: string): string[] {
   return candidates.slice(0, 3);
 }
 
-const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'update_quest', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
+const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'update_quest', 'log_journal', 'update_world_map', 'advance_campaign_phase', 'rest']);
 
 /** Só organizam os bastidores: a narração que vem junto com elas não depende da resposta. */
 const BACKSTAGE_TOOLS = new Set([
@@ -69,6 +69,8 @@ const DICE_TOOLS = new Set([
   'update_tactical_map',
   'end_combat',
 ]);
+
+const FIRST_SCENE = `[PRIMEIRA CENA DO GRUPO]: Além de responder às ações, apresente cada personagem com um traço visível da aparência e ligue a história de pelo menos um deles ao que está acontecendo. Não conte segredos da história de ninguém e não decida nada por eles.`;
 
 export interface GMTurnResult {
   narrationEvent?: GameEvent;
@@ -198,7 +200,7 @@ export class AIOrchestrator {
    * um turno público que não conhece os segredos. `secretPlayerId` continua um turno privado (ex.: após um teste).
    */
   public async runGMTurn(campaignId: string, promptHint?: string, secretPlayerId?: string): Promise<GMTurnResult> {
-    const recent = this.db.listEvents(campaignId, 60);
+    const recent = this.db.listEvents(campaignId, 200);
     const lastIndex = (match: (e: GameEvent) => boolean) => {
       for (let i = recent.length - 1; i >= 0; i--) if (match(recent[i])) return i;
       return -1;
@@ -315,6 +317,18 @@ export class AIOrchestrator {
           .map((e) => `- ${e.actorName || 'Jogador'}: ${e.content}`)
           .join('\n')}`,
       });
+    }
+    // Como na mesa: quem ficou calado não vira marionete, e a primeira cena apresenta o grupo.
+    const characters = this.db.listCharacters(campaignId);
+    const silent = characters.filter((c) => !roundActions.some((e) => e.actorName === c.name)).map((c) => c.name);
+    if (audience.mode === 'public' && roundActions.length > 0 && silent.length > 0 && !this.db.getCombat(campaignId)?.active) {
+      messages.push({
+        role: 'user',
+        content: `[SEM AÇÃO DECLARADA]: ${silent.join(', ')}. Não invente o que fazem, dizem ou decidem. O mundo pode envolvê-los, e a palavra volta para eles.`,
+      });
+    }
+    if (audience.mode === 'public' && roundActions.length > 0 && compiled.messages.filter((m) => m.role === 'assistant').length <= 1) {
+      messages.push({ role: 'user', content: FIRST_SCENE });
     }
     if (directives.length > 0) {
       messages.push({
@@ -693,6 +707,11 @@ export class AIOrchestrator {
         ...npcs.map((n) => n.hiddenAgenda).filter(Boolean),
       ];
 
+      const declaredActions = this.db
+        .listEvents(campaignId, 40)
+        .filter((e) => e.type === 'player_action' && (e.visibility === 'public' || e.targetPlayerId === audience.targetPlayerId))
+        .map((e) => e.content);
+
       let evalResult = evaluateGMResponse({
         narrationText: finalNarration,
         toolsExecuted,
@@ -707,6 +726,7 @@ export class AIOrchestrator {
         retrievedMemories: retrieval?.memories,
         hasPrivateAction: audience.mode === 'private',
         combatActive: storyMode || Boolean(combat?.active),
+        declaredActions,
         roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
       });
 
@@ -743,6 +763,7 @@ export class AIOrchestrator {
               retrievedMemories: retrieval?.memories,
               hasPrivateAction: audience.mode === 'private',
               combatActive: storyMode || Boolean(combat?.active),
+        declaredActions,
         roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
             });
           }

@@ -87,6 +87,16 @@ export const GM_TOOLS: AIToolDefinition[] = [
     },
   },
   {
+    name: 'rest',
+    description:
+      'O grupo descansa porque decidiu parar. short: recupera metade da energia e um quarto da vida. long: uma noite inteira, recupera tudo. Recusado em combate.',
+    parameters: {
+      type: 'object',
+      properties: { kind: { type: 'string', enum: ['short', 'long'] } },
+      required: ['kind'],
+    },
+  },
+  {
     name: 'trade',
     description:
       'Compra, venda ou entrega entre personagens. Dinheiro e item mudam juntos ou nada muda. Use SEMPRE que alguém pagar por algo.',
@@ -135,7 +145,7 @@ export const GM_TOOLS: AIToolDefinition[] = [
   {
     name: 'resolve_attack',
     description:
-      'Resolve um ataque determinístico no motor D20. Se não houver combate ativo, inicia automaticamente o combate e iniciativa.',
+      'Resolve um ataque no motor D20. Se o atacante é personagem de um jogador, ele recebe o pedido para rolar o próprio dado. Se não houver combate ativo, inicia automaticamente o combate e iniciativa.',
     parameters: {
       type: 'object',
       properties: {
@@ -463,7 +473,7 @@ export async function executeGMTool(
         return { output: unknownCharacter(db, campaignId, args.targetCharacterName), stateChanged: false, failed: true };
       }
       return {
-        output: `Solicitação de rolagem enviada para ${req.targetCharacterName} (${req.die}, CD ${req.dc}). Aguarde o jogador rolar.`,
+        output: `Solicitação de rolagem enviada para ${req.targetCharacterName} (${req.die}, CD ${req.dc}). Aguarde o jogador rolar: narre só até o instante antes do resultado.`,
         stateChanged: true,
       };
     }
@@ -524,6 +534,11 @@ export async function executeGMTool(
       return { output: res.summary, stateChanged: Boolean(res.updated), failed: Boolean(res.failed) };
     }
 
+    case 'rest': {
+      const res = world.restParty(campaignId, args.kind === 'long' ? 'long' : 'short');
+      return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
+    }
+
     case 'trade': {
       const action = String(args.action || '');
       if (action !== 'buy' && action !== 'sell' && action !== 'give') {
@@ -569,6 +584,7 @@ export async function executeGMTool(
         targetName: String(args.targetName || ''),
         enemyMaxHp: typeof args.enemyMaxHp === 'number' ? args.enemyMaxHp : undefined,
         enemyDefense: typeof args.enemyDefense === 'number' ? args.enemyDefense : undefined,
+        askPlayer: true,
       });
       return { output: res.summary, stateChanged: res.ok, failed: !res.ok };
     }

@@ -188,6 +188,14 @@ describe('Regras e roteiro ao mesmo tempo', () => {
     expect(hp()).toBe(full - 3);
   }, 10000);
 
+  it('árbitro atrasado não segura a cena: ele só completa o que o Mestre deixou passar', async () => {
+    const t = table((s) => (s === 'judge_actions' ? { ms: 4000 } : {}));
+    const started = Date.now();
+    expect((await t.act()).narrationEvent).toBeTruthy();
+    expect(Date.now() - started).toBeLessThan(2000);
+    await t.ai.backstageDone(t.id);
+  });
+
   it('a jogada seguinte não espera os bastidores', async () => {
     const t = table((s) => (s === 'update_backstage' ? { ms: 800, args: { scene: { currentScene: 'Lugar antigo' } } } : {}));
     await t.act();

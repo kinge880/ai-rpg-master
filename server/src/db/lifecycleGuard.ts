@@ -292,14 +292,14 @@ export class CampaignLifecycleGuard {
    */
   public executeOrderedCampaignPhysicalDelete(campaignId: string): void {
     const cid = assertCampaignId(campaignId);
-    // 1. Desvincular referências opcionais protegidas por ON DELETE RESTRICT
-    this.db.prepare('UPDATE events SET target_player_id = NULL WHERE campaign_id = ?').run(cid);
-    this.db.prepare('UPDATE memory_summaries SET up_to_event_id = NULL WHERE campaign_id = ?').run(cid);
-    this.db.prepare('UPDATE campaign_memories SET supersedes_id = NULL WHERE campaign_id = ?').run(cid);
-
-    // 2. Remover índices FTS5 derivados
+    // 1. Esvaziar primeiro os índices de busca: cada linha mexida depois procura a si mesma neles, um por um
     this.db.prepare('DELETE FROM events_fts WHERE campaign_id = ?').run(cid);
     this.db.prepare('DELETE FROM campaign_memories_fts WHERE campaign_id = ?').run(cid);
+
+    // 2. Desvincular referências opcionais protegidas por ON DELETE RESTRICT, só onde existem
+    this.db.prepare('UPDATE events SET target_player_id = NULL WHERE campaign_id = ? AND target_player_id IS NOT NULL').run(cid);
+    this.db.prepare('UPDATE memory_summaries SET up_to_event_id = NULL WHERE campaign_id = ? AND up_to_event_id IS NOT NULL').run(cid);
+    this.db.prepare('UPDATE campaign_memories SET supersedes_id = NULL WHERE campaign_id = ? AND supersedes_id IS NOT NULL').run(cid);
 
     // 3. Nível 3 -> Nível 2 -> Nível 1 -> Nível 0 (Raiz)
     const orderedTables = [

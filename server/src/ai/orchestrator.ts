@@ -763,7 +763,11 @@ export class AIOrchestrator {
 
     const written = await scripting;
     brief = written?.brief ?? brief;
-    const rulings = await judging;
+    // O árbitro só completa o que o Mestre deixou passar: se ele atrasar muito mais que o Mestre, a mesa não espera.
+    let giveUp: NodeJS.Timeout | undefined;
+    const patience = Math.max(1000, (Date.now() - turnStarted) / 2);
+    const rulings = await Promise.race([judging, new Promise<undefined>((r) => (giveUp = setTimeout(() => r(undefined), patience)))]);
+    clearTimeout(giveUp);
     const judged = rulings ? await this.applyRulings(campaignId, rulings, { storyMode, executions: toolExecutions }) : [];
     for (const entry of judged) {
       toolExecutions.push(entry);

@@ -154,6 +154,7 @@ export interface CampaignSummaryDTO {
   readonly tensionLevel: number;
   readonly publicBriefing?: string;
   readonly contentLimits?: string;
+  readonly playMode: 'rpg' | 'story';
   readonly objectives: readonly string[];
   readonly suggestedActions: readonly string[];
   readonly sceneImageUrl?: string;
@@ -252,6 +253,7 @@ function toCampaignSummaryDTO(c: CampaignSummaryInfo): CampaignSummaryDTO {
     tensionLevel: Number(c.tensionLevel ?? 1),
     ...(c.publicBriefing !== undefined ? { publicBriefing: String(c.publicBriefing) } : {}),
     ...(c.contentLimits !== undefined ? { contentLimits: String(c.contentLimits) } : {}),
+    playMode: c.playMode ?? 'rpg',
     objectives: Array.isArray(c.objectives) ? c.objectives.map(String) : [],
     suggestedActions: Array.isArray(c.suggestedActions) ? c.suggestedActions.map(String) : [],
     ...(c.sceneImageUrl ? { sceneImageUrl: String(c.sceneImageUrl) } : {}),

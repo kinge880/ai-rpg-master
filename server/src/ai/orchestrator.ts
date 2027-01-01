@@ -49,6 +49,23 @@ export function extractSuggestedActionsFromText(text: string): string[] {
   return candidates.slice(0, 3);
 }
 
+const PUBLIC_ONLY_TOOLS = new Set(['update_scene', 'log_journal', 'update_world_map', 'advance_campaign_phase']);
+
+/** Não existem no modo história. */
+const DICE_TOOLS = new Set([
+  'request_roll',
+  'resolve_attack',
+  'start_combat',
+  'update_tactical_map',
+  'end_combat',
+]);
+
+export interface GMTurnResult {
+  narrationEvent?: GameEvent;
+  toolsExecuted: string[];
+  error?: string;
+}
+
 export class AIOrchestrator {
   private customProviders = new Map<string, AIProvider>();
   private nvidiaProvider: RotatingNvidiaProvider;
@@ -159,11 +176,93 @@ export class AIOrchestrator {
     }
   }
 
-  public async runGMTurn(campaignId: string, promptHint?: string): Promise<{
-    narrationEvent?: GameEvent;
-    toolsExecuted: string[];
-    error?: string;
-  }> {
+  /**
+   * Resolve a rodada: cada ação secreta vira um turno privado do seu autor e as demais,
+   * um turno público que não conhece os segredos. `secretPlayerId` continua um turno privado (ex.: após um teste).
+   */
+  public async runGMTurn(campaignId: string, promptHint?: string, secretPlayerId?: string): Promise<GMTurnResult> {
+    const recent = this.db.listEvents(campaignId, 60);
+    const lastIndex = (match: (e: GameEvent) => boolean) => {
+      for (let i = recent.length - 1; i >= 0; i--) if (match(recent[i])) return i;
+      return -1;
+    };
+    const secretActionsOf = (playerId: string) =>
+      recent
+        .slice(lastIndex((e) => e.targetPlayerId === playerId && e.metadata?.deliveryChannel === 'player_private') + 1)
+        .filter((e) => e.type === 'player_action' && e.visibility === 'private' && e.targetPlayerId === playerId);
+    const secretTurn = (playerId: string, hint: string) => {
+      const actions = secretActionsOf(playerId);
+      const name = this.db.getCharacterByPlayerId(campaignId, playerId)?.name ?? actions.at(-1)?.actorName;
+      return this.world.withSecretTurn(campaignId, playerId, () =>
+        this.runTurnFor(
+          campaignId,
+          { mode: 'private', targetPlayerId: playerId, targetCharacterName: name },
+          actions,
+          hint
+        )
+      );
+    };
+    if (secretPlayerId) return secretTurn(secretPlayerId, promptHint ?? 'Continue a cena secreta deste jogador.');
+
+    const results: GMTurnResult[] = [];
+    const secretPlayers = new Set(
+      recent
+        .filter((e) => e.type === 'player_action' && e.visibility === 'private' && e.targetPlayerId)
+        .map((e) => e.targetPlayerId!)
+        .filter((id) => secretActionsOf(id).length > 0)
+    );
+    for (const playerId of secretPlayers) {
+      results.push(
+        await secretTurn(
+          playerId,
+          'Resolva SOMENTE a ação secreta deste jogador e fale apenas com ele. Os demais não sabem de nada.'
+        )
+      );
+    }
+
+    const publicActions = recent
+      .slice(lastIndex((e) => e.type === 'narration') + 1)
+      .filter((e) => e.type === 'player_action' && e.visibility === 'public');
+    if (publicActions.length > 0 || secretPlayers.size === 0) {
+      const phase = this.db.getCampaignById(campaignId)?.phase;
+      const danger = this.db.getCampaignSecrets(campaignId).narrativePlan.approachingDanger;
+      const arrived = phase === 'active' && Boolean(danger && !danger.triggered && danger.progress >= danger.maxProgress);
+      const hints = [
+        promptHint,
+        secretPlayers.size > 0
+          ? `Resolvido à parte, não mencione nem insinue nada sobre: ${[...secretPlayers]
+              .map((id) => this.db.getCharacterByPlayerId(campaignId, id)?.name)
+              .filter(Boolean)
+              .join(', ')}.`
+          : undefined,
+        arrived
+          ? `[O PERIGO CHEGOU] "${danger!.title}" acontece AGORA, nesta cena: ${danger!.description} Mostre o impacto e deixe uma saída para o grupo reagir.`
+          : undefined,
+      ].filter(Boolean);
+      const result = await this.runTurnFor(
+        campaignId,
+        { mode: 'public' },
+        publicActions,
+        hints.length ? hints.join('\n') : undefined
+      );
+      results.push(result);
+      if (phase === 'active' && publicActions.length > 0 && result.narrationEvent) {
+        this.world.advanceDangerClock(campaignId, arrived);
+      }
+    }
+    return {
+      narrationEvent: results.at(-1)?.narrationEvent ?? results.find((r) => r.narrationEvent)?.narrationEvent,
+      toolsExecuted: results.flatMap((r) => r.toolsExecuted),
+      error: results.find((r) => r.error)?.error,
+    };
+  }
+
+  private async runTurnFor(
+    campaignId: string,
+    audience: MemoryAudience,
+    roundActions: GameEvent[],
+    promptHint?: string
+  ): Promise<GMTurnResult> {
     const cfg = this.db.getInternalAIConfig();
     let provider: AIProvider;
     let providerName: string;
@@ -178,19 +277,6 @@ export class AIOrchestrator {
       };
     }
     const model = cfg.masterModel || 'gemini-3.5-flash-lite';
-    const recentForAudience = this.db.listEvents(campaignId, 6);
-    const latestPlayerAction = [...recentForAudience]
-      .reverse()
-      .find((e) => e.type === 'player_action');
-    const audience: MemoryAudience =
-      latestPlayerAction?.visibility === 'private' && latestPlayerAction.targetPlayerId
-        ? {
-            mode: 'private',
-            targetPlayerId: latestPlayerAction.targetPlayerId,
-            targetCharacterName: latestPlayerAction.actorName,
-          }
-        : { mode: 'public' };
-
     const compiled = buildStructuredGMContextWithTelemetry(this.db, campaignId, this.wiki, {
       audience,
     });
@@ -198,16 +284,20 @@ export class AIOrchestrator {
     const retrieval = compiled.retrieval;
 
     const camp = this.db.getCampaignById(campaignId);
-    const authorizedActions = recentForAudience.filter((ev) => {
-      if (audience.mode === 'public') return ev.visibility === 'public';
-      if (ev.visibility === 'public') return true;
-      return ev.visibility === 'private' && ev.targetPlayerId === audience.targetPlayerId;
-    });
+    const storyMode = camp?.playMode === 'story';
     const directives = analyzeTurnDirectives({
-      recentActions: authorizedActions,
+      recentActions: roundActions,
       characters: this.db.listCharacters(campaignId),
       currentScene: camp?.currentScene || '',
-    });
+    }).filter((d) => !storyMode || !/`request_roll`|`resolve_attack`|ECONOMIA DE AÇÕES/.test(d));
+    if (roundActions.length > 1) {
+      messages.push({
+        role: 'user',
+        content: `[AÇÕES DESTA RODADA · responda a TODAS, citando cada personagem pelo nome]:\n${roundActions
+          .map((e) => `- ${e.actorName || 'Jogador'}: ${e.content}`)
+          .join('\n')}`,
+      });
+    }
     if (directives.length > 0) {
       messages.push({
         role: 'user',
@@ -226,7 +316,15 @@ export class AIOrchestrator {
     let updatedSuggestionsInTurn = false;
     let generatedSceneImageInTurn = false;
     let finalNarration = '';
+    let draftNarration = '';
     let recordedActualInputTokens = false;
+
+    // Turno secreto não pode alterar o que todos veem: cena, diário, mapa e fase
+    const turnTools = GM_TOOLS.filter(
+      (t) =>
+        !(audience.mode === 'private' && PUBLIC_ONLY_TOOLS.has(t.name)) &&
+        !(storyMode && DICE_TOOLS.has(t.name))
+    );
 
     for (let step = 0; step < 4; step++) {
       const started = Date.now();
@@ -236,7 +334,7 @@ export class AIOrchestrator {
           {
             model,
             messages,
-            tools: GM_TOOLS,
+            tools: turnTools,
             temperature: 0.85,
           },
           25000
@@ -269,6 +367,7 @@ export class AIOrchestrator {
             toolCalls: res.toolCalls,
           });
 
+          if (res.text.trim()) draftNarration = res.text;
           for (const tc of res.toolCalls) {
             // Pagamento recusado neste turno: o item não pode entrar "de graça" em uma chamada separada.
             const unpaid =
@@ -281,7 +380,9 @@ export class AIOrchestrator {
                   this.world.findCharacter(campaignId, String(t.args?.characterName || ''))?.id ===
                     this.world.findCharacter(campaignId, String(tc.arguments?.characterName || ''))?.id
               );
-            const execResult = unpaid
+            const execResult = (PUBLIC_ONLY_TOOLS.has(tc.name) || DICE_TOOLS.has(tc.name)) && !turnTools.some((t) => t.name === tc.name)
+              ? { output: `Operação rejeitada: ${tc.name} não está disponível neste turno.`, stateChanged: false, failed: true }
+              : unpaid
               ? {
                   output: 'Operação rejeitada: o pagamento foi recusado por saldo insuficiente, então o item não foi entregue.',
                   stateChanged: false,
@@ -326,9 +427,6 @@ export class AIOrchestrator {
             });
           }
 
-          if (res.text && step === 3) {
-            finalNarration = res.text;
-          }
           continue;
         }
 
@@ -353,21 +451,31 @@ export class AIOrchestrator {
       }
     }
 
+    // As ferramentas já mudaram a mesa: o turno não pode terminar em silêncio
+    if (!finalNarration.trim() && toolExecutions.length > 0) {
+      try {
+        const closing = await this.generateWithTimeout(
+          provider,
+          {
+            model,
+            messages: [...messages, { role: 'user', content: 'Narre agora o resultado final da cena, sem chamar ferramentas.' }],
+            temperature: 0.7,
+          },
+          20000
+        );
+        finalNarration = closing.text;
+      } catch {
+        // usa o rascunho abaixo
+      }
+      if (!finalNarration.trim()) finalNarration = draftNarration;
+    }
+
     finalNarration = stripInternalMetaTags(finalNarration);
 
     // Enforcement determinístico no servidor para perigo físico real (queda) por ator exato
     if (providerName !== 'mock') {
-      const lastGmIdx = [...recentForAudience]
-        .reverse()
-        .findIndex((e) => e.type === 'narration' || e.type === 'whisper');
-      const actionsThisRound = (
-        lastGmIdx === -1
-          ? recentForAudience
-          : recentForAudience.slice(recentForAudience.length - lastGmIdx)
-      ).filter((e) => e.type === 'player_action');
-
       const charsList = this.db.listCharacters(campaignId);
-      for (const act of actionsThisRound) {
+      for (const act of roundActions) {
         const analyzed = analyzeIntent(act.content, camp?.currentScene || '');
         if (!analyzed.hasPhysicalRisk) continue;
         const heightMeters = parseFallHeightMeters(act.content);
@@ -455,9 +563,7 @@ export class AIOrchestrator {
               model: fastModel,
               messages: buildLedgerMessages({
                 narration: current,
-                playerActions: authorizedActions
-                  .filter((e) => e.type === 'player_action')
-                  .map((e) => `${e.actorName || 'Jogador'}: ${e.content}`),
+                playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`),
                 characters: this.db.listCharacters(campaignId),
                 executions: toolExecutions,
               }),
@@ -566,11 +672,12 @@ export class AIOrchestrator {
         characters: this.db.listCharacters(campaignId),
         npcs,
         secretStrings,
-        recentEvents: authorizedActions,
+        recentEvents: roundActions,
         retrievedEvents: retrieval?.historicalEvents,
         retrievedMemories: retrieval?.memories,
         hasPrivateAction: audience.mode === 'private',
-        combatActive: Boolean(combat?.active),
+        combatActive: storyMode || Boolean(combat?.active),
+        roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
       });
 
       if (!evalResult.passed) {
@@ -601,11 +708,12 @@ export class AIOrchestrator {
               characters: this.db.listCharacters(campaignId),
               npcs,
               secretStrings,
-              recentEvents: authorizedActions,
+              recentEvents: roundActions,
               retrievedEvents: retrieval?.historicalEvents,
               retrievedMemories: retrieval?.memories,
               hasPrivateAction: audience.mode === 'private',
-              combatActive: Boolean(combat?.active),
+              combatActive: storyMode || Boolean(combat?.active),
+        roundActors: roundActions.map((e) => e.actorName || '').filter(Boolean),
             });
           }
         } catch {
@@ -751,9 +859,8 @@ export class AIOrchestrator {
       }
     }
 
-    // Trigger periodic background summarization every 12 public events
-    const count = this.db.countPublicEvents(campaignId);
-    if (count > 0 && count % 12 === 0) {
+    // Resume em segundo plano quando 12 ou mais eventos públicos ainda não foram resumidos
+    if (!isPrivateDelivery && this.db.countPublicEventsSinceSummary(campaignId) >= 12) {
       this.summarizeRecentEvents(campaignId).catch(() => {});
     }
 
@@ -808,7 +915,7 @@ export class AIOrchestrator {
     const cfg = this.db.getInternalAIConfig();
     const { provider, providerName } = this.resolveProvider();
     const model = cfg.fastModel || cfg.masterModel || 'gemini-3.5-flash-lite';
-    const recent = this.db.listEvents(campaignId, 16).filter((e) => e.visibility === 'public');
+    const recent = this.db.listEvents(campaignId, 30).filter((e) => e.visibility === 'public');
     if (recent.length < 4) return;
 
     const started = Date.now();

@@ -337,7 +337,9 @@ export class RoomManager {
         }
 
         const intent = analyzeIntent(payload.text.trim(), campaign?.currentScene || '');
-        const visibility = intent.isPrivateAction ? 'private' : 'public';
+        // Sozinho na mesa não há de quem esconder: a cena segue com imagem, voz e sugestões
+        const visibility =
+          intent.isPrivateAction && this.db.listPlayers(campaignId).length > 1 ? 'private' : 'public';
         const combat = this.db.getCombat(campaignId);
 
         if (combat?.active) {
@@ -570,15 +572,18 @@ export class RoomManager {
             return;
           }
           const { result, event } = rollOutcome;
-          this.io.to(`room:${campaignId}`).emit('roll:resolved', result);
-          this.io.to(`room:${campaignId}`).emit('event:new', event);
+          const secret = event.visibility === 'private';
+          const audience = secret ? `player:${playerId}` : `room:${campaignId}`;
+          this.io.to(audience).emit('roll:resolved', result);
+          this.io.to(audience).emit('event:new', event);
           this.broadcastStateSync(campaignId);
 
           if (payload.requestId) {
             await this.runScene(campaignId, async () => {
               await this.narrate(
                 campaignId,
-                `O jogador ${result.characterName} rolou ${result.die} para "${result.reason}": total ${result.total} (natural ${result.natural}, grau: ${result.degree}). Continue a narrativa reagindo ao resultado.`
+                `O jogador ${result.characterName} rolou ${result.die} para "${result.reason}": total ${result.total} (natural ${result.natural}, grau: ${result.degree}). Continue a narrativa reagindo ao resultado.`,
+                secret ? playerId : undefined
               );
               await this.settleCombat(campaignId);
             });
@@ -775,6 +780,7 @@ export class RoomManager {
               mode: payload.mode || 'surprise',
               baseIdea: payload.baseIdea,
               theme: payload.theme,
+              contentLimits: this.db.getCampaignById(campaignId)?.contentLimits,
             });
 
             this.db.updateCampaignMeta(campaignId, {
@@ -924,14 +930,14 @@ export class RoomManager {
   }
 
   /** Uma chamada ao Mestre. Só deve ser usada dentro de runScene. */
-  private async narrate(campaignId: string, promptHint?: string): Promise<void> {
+  private async narrate(campaignId: string, promptHint?: string, secretPlayerId?: string): Promise<void> {
     // Limpa as opções antigas imediatamente para que sumam em todos os celulares enquanto o Mestre pensa
     this.db.updateCampaignMeta(campaignId, { suggestedActions: [] });
     this.broadcastStateSync(campaignId);
     this.io.to(`room:${campaignId}`).emit('gm:typing', true);
 
     try {
-      const res = await this.ai.runGMTurn(campaignId, promptHint);
+      const res = await this.ai.runGMTurn(campaignId, promptHint, secretPlayerId);
       if (res.error) {
         this.io.to(`admin:${campaignId}`).emit('admin:error', res.error);
         this.io.to(`room:${campaignId}`).emit('error:message', 'O Mestre teve um contratempo de conexão. O Anfitrião pode verificar o painel ou tentar novamente.');

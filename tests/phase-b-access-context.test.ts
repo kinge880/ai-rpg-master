@@ -600,6 +600,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'themeVotes', // indexado por campaignId
       'explorationActed', // indexado por campaignId
       'explorationRoundNum', // indexado por campaignId
+      'secretTurns', // indexado por campaignId, removido ao fim de cada turno secreto (withSecretTurn)
       'entries', // ActionDeduplicator indexado por (campaignId, actorType, actorId, actionId)
     ]);
 

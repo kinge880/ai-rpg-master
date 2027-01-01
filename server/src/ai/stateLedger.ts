@@ -45,6 +45,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
             severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
             amount: { type: 'number', description: 'PV ou PO. Só preencha se o número foi dito.' },
             item: { type: 'string' },
+            itemIsObject: { type: 'boolean', description: 'O item é uma coisa que se segura na mão. false para informação, pista, favor, promessa, confiança ou lugar.' },
             itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
             quantity: { type: 'number' },
             condition: { type: 'string' },
@@ -96,7 +97,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
       ...SCENE_FACTS_SCHEMA,
       unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
-    required: ['changes', 'actors'],
+    required: ['changes', 'actors', 'rolls'],
   },
 };
 
@@ -281,6 +282,8 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
   return changes
     .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
     .filter((c) => c.a_status !== 'nao_concluido')
+    // Saber algo não é carregar algo: conhecimento fica na história, não na mochila.
+    .filter((c) => c.itemIsObject !== false || !/^(?:item_gain|purchase|give)$/.test(String(c.kind)))
     .map((c) => ({
       kind: String(c.kind || ''),
       character: String(c.character || ''),

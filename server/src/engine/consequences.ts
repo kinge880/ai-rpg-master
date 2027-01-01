@@ -286,6 +286,8 @@ export function readEffects(raw: unknown): { effects: Effect[]; error?: string }
     const amount = num(r.amount);
     if (!who || !what) return { effects: [], error: `cada efeito precisa de who e what (${Object.keys(HANDLERS).slice(0, 8).join(', ')}).` };
     if (Number.isNaN(amount)) return { effects: [], error: `"${String(r.amount)}" não é um número.` };
+    // Comprar uma informação gasta o ouro, mas não põe nada na mochila.
+    if (what === 'item' && (r.isObject === false || r.isObject === 'false')) continue;
     const meters = num(r.fallMeters);
     const change = LOSING.test(normalizeText(String(r.change ?? ''))) || String(r.change ?? '').trim() === '-' || (r.change === undefined && (amount ?? 0) < 0) ? 'lose' : 'gain';
     const effect: Effect = {
@@ -308,5 +310,6 @@ export function readEffects(raw: unknown): { effects: Effect[]; error?: string }
     const from = str(r.from);
     effects.push(from && change === 'gain' && (what === 'gold' || what === 'item') ? { ...effect, who: from, to: who, change: 'lose' } : effect);
   }
+  if (effects.length === 0) return { effects, error: 'informação, pista, favor ou promessa não é item. Conte na cena ou anote com log_journal.' };
   return { effects };
 }

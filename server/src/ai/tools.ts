@@ -34,6 +34,7 @@ const EFFECT_SCHEMA = {
     to: { type: 'string', description: 'Personagem que recebe o que `who` entrega.' },
     fallMeters: { type: 'number', description: 'Só em queda: altura em metros.' },
     resisted: { type: 'boolean', description: 'Reduziu o dano à metade.' },
+    isObject: { type: 'boolean', description: 'Em item: dá para segurar na mão. Informação, pista, favor e promessa são false e não entram na mochila.' },
     itemType: { type: 'string', enum: ['weapon', 'armor', 'consumable', 'quest', 'misc'] },
     reach: { type: 'string', enum: ['perto', 'arremesso', 'longe'], description: 'Alcance da arma.' },
     use: {

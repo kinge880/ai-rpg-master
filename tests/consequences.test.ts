@@ -243,6 +243,21 @@ describe('Leitura da cena por outra IA, decidida pelo servidor', () => {
     expect(await t.act('Compro a espada')).toBe(scene);
   });
 
+  it('dado pedido só no texto abre a rolagem de verdade, uma vez', async () => {
+    const t = playtest(['A tábua range sob Kael e começa a ceder. Role Destreza para não cair.'], [{ rolls: [{ character: 'Kael', reason: 'Não cair', attribute: 'DES', dc: 15, evidence: 'Role Destreza para não cair' }] }]);
+    await t.act('Atravesso a tábua');
+    expect(db.listPendingDiceRequests(t.id).filter((r) => !r.resolved)).toMatchObject([{ targetCharacterName: 'Kael', dc: 15, attribute: 'DES' }]);
+  });
+
+  it('informação não vira item, nem pela cena nem pelo Mestre, mas o preço dela é pago', async () => {
+    const t = playtest(['Marta conta a Kael a informação verdadeira sobre o poço e guarda o segredo dela.'], [{ changes: [{ a_status: 'concluido', kind: 'item_gain', character: 'Kael', item: 'Informação verdadeira', itemIsObject: false, evidence: 'conta a Kael a informação verdadeira' }] }]);
+    const before = t.hero('Kael').inventory.length;
+    await t.act('Pergunto pelo poço');
+    expect((await t.does([{ who: 'Kael', what: 'item', change: 'gain', name: 'Pista', isObject: false }])).failed).toBe(true);
+    await t.does([{ who: 'Kael', what: 'gold', change: 'lose', amount: 4 }, { who: 'Kael', what: 'item', change: 'gain', name: 'Boato', isObject: false }]);
+    expect([t.hero('Kael').inventory.length, t.hero('Kael').gold]).toEqual([before, 16]);
+  });
+
   it('trecho desmentido sai da cena sem derrubar o resto', async () => {
     const t = playtest(['Marta limpa o balcão devagar e encara Kael por cima do pano encardido. Kael paga quinhentas moedas pela espada de prata.'], [
       { changes: [{ kind: 'purchase', character: 'Kael', item: 'Espada de Prata', amount: 500, evidence: 'Kael paga quinhentas moedas' }] },

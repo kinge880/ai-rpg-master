@@ -10,6 +10,8 @@ import type { ToolExecutionRecord } from './tools.js';
  */
 export interface SceneFacts {
   actors: Array<{ name: string; evidence: string }>;
+  /** A cena mandou alguém rolar um dado. Se a rolagem não existe, o servidor a abre. */
+  rolls: Array<{ character: string; reason: string; attribute?: string; dc: number; evidence: string }>;
   uses: Array<{ character: string; name: string; kind: 'item' | 'ability'; evidence: string }>;
 }
 
@@ -21,6 +23,21 @@ export const SCENE_FACTS_SCHEMA = {
       type: 'object',
       properties: { name: { type: 'string' }, evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' } },
       required: ['name', 'evidence'],
+    },
+  },
+  rolls: {
+    type: 'array',
+    description: 'Teste de dado que a narração pede a um personagem (role, faça um teste). Quase sempre vazio.',
+    items: {
+      type: 'object',
+      properties: {
+        character: { type: 'string' },
+        reason: { type: 'string', description: 'O que o teste decide, em poucas palavras.' },
+        attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'] },
+        dc: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
+        evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' },
+      },
+      required: ['character', 'reason', 'evidence'],
     },
   },
   uses: {
@@ -54,6 +71,10 @@ export function readSceneFacts(payload: Record<string, unknown> | undefined, nar
   const grounded = (r: Record<string, unknown>) => isGrounded(text(r.evidence), narration);
   return {
     actors: rows(payload.actors).filter(grounded).map((r) => ({ name: text(r.name), evidence: text(r.evidence) })).filter((r) => r.name),
+    rolls: rows(payload.rolls)
+      .filter(grounded)
+      .map((r) => ({ character: text(r.character), reason: text(r.reason).slice(0, 80) || 'Teste', attribute: text(r.attribute) || undefined, dc: Math.max(8, Math.min(22, Number(r.dc) || 13)), evidence: text(r.evidence) }))
+      .filter((r) => r.character),
     uses: rows(payload.uses)
       .filter(grounded)
       .map((r) => ({ character: text(r.character), name: text(r.name), kind: r.kind === 'ability' ? ('ability' as const) : ('item' as const), evidence: text(r.evidence) }))
@@ -131,5 +152,5 @@ export function confrontFacts(
 /** Depois de cortar ou trocar frases, só vale o que ainda está escrito. */
 export function factsIn(facts: SceneFacts, narration: string): SceneFacts {
   const still = <T extends { evidence: string }>(list: T[]) => list.filter((f) => isGrounded(f.evidence, narration));
-  return { actors: still(facts.actors), uses: still(facts.uses) };
+  return { actors: still(facts.actors), uses: still(facts.uses), rolls: still(facts.rolls) };
 }

@@ -81,7 +81,7 @@ const BACKSTAGE_TOOLS = new Set([
 const UNTOLD_TOOLS = new Set([...BACKSTAGE_TOOLS, 'send_whisper', 'advance_campaign_phase']);
 
 /** Recusa por pedido malfeito do Mestre, não porque o mundo impediu: a cena não deve contar como fracasso de alguém. */
-const isClerical = (output: string) => /não é uma condição|^Nada mudou na ficha|não está disponível neste turno|aparece na tela dos jogadores/.test(output);
+const isClerical = (output: string) => /não é uma condição|não é item\. Conte|^Nada mudou na ficha|não está disponível neste turno|aparece na tela dos jogadores/.test(output);
 
 /** Ferramentas que já tratam do corpo, do bolso ou da mochila de alguém, ou deixam isso para um dado. */
 const SHEET_TOOLS = new Set(['apply_consequences', 'update_character', 'resolve_hazard', 'resolve_attack', 'trade', 'consume_item', 'request_roll', 'rest']);
@@ -812,6 +812,17 @@ export class AIOrchestrator {
           ledger.status = 'unavailable';
           sceneFacts = undefined;
           return current;
+        }
+        // A cena mandou rolar, mas ninguém abriu a rolagem: sem isto o jogador fica sem botão para apertar.
+        for (const roll of storyMode ? [] : sceneFacts?.rolls ?? []) {
+          const id = heroOf(roll.character);
+          if (!id || this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && heroOf(d.targetCharacterName) === id)) continue;
+          const args = { targetCharacterName: roll.character, reason: roll.reason, attribute: roll.attribute, dc: roll.dc };
+          const opened = await executeGMTool(this.db, this.world, campaignId, 'request_roll', args);
+          if (opened.failed) continue;
+          toolExecutions.push({ toolName: 'request_roll', args, authorized: true, executed: true, committed: true, output: opened.output });
+          toolsExecuted.push('request_roll');
+          toolOutputs.push(opened.output);
         }
         const outcome = await applyNarratedChanges({
           db: this.db,

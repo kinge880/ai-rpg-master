@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
-import { Coins, Dices, EyeOff, Heart, Package, Sparkles, Star, Swords, Volume2 } from 'lucide-react';
+import { Coins, Dices, EyeOff, Heart, Package, Sparkles, Star, Pause, Play, Swords, Volume2 } from 'lucide-react';
+import { isImageLoaded } from '../lib/images';
 import { CoverArt } from '../story/CoverArt';
 
 export const DEGREE: Record<RollDegree, { label: string; className: string }> = {
@@ -19,13 +20,14 @@ const changeIcon = (content: string) => {
   return Sparkles;
 };
 
-/** Ilustração da cena. O desenho da história aparece até a imagem gerada terminar de carregar. */
+/** Ilustração da cena. A imagem anterior (ou o desenho da história) fica embaixo até a nova carregar. */
 const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene }> = ({ title, imageUrl, cover }) => {
-  const [ready, setReady] = useState<string>();
+  const [ready, setReady] = useState(() => (isImageLoaded(imageUrl) ? imageUrl : undefined));
   return (
     <figure className="mb-6">
       <div className="relative aspect-[16/10] overflow-hidden rounded-xl bg-raised sm:aspect-[2/1]">
         <CoverArt scene={cover} className="absolute inset-0 size-full" />
+        {ready && ready !== imageUrl && <img src={ready} alt="" className="absolute inset-0 size-full object-cover" />}
         {imageUrl && (
           <img
             key={imageUrl}
@@ -48,10 +50,11 @@ interface ChronicleProps {
   cover: CoverScene;
   gmTyping?: boolean;
   speakingId?: string | null;
+  paused?: boolean;
   onListen?: (event: GameEvent) => void;
 }
 
-export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, onListen }) => {
+export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
   const firstPaint = useRef(true);
@@ -98,7 +101,7 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
                     className="mt-2 -ml-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium hover:underline"
                     style={{ color: 'var(--story-muted)' }}
                   >
-                    <Volume2 className="size-4" /> {speakingId === ev.id ? 'Parar' : 'Ouvir'}
+                    {speakingId !== ev.id ? <><Volume2 className="size-4" /> Ouvir</> : paused ? <><Play className="size-4" /> Continuar</> : <><Pause className="size-4" /> Pausar</>}
                   </button>
                 )}
               </div>

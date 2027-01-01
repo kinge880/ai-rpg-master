@@ -2,48 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import { AUTO_VOICE, resolveNarrator, type NarratorPersona } from '@rpg/shared';
+import { directNarration, type SceneMood, type SpeakerInfo, type SpeechSegment } from './voiceDirector.js';
 
-export const GEMINI_VOICES = [
-  { id: 'Charon', label: 'Charon (Grave · Narrador de Mistério & Fantasia Sombria)' },
-  { id: 'Orus', label: 'Orus (Madura · Contador de Livros & Crônicas Antigas)' },
-  { id: 'Fenrir', label: 'Fenrir (Dramática · Narrador Épico de Aventura)' },
-  { id: 'Enceladus', label: 'Enceladus (Sussurrada · Suspense & Terror)' },
-  { id: 'Aoede', label: 'Aoede (Feminina · Contadora de Histórias Expressiva)' },
-] as const;
+const GEMINI_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+const EDGE_FALLBACK_VOICE = 'pt-BR-AntonioNeural';
+/** Sem o primeiro som neste prazo, a cena segue com a voz neural gratuita. */
+const GEMINI_FIRST_AUDIO_MS = 3500;
+const EDGE_PARALLEL = 3;
+const KEEP_FILES_MS = 14 * 24 * 60 * 60 * 1000;
 
-export const PT_BR_VOICES = [
-  { id: 'en-US-AndrewMultilingualNeural', label: 'Andrew Multilíngue (Mais Humana · Narrador)' },
-  { id: 'pt-BR-AntonioNeural', label: 'Antônio (Masculina · PT-BR Padrão)' },
-  { id: 'pt-BR-FranciscaNeural', label: 'Francisca (Feminina · PT-BR Expressiva)' },
-] as const;
-
-export const VOICE_STYLES: Record<string, { label: string; prompt: string }> = {
-  mystery: {
-    label: 'Mistério & Suspense',
-    prompt:
-      'Narre em português do Brasil como um mestre de RPG de mesa e narrador profissional de audiolivros de mistério e fantasia sombria. Use voz grave, pausas dramáticas naturais para criar suspense, entonação teatral e atuação expressiva nos diálogos. Leia apenas o texto abaixo:',
-  },
-  audiobook: {
-    label: 'Audiolivro Clássico',
-    prompt:
-      'Narre em português do Brasil como um narrador caloroso e envolvente de contos e livros de fantasia clássica, com ritmo cadenciado, respiração natural e emoção genuína. Leia apenas o texto abaixo:',
-  },
-  epic: {
-    label: 'Aventura Épica',
-    prompt:
-      'Narre em português do Brasil como um narrador épico de cinema e RPG de mesa, com intensidade dramática, ritmo firme e presença marcante. Leia apenas o texto abaixo:',
-  },
-  dark_whisper: {
-    label: 'Sussurro Sombrio',
-    prompt:
-      'Narre em português do Brasil em tom baixo, misterioso e sombrio, com sussurros sutis e suspense crescente, como uma história contada à luz de velas. Leia apenas o texto abaixo:',
-  },
-};
-
-/**
- * Remove markdown formatting and collapse whitespace so the TTS reads naturally.
- */
-export function sanitizeTextForSpeech(text: string): string {
+/** Limpa a marcação e mantém os parágrafos, que viram pausas na fala. */
+export function cleanNarrationText(text: string): string {
   return String(text || '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
@@ -53,232 +23,329 @@ export function sanitizeTextForSpeech(text: string): string {
     .replace(/_([^_]+)_/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[•▪►▸◆◈✦✧🎲⚔️🛡️🔊]/g, '')
-    .replace(/\s+/g, ' ')
+    .replace(/[\p{Extended_Pictographic}\uFE0F•▪►▸◆◈✦✧]/gu, '')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/\s*\n\s*/g, '\n')
     .trim()
-    .slice(0, 1400);
+    .slice(0, 6000);
 }
 
-/**
- * Envolve PCM linear (16-bit) em um header RIFF/WAVE padrão de 44 bytes.
- */
-export function pcmToWav(
-  pcmBuffer: Buffer,
-  sampleRate = 24000,
-  channels = 1,
-  bitsPerSample = 16
-): Buffer {
-  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
-  const blockAlign = (channels * bitsPerSample) / 8;
-  const header = Buffer.alloc(44);
+/** Blocos do áudio transmitido: 1 byte de tipo, 4 bytes de tamanho e o conteúdo. */
+export const FRAME = { pcm: 0, mp3: 1, pause: 2 } as const;
 
-  header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(36 + pcmBuffer.length, 4);
-  header.write('WAVE', 8, 'ascii');
-  header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16); // Subchunk1Size (PCM)
-  header.writeUInt16LE(1, 20); // AudioFormat = 1 (PCM)
-  header.writeUInt16LE(channels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36, 'ascii');
-  header.writeUInt32LE(pcmBuffer.length, 40);
+export function frame(type: number, payload: Buffer): Buffer {
+  const head = Buffer.alloc(5);
+  head.writeUInt8(type, 0);
+  head.writeUInt32LE(payload.length, 1);
+  return Buffer.concat([head, payload]);
+}
 
-  return Buffer.concat([header, pcmBuffer]);
+function pauseFrame(ms: number): Buffer {
+  const b = Buffer.alloc(4);
+  b.writeUInt32LE(ms, 0);
+  return frame(FRAME.pause, b);
+}
+
+export interface NarrationRequest {
+  text: string;
+  provider: 'gemini' | 'edge';
+  geminiKey?: string;
+  style?: string;
+  voiceName?: string;
+  rate?: string;
+  theme?: string;
+  speakers?: SpeakerInfo[];
+  mood?: SceneMood;
+}
+
+/** Motores de fala. Separados para que os testes não dependam da rede. */
+export interface VoiceEngines {
+  gemini(p: { text: string; voice: string; style: string; apiKey: string; signal: AbortSignal }): AsyncIterable<Buffer>;
+  edge(segment: SpeechSegment, signal: AbortSignal): Promise<Buffer>;
+}
+
+/** Uma narração em produção. Quem chega no meio recebe o que já ficou pronto e acompanha o resto. */
+export class NarrationJob {
+  private frames: Buffer[] = [];
+  private waiters: Array<() => void> = [];
+  private settleFirst!: (ok: boolean) => void;
+  private abort = new AbortController();
+  public done = false;
+  public failed = false;
+  /** true quando o primeiro trecho já pode tocar; false se a voz não saiu. */
+  public readonly firstAudio = new Promise<boolean>((resolve) => (this.settleFirst = resolve));
+
+  constructor(public readonly id: string) {}
+
+  get url(): string {
+    return `/api/tts/stream/${this.id}`;
+  }
+
+  get signal(): AbortSignal {
+    return this.abort.signal;
+  }
+
+  push(...frames: Buffer[]): void {
+    this.frames.push(...frames);
+    this.settleFirst(true);
+    this.wake();
+  }
+
+  finish(failed = false): void {
+    this.done = true;
+    this.failed = failed;
+    this.settleFirst(!failed && this.frames.length > 0);
+    this.wake();
+  }
+
+  cancel(): void {
+    this.abort.abort();
+  }
+
+  bytes(): Buffer {
+    return Buffer.concat(this.frames);
+  }
+
+  async *stream(): AsyncGenerator<Buffer> {
+    for (let i = 0; ; ) {
+      if (i < this.frames.length) yield this.frames[i++];
+      else if (this.done) return;
+      else await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+  }
+
+  private wake(): void {
+    for (const w of this.waiters.splice(0)) w();
+  }
+}
+
+const httpError = (status: number, body: string) =>
+  Object.assign(new Error(`Gemini TTS (${status}): ${body.slice(0, 180)}`), { status });
+
+async function* geminiStream(p: Parameters<VoiceEngines['gemini']>[0]): AsyncGenerator<Buffer> {
+  let res: Response | undefined;
+  let lastError: unknown;
+  for (const model of GEMINI_MODELS) {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': p.apiKey },
+      signal: p.signal,
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: p.text, speech_metadata: { style: p.style } }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { voice: p.voice } },
+        },
+      }),
+    });
+    if (res.ok) break;
+    lastError = httpError(res.status, await res.text());
+    res = undefined;
+  }
+  if (!res?.body) throw lastError ?? new Error('Gemini TTS sem resposta');
+
+  const decoder = new TextDecoder();
+  let pending = '';
+  let odd: Buffer = Buffer.alloc(0);
+  for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+    pending += decoder.decode(part, { stream: true });
+    const lines = pending.split(/\r?\n/);
+    pending = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const data = JSON.parse(line.slice(5)) as {
+        candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string } }> } }>;
+      };
+      for (const piece of data.candidates?.[0]?.content?.parts ?? []) {
+        if (!piece.inlineData?.data) continue;
+        let pcm = Buffer.from(piece.inlineData.data, 'base64');
+        if (pcm.subarray(0, 4).toString('latin1') === 'RIFF') pcm = pcm.subarray(44);
+        pcm = Buffer.concat([odd, pcm]);
+        const even = pcm.length - (pcm.length % 2);
+        odd = pcm.subarray(even);
+        if (even > 0) yield pcm.subarray(0, even);
+      }
+    }
+  }
+}
+
+const escapeXml = (s: string) =>
+  s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+const signed = (n: number, unit: string) => `${n >= 0 ? '+' : ''}${Math.round(n)}${unit}`;
+
+async function edgeSpeech(segment: SpeechSegment, signal: AbortSignal): Promise<Buffer> {
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 5000, synthesisTimeoutMs: 8000 });
+  const stop = () => tts.close();
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    await tts.setMetadata(segment.voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(escapeXml(segment.text), {
+      rate: signed(segment.rate, '%'),
+      pitch: signed(segment.pitch, 'Hz'),
+    });
+    const chunks: Buffer[] = [];
+    for await (const chunk of audioStream) chunks.push(Buffer.from(chunk as Buffer));
+    const audio = Buffer.concat(chunks);
+    if (audio.length < 256) throw new Error('Áudio retornado pelo Edge TTS está vazio.');
+    return audio;
+  } finally {
+    signal.removeEventListener('abort', stop);
+    tts.close();
+  }
 }
 
 export class VoiceGenerator {
   private ttsDir: string;
+  private narrationJobs = new Map<string, NarrationJob>();
+  private geminiBlockedUntil = 0;
 
-  constructor(mediaRootDir: string = path.join(process.cwd(), 'data', 'media')) {
+  constructor(
+    mediaRootDir: string = path.join(process.cwd(), 'data', 'media'),
+    private engines: VoiceEngines = { gemini: geminiStream, edge: edgeSpeech }
+  ) {
     this.ttsDir = path.join(mediaRootDir, 'tts');
     fs.mkdirSync(this.ttsDir, { recursive: true });
+    for (const name of fs.readdirSync(this.ttsDir)) {
+      if (!name.endsWith('.voz')) continue;
+      const file = path.join(this.ttsDir, name);
+      if (Date.now() - fs.statSync(file).mtimeMs > KEEP_FILES_MS) fs.rmSync(file, { force: true });
+    }
   }
 
-  public async synthesizeGemini(params: {
-    text: string;
-    apiKey: string;
-    voiceName?: string;
-    style?: string;
-  }): Promise<{ audioUrl: string; cached: boolean; bytes: number; engine: 'gemini' }> {
-    const cleanText = sanitizeTextForSpeech(params.text);
-    if (!cleanText) throw new Error('Texto vazio para narração.');
+  private fileOf(id: string): string {
+    return path.join(this.ttsDir, `${id}.voz`);
+  }
 
-    const voiceName = GEMINI_VOICES.some((v) => v.id === params.voiceName)
-      ? params.voiceName!
-      : 'Charon';
-    const styleKey = params.style && VOICE_STYLES[params.style] ? params.style : 'mystery';
-    const styleInstruction = VOICE_STYLES[styleKey].prompt;
+  /** Narração em andamento ou já guardada. */
+  public get(id: string): NarrationJob | undefined {
+    if (!/^[a-f0-9]{24}$/.test(id)) return undefined;
+    const running = this.narrationJobs.get(id);
+    if (running) return running;
+    if (!fs.existsSync(this.fileOf(id))) return undefined;
+    const job = new NarrationJob(id);
+    job.push(fs.readFileSync(this.fileOf(id)));
+    job.finish();
+    return job;
+  }
 
-    const hash = crypto
+  /** Começa a falar já. O mesmo pedido em andamento é reaproveitado, nunca refeito. */
+  public start(req: NarrationRequest): NarrationJob {
+    const text = cleanNarrationText(req.text);
+    if (!text) throw new Error('Texto vazio para narração.');
+    const narrator = resolveNarrator(req.style, req.theme);
+    const id = crypto
       .createHash('sha256')
-      .update(`gemini|${voiceName}|${styleKey}|${cleanText}`)
+      .update(JSON.stringify([2, text, req.provider, narrator.id, req.voiceName, req.rate, req.mood]))
       .digest('hex')
-      .slice(0, 20);
+      .slice(0, 24);
+    const known = this.get(id);
+    if (known) return known;
 
-    const filename = `${hash}.wav`;
-    const filePath = path.join(this.ttsDir, filename);
+    const job = new NarrationJob(id);
+    this.narrationJobs.set(id, job);
+    this.produce(job, text, narrator, req)
+      .then((complete) => {
+        if (complete) fs.writeFileSync(this.fileOf(id), job.bytes());
+        job.finish();
+      })
+      .catch((err) => {
+        if (!job.signal.aborted) console.warn('[Voz] Narração sem áudio:', err instanceof Error ? err.message : err);
+        job.finish(true);
+      })
+      .finally(() => this.narrationJobs.delete(id));
+    return job;
+  }
 
-    if (fs.existsSync(filePath)) {
-      const stat = fs.statSync(filePath);
-      if (stat.size > 1024) {
-        return { audioUrl: `/media/tts/${filename}`, cached: true, bytes: stat.size, engine: 'gemini' };
-      }
+  /** Devolve false quando a fala saiu incompleta e não deve ser guardada. */
+  private async produce(job: NarrationJob, text: string, narrator: NarratorPersona, req: NarrationRequest): Promise<boolean> {
+    const chosen = req.voiceName && req.voiceName !== AUTO_VOICE ? req.voiceName : undefined;
+    // Nomes do Edge têm o formato "pt-BR-AntonioNeural"; os do Gemini são uma palavra só.
+    const edgeVoice = chosen?.includes('-') ? chosen : undefined;
+    const geminiVoice = chosen && !edgeVoice ? chosen : narrator.gemini.voice;
+
+    if (req.provider === 'gemini' && req.geminiKey && Date.now() >= this.geminiBlockedUntil) {
+      const outcome = await this.speakGemini(job, text, geminiVoice, narrator, req);
+      if (outcome !== 'nothing') return outcome === 'complete';
     }
+    return this.speakEdge(
+      job,
+      directNarration({
+        text,
+        narrator,
+        voice: edgeVoice,
+        rate: Number.parseInt(req.rate ?? '0', 10) || 0,
+        speakers: req.speakers,
+        mood: req.mood,
+      })
+    );
+  }
 
-    const modelsToTry = [
-      'gemini-3.8-flash-lite-tts',
-      'gemini-2.5-flash-preview-tts',
-      'gemini-3.8-flash-tts',
-    ];
+  private async speakGemini(
+    job: NarrationJob,
+    text: string,
+    voice: string,
+    narrator: NarratorPersona,
+    req: NarrationRequest
+  ): Promise<'complete' | 'partial' | 'nothing'> {
+    const tone = req.mood?.combat ? ', urgent and breathless' : (req.mood?.tension ?? 0) >= 4 ? ', tense' : '';
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), GEMINI_FIRST_AUDIO_MS);
+    let spoke = false;
+    try {
+      for await (const pcm of this.engines.gemini({
+        text: text.replace(/\n/g, ' <short pause> '),
+        voice,
+        style: `${narrator.gemini.style}${tone}`,
+        apiKey: req.geminiKey!,
+        signal: AbortSignal.any([job.signal, late.signal]),
+      })) {
+        clearTimeout(timer);
+        spoke = true;
+        job.push(frame(FRAME.pcm, pcm));
+      }
+      return spoke ? 'complete' : 'nothing';
+    } catch (err) {
+      if (job.signal.aborted) throw err;
+      const status = (err as { status?: number }).status;
+      // Cota esgotada ou chave recusada: as próximas cenas não perdem tempo tentando de novo.
+      this.geminiBlockedUntil = Date.now() + (status === 429 ? 10 : status ? 5 : 1) * 60_000;
+      console.warn('[Voz] Gemini indisponível, usando a voz neural gratuita:', err instanceof Error ? err.message : err);
+      return spoke ? 'partial' : 'nothing';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
-    let lastErr = 'Gemini TTS indisponível';
-    for (const model of modelsToTry) {
+  /** Produz os trechos em paralelo e entrega na ordem. */
+  private async speakEdge(job: NarrationJob, segments: SpeechSegment[]): Promise<boolean> {
+    const ready: Array<Promise<Buffer | undefined>> = [];
+    let active = 0;
+    const queue: Array<() => void> = [];
+    const speak = async (segment: SpeechSegment): Promise<Buffer | undefined> => {
+      if (active >= EDGE_PARALLEL) await new Promise<void>((resolve) => queue.push(resolve));
+      active++;
       try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [{ text: `${styleInstruction}\n\n"${cleanText}"` }],
-                },
-              ],
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName },
-                  },
-                },
-              },
-            }),
-          }
-        );
-
-        if (!res.ok) {
-          const errText = await res.text();
-          lastErr = `${model} (${res.status}): ${errText.slice(0, 180)}`;
-          continue;
-        }
-
-        const data = (await res.json()) as {
-          candidates?: Array<{
-            content?: {
-              parts?: Array<{
-                inlineData?: { mimeType?: string; data?: string };
-              }>;
-            };
-          }>;
-        };
-
-        const inline = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
-        if (!inline?.data) {
-          lastErr = `${model}: resposta sem áudio inlineData`;
-          continue;
-        }
-
-        const rawBuf = Buffer.from(inline.data, 'base64');
-        const mime = (inline.mimeType || '').toLowerCase();
-        const rateMatch = mime.match(/rate=(\d+)/);
-        const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-
-        const wavBuf =
-          mime.includes('wav') || rawBuf.subarray(0, 4).toString('ascii') === 'RIFF'
-            ? rawBuf
-            : pcmToWav(rawBuf, sampleRate, 1, 16);
-
-        fs.writeFileSync(filePath, wavBuf);
-        return {
-          audioUrl: `/media/tts/${filename}`,
-          cached: false,
-          bytes: wavBuf.length,
-          engine: 'gemini',
-        };
-      } catch (err) {
-        lastErr = err instanceof Error ? err.message : String(err);
+        if (job.signal.aborted) return undefined;
+        return await this.engines
+          .edge(segment, job.signal)
+          .catch(() => this.engines.edge({ ...segment, voice: EDGE_FALLBACK_VOICE }, job.signal))
+          .catch(() => undefined);
+      } finally {
+        active--;
+        queue.shift()?.();
       }
-    }
-
-    throw new Error(lastErr);
-  }
-
-  public async synthesize(params: {
-    text: string;
-    voiceName?: string;
-    rate?: string;
-    style?: string;
-  }): Promise<{ audioUrl: string; cached: boolean; bytes: number; engine: 'edge' }> {
-    const cleanText = sanitizeTextForSpeech(params.text);
-    if (!cleanText) {
-      throw new Error('Texto vazio para narração.');
-    }
-
-    const voiceName = params.voiceName || 'en-US-AndrewMultilingualNeural';
-    const isDramatic = params.style === 'mystery' || params.style === 'dark_whisper';
-    const rate = params.rate && params.rate !== '+0%' ? params.rate : isDramatic ? '-6%' : '+0%';
-    const pitch = isDramatic ? '-5Hz' : '+0Hz';
-
-    const hash = crypto
-      .createHash('sha256')
-      .update(`edge|${voiceName}|${rate}|${pitch}|${cleanText}`)
-      .digest('hex')
-      .slice(0, 20);
-
-    const filename = `${hash}.mp3`;
-    const filePath = path.join(this.ttsDir, filename);
-
-    if (fs.existsSync(filePath)) {
-      const stat = fs.statSync(filePath);
-      if (stat.size > 512) {
-        return {
-          audioUrl: `/media/tts/${filename}`,
-          cached: true,
-          bytes: stat.size,
-          engine: 'edge',
-        };
-      }
-    }
-
-    const tts = new MsEdgeTTS();
-    await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-
-    const { audioStream } = tts.toStream(cleanText, { rate, pitch });
-    const chunks: Buffer[] = [];
-
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error('Timeout ao gerar áudio Edge TTS'));
-      }, 15000);
-
-      audioStream.on('data', (chunk: Buffer) => {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      });
-      audioStream.on('end', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      audioStream.on('error', (err: unknown) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
-
-    const buffer = Buffer.concat(chunks);
-    if (buffer.length < 256) {
-      throw new Error('Áudio retornado pelo Edge TTS está vazio.');
-    }
-
-    fs.writeFileSync(filePath, buffer);
-    return {
-      audioUrl: `/media/tts/${filename}`,
-      cached: false,
-      bytes: buffer.length,
-      engine: 'edge',
     };
+    for (const segment of segments) ready.push(speak(segment));
+
+    let spoken = 0;
+    for (const [i, segment] of segments.entries()) {
+      const audio = await ready[i];
+      if (job.signal.aborted) throw new Error('Narração cancelada.');
+      if (!audio) continue;
+      spoken++;
+      job.push(frame(FRAME.mp3, audio), pauseFrame(segment.pauseMs));
+    }
+    if (spoken === 0) throw new Error('Nenhum trecho de voz foi gerado.');
+    return spoken === segments.length;
   }
 }

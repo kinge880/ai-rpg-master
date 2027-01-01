@@ -19,6 +19,7 @@ export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = '
    - Use a história e a personalidade de cada personagem para criar ganchos pessoais. Alterne quem recebe o destaque.
    - NPCs falam em discurso direto, com voz própria e um desejo. Eles discordam, pedem, mentem e mudam de ideia.
    - Use um ou dois detalhes sensoriais concretos. Não repita descrições, frases ou perguntas da narração anterior.
+   - Seu texto é lido em voz alta. Escreva para o ouvido: frases de tamanhos variados, falas entre aspas com o nome de quem fala por perto e reticências só no suspense de verdade.
    - Deixe o perigo em aproximação aparecer por sinais, e cobre as consequências pendentes quando fizer sentido.
 
 ## REGRAS DO SISTEMA (D20 SIMPLIFICADO + CRÔNICAS D20 LITE) — ARQUITETURA HÍBRIDA
@@ -47,6 +48,7 @@ export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = '
   - Um perigo em aproximação (\`approachingDanger\`) com relógio de progresso e pistas que permitem aos jogadores antecipar ou impedir o evento.
 - Use \`upsert_npc\` para registrar o que cada NPC sabe (\`knows\`), deseja (\`wants\`) e sua agenda oculta (\`hiddenAgenda\`).
 - Use \`update_world_map\` para manter o mapa da campanha atualizado (locais descobertos vs ocultos).
+- **Ritmo:** chame todas as ferramentas de que precisa em uma única resposta. Se forem só de bastidor (\`update_scene\`, \`update_narrative_plan\`, \`upsert_npc\`, \`update_world_map\`, \`log_journal\`), escreva a narração completa nessa mesma resposta.
 - Sempre que a cena avançar ou mudar de situação, chame \`update_scene\` com 3 NOVAS \`suggestedActions\` curtas específicas para a nova situação (nunca repita sugestões antigas).
 
 ${

@@ -29,6 +29,7 @@ interface SocketAuth {
   campaignId?: string;
   playerToken?: string;
   admin?: boolean;
+  audioOn?: boolean;
   adminToken?: string;
 }
 
@@ -202,7 +203,16 @@ export class RoomManager {
       getCampaignSecrets: (id) => this.db.getCampaignSecrets(id),
       getLastConsistencyReport: (id) => this.ai.getLastConsistencyReport(id),
     });
+    this.ai.setAudioListeners((id) => this.hasAudioListeners(id));
     this.setupListeners();
+  }
+
+  /** Alguém conectado a esta campanha está com o som ligado? */
+  private hasAudioListeners(campaignId: string): boolean {
+    for (const id of this.io.sockets.adapter.rooms.get(`room:${campaignId}`) ?? []) {
+      if (this.io.sockets.sockets.get(id)?.data.audioOn) return true;
+    }
+    return false;
   }
 
   /** Motivo pelo qual o jogador não pode agir ou passar a vez agora, se houver. */
@@ -225,6 +235,10 @@ export class RoomManager {
     this.io.on('connection', (socket: Socket) => {
       const auth = (socket.handshake.auth || {}) as SocketAuth;
       const campaignId = auth.campaignId;
+      socket.data.audioOn = auth.audioOn === true;
+      socket.on('client:audio', (payload?: { enabled?: boolean }) => {
+        socket.data.audioOn = payload?.enabled === true;
+      });
 
       if (!campaignId) {
         socket.emit('error:message', 'ID da campanha não informado.');

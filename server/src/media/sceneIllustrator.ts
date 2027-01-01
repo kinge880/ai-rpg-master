@@ -23,7 +23,7 @@ function lookSource(c: Character): string {
   return [c.race, c.archetype, c.appearance].join('|');
 }
 
-function visibleCondition(c: Character): string {
+export function visibleCondition(c: Character): string {
   if (c.conditions.some((x) => normalizeText(x).startsWith('mort'))) return 'dead, lying on the ground';
   if (c.hpCurrent <= 0) return 'unconscious, lying on the ground';
   return c.hpCurrent <= c.hpMax / 3 ? 'badly wounded' : '';
@@ -183,6 +183,26 @@ export async function buildScenePrompt(
   return { prompt: prompt.slice(0, 1400), seedKey: `${campaignId}:${normalizeText(place)}` };
 }
 
+/** Gera a ilustração sem publicar. `isCurrent` evita gastar geração com uma cena que já passou. */
+export async function renderScene(
+  db: GameDatabase,
+  imageGen: ImageGenerator,
+  campaignId: string,
+  build: () => Promise<{ prompt: string; seedKey: string }>,
+  isCurrent: () => boolean
+): Promise<{ url: string; prompt: string } | undefined> {
+  const cfg = db.getInternalAIConfig();
+  if (cfg.imageProvider === 'off') return undefined;
+  const { prompt, seedKey } = await build();
+  const camp = db.getCampaignById(campaignId);
+  const url = await imageGen.generateSceneImage(prompt, cfg, {
+    style: resolveVisualStyle(camp?.visualStyle, camp?.theme),
+    seedKey,
+    isCurrent,
+  });
+  return url && isCurrent() ? { url, prompt } : undefined;
+}
+
 /**
  * Gera e publica a ilustração. Se outra narração pública chegar antes de a
  * imagem ficar pronta, o resultado é descartado para não ilustrar uma cena antiga.
@@ -194,19 +214,15 @@ export async function illustrateScene(
   build: () => Promise<{ prompt: string; seedKey: string }>,
   onReady?: () => void
 ): Promise<void> {
-  const cfg = db.getInternalAIConfig();
-  if (cfg.imageProvider === 'off') return;
   const narrationId = db.getLatestPublicNarrationId(campaignId);
-  const isCurrent = () => db.getLatestPublicNarrationId(campaignId) === narrationId;
-
-  const { prompt, seedKey } = await build();
-  const camp = db.getCampaignById(campaignId);
-  const url = await imageGen.generateSceneImage(prompt, cfg, {
-    style: resolveVisualStyle(camp?.visualStyle, camp?.theme),
-    seedKey,
-    isCurrent,
-  });
-  if (!url || !isCurrent()) return;
-  db.updateCampaignMeta(campaignId, { sceneImageUrl: url, sceneImagePrompt: prompt });
+  const image = await renderScene(
+    db,
+    imageGen,
+    campaignId,
+    build,
+    () => db.getLatestPublicNarrationId(campaignId) === narrationId
+  );
+  if (!image) return;
+  db.updateCampaignMeta(campaignId, { sceneImageUrl: image.url, sceneImagePrompt: image.prompt });
   onReady?.();
 }

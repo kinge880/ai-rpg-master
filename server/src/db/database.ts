@@ -25,6 +25,7 @@ import type {
   WorldMapState,
   PlayMode,
 } from '@rpg/shared';
+import { AUTO_NARRATOR, AUTO_VOICE } from '@rpg/shared';
 import type { MemoryRetrievalTelemetry } from '../memory/telemetry.js';
 import {
   assertCampaignId,
@@ -196,9 +197,9 @@ export class GameDatabase {
       comfyuiCheckpoint: map.comfyuiCheckpoint || '',
       voiceProvider:
         (map.voiceProvider as VoiceProviderName) || (map.geminiKey ? 'gemini' : 'edge'),
-      voiceName: map.voiceName || (map.geminiKey ? 'Charon' : 'en-US-AndrewMultilingualNeural'),
+      voiceName: map.voiceName || AUTO_VOICE,
       voiceRate: map.voiceRate || '+0%',
-      voiceStyle: map.voiceStyle || 'mystery',
+      voiceStyle: map.voiceStyle || AUTO_NARRATOR,
       showSuggestedActions: map.showSuggestedActions !== 'false',
     };
   }

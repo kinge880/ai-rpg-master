@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import os from 'node:os';
 import QRCode from 'qrcode';
 import type { FastifyInstance } from 'fastify';
@@ -22,6 +23,7 @@ import { WorldManager } from '../world/worldManager.js';
 import { RoomManager } from '../rooms/roomManager.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { illustrateScene } from '../media/sceneIllustrator.js';
+import { narrationRequest } from '../ai/sceneDelivery.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
@@ -829,11 +831,13 @@ export function registerApiRoutes(
   });
 
   // --- Text-to-Speech (Narração por Voz do Mestre) ---
-  const voiceGen = new VoiceGenerator(imageGen?.getMediaDir());
+  // O mesmo gerador do Mestre: um pedido de áudio que já está em produção é acompanhado, não refeito.
+  const voiceGen = ai?.voiceGen ?? new VoiceGenerator(imageGen?.getMediaDir());
 
   fastify.post('/api/tts/speak', async (req, reply) => {
     const body = (req.body || {}) as {
       text?: string;
+      campaignId?: string;
       voiceProvider?: VoiceProviderName;
       voiceName?: string;
       voiceStyle?: string;
@@ -846,54 +850,32 @@ export function registerApiRoutes(
 
     const cfg = db.getInternalAIConfig();
     const provider = body.voiceProvider || cfg.voiceProvider;
-    const style = body.voiceStyle || cfg.voiceStyle || 'mystery';
+    if (provider === 'off') return { ok: false, mode: 'off' };
+    if (provider === 'browser') return { ok: true, mode: 'browser' };
 
-    if (provider === 'off') {
-      return { ok: false, mode: 'off' };
-    }
-    if (provider === 'browser') {
-      return { ok: true, mode: 'browser' };
-    }
-
-    if (provider === 'gemini' && cfg.geminiKey) {
-      try {
-        const result = await voiceGen.synthesizeGemini({
-          text,
-          apiKey: cfg.geminiKey,
-          voiceName: body.voiceName || cfg.voiceName,
-          style,
-        });
-        return {
-          ok: true,
-          mode: 'audio',
-          engine: 'gemini',
-          audioUrl: result.audioUrl,
-          cached: result.cached,
-          bytes: result.bytes,
-        };
-      } catch (err) {
-        console.warn('[TTS] Gemini TTS falhou, tentando Edge TTS:', err);
-      }
-    }
-
+    const scene = body.campaignId ? narrationRequest(db, body.campaignId, text) : undefined;
     try {
-      const result = await voiceGen.synthesize({
+      const job = voiceGen.start({
+        ...scene,
         text,
+        provider,
+        geminiKey: cfg.geminiKey,
         voiceName: body.voiceName || cfg.voiceName,
+        style: body.voiceStyle || cfg.voiceStyle,
         rate: body.rate || cfg.voiceRate,
-        style,
       });
-      return {
-        ok: true,
-        mode: 'audio',
-        engine: 'edge',
-        audioUrl: result.audioUrl,
-        cached: result.cached,
-        bytes: result.bytes,
-      };
-    } catch (err) {
-      console.warn('[TTS] Edge TTS falhou, usando fallback do navegador:', err);
-      return { ok: true, mode: 'browser', fallback: true };
+      return { ok: true, mode: 'audio', audioUrl: job.url };
+    } catch {
+      return reply.code(400).send({ error: 'Não há texto para narrar.' });
     }
+  });
+
+  // Toca enquanto é gerado: o primeiro trecho sai antes de a narração inteira ficar pronta.
+  fastify.get<{ Params: { id: string } }>('/api/tts/stream/:id', async (req, reply) => {
+    const job = voiceGen.get(req.params.id);
+    if (!job || !(await job.firstAudio)) return reply.code(404).send({ error: 'Narração não disponível.' });
+    reply.header('Cache-Control', 'no-store');
+    reply.type('application/octet-stream');
+    return reply.send(Readable.from(job.stream()));
   });
 }

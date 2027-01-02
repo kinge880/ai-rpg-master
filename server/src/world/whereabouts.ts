@@ -7,78 +7,97 @@ import { normalizeText } from '../engine/transactions.js';
 /**
  * Onde cada um está. Sem isto o Mestre só tinha um nome solto de lugar e o texto das últimas cenas, e continuava
  * escrevendo quem já tinha ficado para trás. Serve para qualquer história: nenhum lugar ou pessoa é conhecido aqui.
+ *
+ * Um lugar é o nome exato com que entrou no registro. A IA escolhe um deles ou declara um novo. O servidor nunca
+ * decide que dois nomes parecidos são o mesmo lugar: o topo e o fundo de uma escada dividem quase todas as palavras.
  */
 export interface Whereabouts {
   /** Onde estão os heróis que agem. */
   place: string;
-  /** Por onde já passaram, do mais antigo ao mais novo. */
+  /** Os outros lugares por onde já passaram, do mais antigo ao mais novo. */
   trail: string[];
   /** Quem do mundo está com eles. */
   here: string[];
-  /** Quem ficou em outro lugar: NPC ou herói, e onde. */
+  /** Destes, quem anda junto com o grupo. Os outros ficam quando ele sai. */
+  with?: string[];
+  /** Quem está em outro lugar: NPC ou herói, e onde. */
   away: Record<string, string>;
   /** Cenas seguidas em que o grupo agiu e nada se abriu. */
   still: number;
+  /** Para onde iam quando um dado se abriu no caminho. */
+  heading?: string;
 }
 
-/** Como alguém chegou a estar na cena. */
-export type Presence = { name: string; how: string };
-export const PRESENCE = ['ja_estava_neste_lugar', 'veio_junto_com_o_grupo', 'chegou_agora'] as const;
+/** Quem mudou de lugar na cena, e a frase que mostra isso. */
+export type Move = { name: string; does: string; proof: string };
+export const MOVES = ['passa_a_andar_com_o_grupo', 'chega_ate_o_grupo', 'deixa_de_andar_com_o_grupo', 'vai_embora'] as const;
+export const NEW_PLACE = 'LUGAR NOVO';
 /** Cenas paradas até o Mestre ser avisado, com e sem alguém para conversar. */
 const STILL = { alone: 2, talking: 4 };
+const MAX_PLACES = 10;
 
 const same = (a: string, b: string) => normalizeText(a) === normalizeText(b);
+const words = (s: string) => normalizeText(s).split(' ').filter(Boolean);
 const within = (a: Set<string>, b: Set<string>) => a.size > 0 && [...a].every((w) => b.has(w));
-
-/** Dois nomes que podem ser do mesmo lugar: um diz tudo o que o outro diz. */
-const alike = (a: string, b: string) => same(a, b) || within(contentStems(a), contentStems(b)) || within(contentStems(b), contentStems(a));
 
 export function readWhereabouts(db: GameDatabase, campaignId: string): Whereabouts {
   const saved = db.getCampaignById(campaignId)?.currentScene ?? '';
-  // Mesas antigas guardaram o identificador do mapa no lugar do nome.
-  const now = db.getWorldMap(campaignId).nodes.find((n) => n.id === saved)?.name ?? saved;
+  // Mesas antigas guardaram o identificador do mapa no lugar do nome. O modelo também troca os traços dele.
+  const now = db.getWorldMap(campaignId).nodes.find((n) => same(n.id.replace(/[-_]/g, ' '), saved.replace(/[-_]/g, ' ')))?.name ?? (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(saved) ? saved.replace(/_/g, ' ') : saved);
   const kept = db.getWhereabouts(campaignId);
   // Outro caminho, como o painel do anfitrião, pode ter mudado o lugar.
   if (kept && same(kept.place, now)) return kept;
   const told = db.listStoryEvents(campaignId, 60).filter((e) => e.type === 'narration').map((e) => normalizeText(e.content));
   const seen = told.at(-1) ?? '';
   const npcs = db.listNPCs(campaignId).filter((n) => n.status !== 'dead');
-  // Mesa de antes deste registro: de quem já apareceu, vale o último lugar anotado, se ele é mesmo outro.
-  const elsewhere = kept ? [] : npcs.filter((n) => n.location && now && told.some((s) => s.includes(normalizeText(n.name))) && !alike(n.location, now));
+  // Mesa de antes deste registro: de quem já apareceu, vale o último lugar anotado. Só é o mesmo lugar se for uma parte do nome dele:
+  // um nome que diz mais do que o do lugar atual fala de outro ponto.
+  const elsewhere = kept ? [] : npcs.filter((n) => n.location && now && told.some((s) => s.includes(normalizeText(n.name))) && !within(new Set(words(n.location)), new Set(words(now))));
   const here = npcs.filter((n) => !elsewhere.includes(n) && seen.includes(normalizeText(n.name))).map((n) => n.name);
-  return { place: now, trail: kept ? [...kept.trail, kept.place].slice(-6) : [], here, away: Object.fromEntries(elsewhere.map((n) => [n.name, n.location!])), still: 0 };
+  return { place: now, trail: kept ? [...kept.trail.filter((p) => !same(p, now)), kept.place].slice(-MAX_PLACES) : [], here, away: Object.fromEntries(elsewhere.map((n) => [n.name, n.location!])), still: 0 };
 }
 
-/** O nome do lugar depois da cena. O mesmo lugar dito de outro jeito, ou uma mistura de lugares por onde já passaram, não é um lugar novo. */
-export function placeAfter(w: Whereabouts, said: string | undefined): string {
-  const name = (said ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  if (!name || same(name, w.place)) return w.place;
-  const back = w.trail.find((p) => same(p, name));
-  if (back) return back;
-  const words = contentStems(name);
-  if (words.size === 0 || (within(words, contentStems(w.place)) && within(contentStems(w.place), words))) return w.place;
-  const known = [...w.trail, w.place].map(contentStems);
-  const mixes = known.filter((k) => [...k].some((x) => words.has(x))).length > 1 && within(words, new Set(known.flatMap((k) => [...k])));
-  return mixes ? w.place : name;
+/** Os lugares que a IA pode escolher: onde estão, por onde passaram, onde alguém ficou e o próximo da história. */
+export function placesKnown(w: Whereabouts, map: WorldMapState): string[] {
+  const next = nodeAhead(map);
+  const all = [w.place, ...[...w.trail].reverse(), ...Object.values(w.away), ...(w.heading ? [w.heading] : []), ...(next ? [next.name] : []), ...map.nodes.filter((n) => n.discovered).map((n) => n.name)];
+  return all.filter((p, i) => p && all.findIndex((x) => same(x, p)) === i).slice(0, 12);
 }
 
-/** A posição de todos depois da cena. `present`: undefined quando o Mestre não disse quem está ali. */
-export function afterScene(w: Whereabouts, place: string, present: Presence[] | undefined, apart?: Array<{ who: string; where: string }>): Whereabouts {
+/** O lugar depois da cena. */
+export function placeAfter(w: Whereabouts, known: string[], chosen: string | undefined, fresh: string | undefined): string {
+  const clean = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const pick = clean(chosen);
+  const named = clean(fresh);
+  const exact = (s: string) => known.find((p) => same(p, s));
+  if (!pick || same(pick, NEW_PLACE)) return named && !same(named, NEW_PLACE) ? exact(named) ?? named : w.place;
+  if (exact(pick)) return exact(pick)!;
+  // Escreveu o nome em vez de escolher: um pedaço de um só dos conhecidos é ele, e o resto é um lugar novo.
+  const short = known.filter((p) => within(new Set(words(pick)), new Set(words(p))));
+  return short.length === 1 ? short[0] : pick;
+}
+
+/** A posição de todos depois da cena. Quem não tem um fato que o mova fica onde estava. */
+export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]; met: string[]; apart?: Array<{ who: string; where: string }>; heroes: string[] }): Whereabouts {
   const moved = !same(place, w.place);
-  const away = Object.fromEntries(Object.entries(w.away).filter(([, where]) => !same(where, place)));
-  const came = (name: string) => present?.some((p) => same(p.name, name) && p.how !== PRESENCE[0]);
-  for (const name of Object.keys(away)) if (came(name)) delete away[name];
-  // Andaram, e ninguém disse que esta pessoa veio junto: ela ficou onde estava.
-  if (moved && present) for (const name of w.here) if (!came(name)) away[name] = w.place;
-  for (const a of apart ?? []) if (!same(a.where, place)) away[a.who] = a.where;
+  const does = (name: string, ...what: string[]) => scene.moves.some((m) => same(m.name, name) && what.includes(m.does));
+  const [joins, arrives, stays, leaves] = MOVES;
+  const hero = (name: string) => scene.heroes.some((h) => same(h, name));
+  const follows = [...new Set([...(w.with ?? []), ...scene.moves.filter((m) => m.does === joins).map((m) => m.name)])].filter((n) => !does(n, stays, leaves));
+  const away = Object.fromEntries(Object.entries(w.away).filter(([name, where]) => !same(where, place) && !does(name, joins, arrives) && !(hero(name) && scene.apart)));
+  for (const name of w.here) {
+    if (does(name, leaves)) away[name] = 'outro lugar';
+    else if (moved && !does(name, joins, arrives) && !follows.some((f) => same(f, name))) away[name] = w.place;
+  }
+  for (const a of scene.apart ?? []) if (!same(a.where, place)) away[a.who] = a.where;
   const gone = (name: string) => Object.keys(away).some((n) => same(n, name));
-  const here = [...new Set([...(moved ? [] : w.here), ...(present ?? []).map((p) => p.name)])].filter((n) => !gone(n));
-  return { place, trail: moved ? [...w.trail.filter((p) => !same(p, place)), w.place].slice(-6) : w.trail, here, away, still: w.still };
+  const back = Object.keys(w.away).filter((n) => !hero(n));
+  const here = [...w.here, ...back, ...scene.met].filter((n, i, all) => !gone(n) && all.findIndex((x) => same(x, n)) === i);
+  return { place, trail: (moved ? [...w.trail.filter((p) => !same(p, place)), w.place] : w.trail).filter(Boolean).slice(-MAX_PLACES), here, with: follows.filter((n) => !gone(n)), away, still: w.still };
 }
 
 /** O lugar do mapa que tem este nome. */
-export const nodeAt = (map: WorldMapState, place: string) =>
-  map.nodes.find((n) => same(n.name, place)) ?? map.nodes.find((n) => within(contentStems(n.name), contentStems(place)));
+export const nodeAt = (map: WorldMapState, place: string) => map.nodes.find((n) => same(n.name, place));
 /** O próximo lugar da história que o grupo ainda não viu. */
 export const nodeAhead = (map: WorldMapState) => map.nodes.find((n) => !n.discovered && n.id !== map.partyNodeId);
 
@@ -90,24 +109,32 @@ export function whereLines(w: Whereabouts, map: WorldMapState, called: string[])
   return [
     '[ONDE CADA UM ESTÁ · vale mais que as cenas anteriores]',
     `Os heróis estão em: ${w.place}.`,
-    ...(w.here.length ? [`Com eles: ${w.here.join(', ')}.`] : ['Ninguém está com eles.']),
-    ...Object.entries(w.away).map(([who, where]) => `${who} ficou em ${where}, fora da cena${called.includes(who) ? ': chamaram, e só a voz responde, de lá' : ': não age, não fala e não aparece'}.`),
+    ...(w.heading ? [`Antes do dado, iam para: ${w.heading}.`] : []),
+    ...(w.here.length ? [`No mesmo lugar: ${w.here.map((n) => ((w.with ?? []).includes(n) ? `${n} (anda com o grupo)` : n)).join(', ')}.`] : ['Ninguém mais está com eles.']),
+    ...Object.entries(w.away).map(([who, where]) => `${who} está em ${where}, fora da cena${called.includes(who) ? ': chamaram, e só a voz responde, de lá' : ': não age, não fala e não aparece'}.`),
     ...(next ? [`Adiante na história, ainda não visto pelos jogadores: ${next.name}${next.description ? ` (${next.description})` : ''}.`] : []),
     ...(isStalled(w) ? [`A HISTÓRIA ESTÁ PARADA há ${w.still} cenas: o grupo agiu e nada se abriu. Agora a ação funciona: o que estava fechado cede, alguém novo chega ou a resposta aparece, com nome e forma.`] : []),
   ].join('\n');
 }
 
+/** O texto fala dessa pessoa, pelo nome todo ou por parte dele. O nome de um lugar que leva o nome dela não conta. */
+export function mentions(text: string, name: string, places: string[] = []): boolean {
+  const spots = places.filter((p) => p && !same(p, name)).sort((a, b) => b.length - a.length);
+  const rest = spots.reduce((t, p) => t.split(p).join(' '), text);
+  const parts = words(name).filter((w) => w.length >= 4);
+  // Parte de nome próprio vem com maiúscula: "Brás" é a pessoa, "brasa" e "guarda" não.
+  return same(rest, name) || ` ${normalizeText(rest)} `.includes(` ${normalizeText(name)} `) || (rest.match(/\p{Lu}[\p{L}'-]*/gu) ?? []).some((w) => parts.includes(normalizeText(w)));
+}
+
 /** Frases do texto sobre quem não está ali, com o que continua falando dessa pessoa. */
-export function absentIn(text: string, absent: string[], heroes: string[]): string[] {
-  const marks = absent.map((n) => contentStems(n)).filter((s) => s.size > 0);
-  if (marks.length === 0) return [];
+export function absentIn(text: string, absent: string[], heroes: string[], places: string[] = []): string[] {
+  if (absent.length === 0) return [];
   const firsts = heroes.map((h) => normalizeText(h).split(' ')[0]);
   return text.split('\n').flatMap((line) => {
     let on = false;
     return sentences(line).filter((s) => {
-      const words = contentStems(s);
       const names = normalizeText(s).split(' ').some((w) => firsts.includes(w));
-      if (marks.some((m) => within(m, words))) on = true;
+      if (absent.some((n) => mentions(s, n, places))) on = true;
       else if (names) on = false;
       return on;
     });

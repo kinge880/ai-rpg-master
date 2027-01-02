@@ -6,6 +6,7 @@ import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../server/src/ai/orchestr
 import { parseLedgerNews } from '../server/src/ai/stateLedger.js';
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { repeatedSentences, rulesIn } from '../server/src/ai/sceneBrief.js';
+import { absentIn } from '../server/src/world/whereabouts.js';
 import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
@@ -16,6 +17,8 @@ import { WorldManager } from '../server/src/world/worldManager.js';
 type Tool = [string, Record<string, unknown>];
 type Row = Record<string, unknown>;
 let db: GameDatabase;
+// São mesas inteiras: num PC ocupado passam dos 5 s.
+vi.setConfig({ testTimeout: 30_000 });
 beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
 
@@ -2273,7 +2276,7 @@ describe('Onde cada um está', () => {
   const last = (t: ReturnType<typeof table>) => db.listStoryEvents(t.id, 20).filter((e) => e.type === 'narration').at(-1)!.content;
 
   it('quem desce chega, quem ficou não volta à cena, e os bastidores não trazem o lugar antigo de volta', async () => {
-    let brief: Row = { a_place: 'Fundo da escada azulada', a_present: [], beats: [{ cause: 'Brida', text: 'Brida desce e toca a parede no fim da escada.' }] };
+    let brief: Row = { a_place: 'Fundo da escada azulada', beats: [{ cause: 'Brida', text: 'Brida desce e toca a parede no fim da escada.' }] };
     const t = start(() => brief, () => 'Brida toca a parede de pedra azulada no fim da escada, e o frio sobe pelos dedos.');
     t.act('Brida', 'continuo descendo na direção do som');
     await t.turn();
@@ -2282,7 +2285,7 @@ describe('Onde cada um está', () => {
     expect(where(t).away).toEqual({ 'Dona Cremilda': 'Adega da Dona Cremilda' });
 
     // O Mestre insiste em quem ficou e mistura os dois lugares.
-    brief = { a_place: 'Adega da Dona Cremilda / Fundo da escada azulada', a_present: [{ name: 'Dona Cremilda', how: 'ja_estava_neste_lugar' }], ...stuck, beats: [...stuck.beats, { cause: 'Brida', text: 'A luz do cajado mostra três riscos na parede.' }] };
+    brief = { a_place: 'Fundo da escada azulada', ...stuck, beats: [...stuck.beats, { cause: 'Brida', text: 'A luz do cajado mostra três riscos na parede.' }] };
     t.act('Brida', 'Uso o cajado para iluminar o caminho à frente');
     await t.turn();
     expect(t.told.at(-1)).toContain('três riscos');
@@ -2291,13 +2294,13 @@ describe('Onde cada um está', () => {
   });
 
   it('a frase sobre quem ficou sai do texto, e chamada pelo nome a pessoa responde de longe', async () => {
-    let brief: Row = { a_place: 'Fundo da escada azulada', a_present: [], beats: [{ cause: 'Brida', text: 'Brida chega ao fundo.' }] };
+    let brief: Row = { a_place: 'Fundo da escada azulada', beats: [{ cause: 'Brida', text: 'Brida chega ao fundo.' }] };
     const t = start(() => brief, () => 'Dona Cremilda recua um passo e aperta a vela. Brida ilumina a parede, e três riscos fundos aparecem na pedra azulada, um ao lado do outro.');
     t.act('Brida', 'vamos descer');
     await t.turn();
     expect(last(t)).not.toContain('Cremilda');
     expect(last(t)).toContain('três riscos');
-    brief = { a_place: 'Fundo da escada azulada', a_present: [], beats: [], npcs: [{ name: 'Dona Cremilda', cause: 'Brida', reaction: 'Grita do alto.', says: 'Eu vi uma porta!' }] };
+    brief = { a_place: 'Fundo da escada azulada', beats: [], npcs: [{ name: 'Dona Cremilda', cause: 'Brida', reaction: 'Grita do alto.', says: 'Eu vi uma porta!' }] };
     t.act('Brida', 'Pergunto o que Dona Cremilda viu');
     await t.turn();
     expect(t.told.at(-1)).toContain('Eu vi uma porta');
@@ -2305,24 +2308,24 @@ describe('Onde cada um está', () => {
   });
 
   it('quem vem junto continua na cena, e quem ficou reaparece quando o grupo volta', async () => {
-    let brief: Row = { a_place: 'Fundo da escada azulada', a_present: [{ name: 'Dona Cremilda', how: 'veio_junto_com_o_grupo' }] };
+    let brief: Row = { a_place: 'Fundo da escada azulada', a_moves: [{ name: 'Dona Cremilda', does: 'passa_a_andar_com_o_grupo', proof: 'Dona Cremilda pega a vela e desce atrás de Brida' }], beats: [{ cause: 'mundo', text: 'Dona Cremilda pega a vela e desce atrás de Brida.' }] };
     const t = start(() => brief);
     t.act('Brida', 'descemos todos');
     await t.turn();
     expect(where(t)).toMatchObject({ here: ['Dona Cremilda'], away: {} });
-    brief = { a_place: 'Portaria de Tuco', a_present: [] };
-    t.act('Brida', 'sigo sem ela');
+    brief = { a_place: 'Portaria de Tuco', a_moves: [{ name: 'Dona Cremilda', does: 'deixa_de_andar_com_o_grupo', proof: 'sigo sem Dona Cremilda' }] };
+    t.act('Brida', 'sigo sem Dona Cremilda');
     await t.turn();
     expect(where(t).away).toEqual({ 'Dona Cremilda': 'Fundo da escada azulada' });
     expect(db.getWorldMap(t.id)).toMatchObject({ partyNodeId: 'portaria' });
-    brief = { a_place: 'Fundo da escada azulada', a_present: [{ name: 'Dona Cremilda', how: 'ja_estava_neste_lugar' }] };
+    brief = { a_place: 'Fundo da escada azulada' };
     t.act('Brida', 'volto');
     await t.turn();
     expect(where(t)).toMatchObject({ here: ['Dona Cremilda'], away: {} });
   });
 
   it('história parada avisa o Mestre, e se ele não abre nada o mapa da própria história abre, sem levar ninguém', async () => {
-    const t = start(() => ({ a_place: 'Fundo da escada azulada', a_present: [], beats: [{ cause: 'Brida', text: 'A pedra treme.' }] }));
+    const t = start(() => ({ a_place: 'Fundo da escada azulada', beats: [{ cause: 'Brida', text: 'A pedra treme.' }] }));
     for (const s of ['desço', 'examino a parede', 'bato na parede', 'empurro a parede']) {
       t.act('Brida', s);
       await t.turn();
@@ -2333,13 +2336,107 @@ describe('Onde cada um está', () => {
   });
 
   it('mesa já gravada com o lugar errado se acerta sozinha', async () => {
-    const t = start(() => ({ a_place: 'Portaria de Tuco', a_present: [], ...stuck }));
+    const t = start(() => ({ a_place: 'Portaria de Tuco', ...stuck }));
     db.updateCampaignMeta(t.id, { currentScene: 'portaria' });
     t.act('Brida', 'lanço mísseis mágicos na parede');
     await t.turn();
     expect(db.getCampaignById(t.id)!.currentScene).toBe('Portaria de Tuco');
     expect(where(t).away).toHaveProperty('Dona Cremilda');
     expect(t.told.at(-1)).not.toContain('Você desce');
+  });
+
+  it('os dados reais da mesa do bruno: o topo não é a escada, e lembrança da IA não traz ninguém de volta', async () => {
+    const said = 'Dona Cremilda segura a vela. "Eu não desço", afirma. "Você desce?"';
+    const moves = [
+      { name: 'Dona Cremilda', does: 'passa_a_andar_com_o_grupo', proof: 'Dona Cremilda recua um passo e segura a vela' },
+      { name: 'Dona Cremilda', does: 'chega_ate_o_grupo', proof: 'Ela segue o grupo' },
+    ];
+    let place = 'Escada de pedra azulada';
+    let fresh: string | undefined;
+    let n = 0;
+    const t = start(() => ({ ...stuck, a_place: place, a_new_place: fresh, a_moves: n++ % 2 ? moves : [] }), () => said + ' Brida encosta a mão na parede azulada, e a marca funda de um portão aparece na pedra, com um vão estreito ao lado.');
+    t.world.updateWorldMap({ campaignId: t.id, addOrUpdateNodes: [{ id: 'escada-pedra-azulada', name: 'Escada de pedra azulada', type: 'landmark', x: 300, y: 300, discovered: true, description: '' }] });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Dona Cremilda', role: 'taverneira', publicSummary: '', location: 'topo da escada de pedra azulada' });
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Dona Cremilda recua um passo e segura a vela. "Eu não desço. Você desce?"' });
+    db.updateCampaignMeta(t.id, { currentScene: 'escada_pedra_azulada' });
+    for (const s of ['Descer a escada', 'Usar o cajado para iluminar o caminho à frente', 'lanço misseis magicos na pareded', 'examino a parede']) {
+      t.act('Brida', s);
+      await t.turn();
+      expect(last(t), s).not.toMatch(/Cremilda|Você desce/);
+      expect(where(t).away, s).toEqual({ 'Dona Cremilda': 'topo da escada de pedra azulada' });
+    }
+    [place, fresh] = ['LUGAR NOVO', 'Vão estreito atrás da marca na parede azulada'];
+    t.act('Brida', 'entro no vão');
+    await t.turn();
+    expect(db.getCampaignById(t.id)!.currentScene).toBe(fresh);
+    expect(where(t)).toMatchObject({ here: [], away: { 'Dona Cremilda': 'topo da escada de pedra azulada' } });
+    // Voltar até ela é escolher o lugar onde ela ficou.
+    [place, fresh] = ['topo da escada de pedra azulada', undefined];
+    t.act('Brida', 'subo de volta');
+    await t.turn();
+    expect(where(t)).toMatchObject({ here: ['Dona Cremilda'], away: {} });
+    expect(last(t)).toContain('Cremilda');
+  });
+
+  it('voltar a um lugar de nome curto é voltar, mesmo que o nome esteja dentro de outro', async () => {
+    let brief: Row = { a_place: 'LUGAR NOVO', a_new_place: 'Farol de Sal-Gema, escada do cais' };
+    const t = table({ brief: () => brief });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Iracema', role: 'dona do armazém', publicSummary: '', location: 'Cais de Sal-Gema' });
+    db.updateCampaignMeta(t.id, { currentScene: 'Cais de Sal-Gema' });
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Iracema fecha a lanterna.' });
+    t.act('Brida', 'subo o farol');
+    await t.turn();
+    expect(where(t).away).toEqual({ Iracema: 'Cais de Sal-Gema' });
+    brief = { a_place: 'Cais de Sal-Gema' };
+    t.act('Brida', 'Volto ao cais para falar com Iracema');
+    await t.turn();
+    expect(db.getCampaignById(t.id)!.currentScene).toBe('Cais de Sal-Gema');
+    expect(where(t)).toMatchObject({ here: ['Iracema'], away: {} });
+  });
+
+  it('subir até quem ficou é encontrá-la, e quem é do lugar de baixo fica lá', async () => {
+    let brief: Row = { a_place: 'Portaria de Tuco', npcs: [{ name: 'Tuco', cause: 'mundo', reaction: 'Ajeita o chapéu.', says: 'Tem hora marcada?' }] };
+    const t = start(() => brief, () => (brief.a_place === 'Portaria de Tuco' ? 'Tuco ajeita o chapéu atrás do balcão de pedra e olha para Brida.' : 'Brida sobe a escada inteira e encontra Dona Cremilda com a vela na mão, pálida de susto.'));
+    npc(t, 'Dona Cremilda', 'topo da escada de pedra azulada');
+    npc(t, 'Tuco', '');
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Dona Cremilda segura a vela no alto.' });
+    t.act('Brida', 'desço até o balcão');
+    await t.turn();
+    expect(where(t)).toMatchObject({ here: ['Tuco'], away: { 'Dona Cremilda': 'topo da escada de pedra azulada' } });
+    brief = { a_place: 'Adega da Dona Cremilda', npcs: [{ name: 'Dona Cremilda', cause: 'Brida', reaction: 'Larga a vela e abraça Brida.', says: 'Você voltou!' }, { name: 'Tuco', cause: 'mundo', reaction: 'Ajeita o chapéu de novo.', says: 'Assine aqui.' }] };
+    t.act('Brida', 'subo de volta até a Dona Cremilda');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: 'Adega da Dona Cremilda', here: ['Dona Cremilda'], away: { Tuco: 'Portaria de Tuco' } });
+    expect(t.told.at(-1)).toContain('Você voltou!');
+    expect(t.told.at(-1)).not.toContain('Assine aqui');
+    expect(last(t)).toContain('encontra Dona Cremilda');
+  });
+
+  it('parte do nome também é a pessoa, e o lugar que leva o nome dela não', () => {
+    db = new GameDatabase(':memory:');
+    const out = (text: string, who = 'Dona Cremilda') => absentIn(text, [who], ['Brida'], ['Adega da Dona Cremilda']);
+    expect(out('Cremilda recua um passo.')).toHaveLength(1);
+    expect(out('Brida sente o cheiro da Adega da Dona Cremilda.')).toEqual([]);
+    expect(out('Brida guarda a espada e sopra a brasa.', 'Guarda Brás')).toEqual([]);
+  });
+
+  it('o dado segura o passo, e o caminho que se abriu não se perde', async () => {
+    let brief: Row = { a_place: 'Portaria de Tuco' };
+    let rules: Tool[] = [['request_roll', { targetCharacterName: 'Brida', reason: 'Passar pelo vão', attribute: 'DES', dc: 12 }]];
+    const t = table({ brief: () => brief, rules: () => rules });
+    db.updateCampaignMeta(t.id, { currentScene: 'Adega da Dona Cremilda' });
+    places(t);
+    t.act('Brida', 'atravesso o vão apertado');
+    await t.turn();
+    expect(t.pending()).toHaveLength(1);
+    expect(db.getCampaignById(t.id)!.currentScene).toBe('Adega da Dona Cremilda');
+    expect(where(t).heading).toBe('Portaria de Tuco');
+    [rules, brief] = [[], { a_place: 'Portaria de Tuco' }];
+    for (const r of t.pending()) db.saveDiceRequest({ ...r, resolved: true });
+    db.addEvent({ campaignId: t.id, type: 'roll_result', visibility: 'public', actorName: 'Brida', content: 'Brida rolou.', metadata: { degree: 'success', reason: 'Passar pelo vão' } });
+    await t.turn();
+    expect(db.getCampaignById(t.id)!.currentScene).toBe('Portaria de Tuco');
+    expect(where(t).heading).toBeUndefined();
   });
 });
 

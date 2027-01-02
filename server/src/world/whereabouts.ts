@@ -74,6 +74,45 @@ export function placesKnown(w: Whereabouts, map: WorldMapState): string[] {
   return all.map(unlabeled).filter((p, i, list) => p && list.findIndex((x) => same(x, p)) === i).slice(0, 12);
 }
 
+/** Uma fala que cita outro lugar conhecido. O Mestre diz se a pessoa chegou lá antes de escrever a cena, e essa resposta vale para o texto e para o registro. */
+export interface Trip {
+  key: string;
+  who: string;
+  said: string;
+  options: string[];
+}
+const STAYS = 'nao_foi';
+const BLOCKED = 'algo_impediu';
+export function tripsIn(w: Whereabouts, known: string[], speeches: Array<{ who: string; text: string }>): Trip[] {
+  const current = contentStems(w.place);
+  return speeches
+    .map(({ who, text }) => {
+      const said = contentStems(text);
+      const own = contentStems(speeches.map((s) => s.who).join(' '));
+      return { who, said: text.replace(/\s+/g, ' ').trim().slice(0, 200), options: known.filter((p) => !same(p, w.place) && [...contentStems(p)].some((x) => said.has(x) && !current.has(x) && !own.has(x))) };
+    })
+    .filter((t) => t.options.length > 0)
+    .map((t, i) => ({ key: `a_goes_${i + 1}`, ...t }));
+}
+export const tripFields = (trips: Trip[]): Record<string, unknown> =>
+  Object.fromEntries(
+    trips.map((t) => [
+      t.key,
+      {
+        type: 'string',
+        enum: [...t.options, BLOCKED, STAYS],
+        description: `${t.who} disse: "${t.said}". Aonde ${t.who} chega nesta cena? O lugar, se a fala é ir ou voltar para lá: a cena inteira já se passa nele. ${BLOCKED}: beats mostra o obstáculo no caminho. ${STAYS}: só falou dele ou olhou para ele.`,
+      },
+    ])
+  );
+/** Aonde cada um chegou. Sem lugar: ficou, por vontade ou por um obstáculo. Quem o Mestre não respondeu não aparece. */
+export const readTrips = (trips: Trip[], goes: Record<string, string> = {}): Array<Trip & { to?: string }> =>
+  trips.flatMap((t) => {
+    const said = goes[t.key];
+    const to = t.options.find((p) => said && same(p, said));
+    return to ? [{ ...t, to }] : said === STAYS || said === BLOCKED ? [t] : [];
+  });
+
 /** O lugar depois da cena. */
 export function placeAfter(w: Whereabouts, known: string[], chosen: string | undefined, fresh: string | undefined): string {
   const clean = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);

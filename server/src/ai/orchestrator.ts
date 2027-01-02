@@ -9,14 +9,14 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readWhereabouts, same as samePlace, whereLines } from '../world/whereabouts.js';
+import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readTrips, readWhereabouts, same as samePlace, tripFields, tripsIn, whereLines } from '../world/whereabouts.js';
 import { readChange } from '../engine/consequences.js';
 import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withCreatures, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { CHAPTER_SYSTEM_PROMPT, NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
 import { isTold, readTries, storyTries, toldLines, tryFields, type StoryOutcome } from './storyWeight.js';
-import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, DIRECT_STORY, withPrices, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
+import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, inWords, repeatedSentences, rulesIn, DIRECT_NOW, DIRECT_STORY, withPrices, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
 import { applyPathAnswer, rememberChapter, unwrittenChapter, pathBrief, pathQuestion, pathSchema, sceneHappened } from '../world/storyPath.js';
@@ -830,10 +830,12 @@ export class AIOrchestrator {
     const memoryRequest = { model: cfg.fastModel || model, messages: buildMemoryMessages(declared, camp?.currentScene || ''), tools: [MEMORY_TOOL], toolChoice: MEMORY_TOOL.name, temperature: 0 };
     /** Sem vaga antes da cena, a leitura fica para depois dela: o que o jogador contou ainda vira fato. */
     let unread = false;
+    /** A leitura das lembranças já chegou. */
+    let heardPast = false;
     const recalling: Promise<void> =
       ledgerEnabled && declared.length > 0 && !this.db.getCombat(campaignId)?.active
         ? askOnce('lembranca', { ...memoryRequest, maxKeys: 2 }, 15000, 1)
-            .then((res) => void (recalled = parseMemories(res, declared, this.db.listCharacters(campaignId))))
+            .then((res) => void ([recalled, heardPast] = [parseMemories(res, declared, this.db.listCharacters(campaignId)), true]))
             .catch(() => void (unread = true))
         : Promise.resolve();
     const recall = (ms: number) => Promise.race([recalling, new Promise<void>((r) => setTimeout(r, ms).unref())]);
@@ -849,7 +851,11 @@ export class AIOrchestrator {
     const heroWords = contentStems(this.db.listCharacters(campaignId).map((c) => c.name).join(' '));
     const called_ = Object.keys(where.away).filter((n) => [...contentStems(n)].some((w) => spokenNow.has(w) && !heroWords.has(w)));
     const ruleNames = turnTools.map((t) => t.name);
-    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...tryFields(tries) });
+    // Em luta, a distância é do mapa tático.
+    const trips = audience.mode === 'public' && !this.db.getCombat(campaignId)?.active
+      ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })))
+      : [];
+    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...tryFields(tries) }, tripFields(trips));
     const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
     if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
@@ -1857,7 +1863,11 @@ export class AIOrchestrator {
       const going = audience.mode === 'public' ? placeAfter(where, placesKnown(where, map), brief?.place, brief?.newPlace) : where.place;
       const choices = placesKnown(where, map);
       const safe = findLeaks(going, secrets, known).length > 0 && !nodeAt(map, going) ? where.place : going;
-      const walkers = (rulings ?? []).filter((r) => r.goes);
+      /** O Mestre respondeu aonde cada um chegou: essa resposta é a única que vale para quem ele respondeu. */
+      const went = readTrips(trips, brief?.goes);
+      const reachedBy = went.filter((t) => t.to);
+      const goal = reachedBy.length > 0 && reachedBy.every((t) => samePlace(t.to!, reachedBy[0].to!)) ? reachedBy[0].to : undefined;
+      const walkers = (rulings ?? []).filter((r) => r.goes && !went.some((t) => heroOf(t.who) === heroOf(r.character)));
       /** O que só este lugar tem no nome, e não o lugar atual. */
       const mark = (p: string) => [...contentStems(p)].filter((w) => !contentStems(where.place).has(w));
       const heroBeats = (hero: string) => (brief?.beats ?? []).filter((_, i) => heroOf(brief?.causes?.[i]) === heroOf(hero)).join(' ');
@@ -1866,7 +1876,9 @@ export class AIOrchestrator {
       // O jogador disse aonde ia, e o árbitro leu que foi: a IA só esqueceu de mudar o lugar. E quem ficou golpeando não voltou a um lugar antigo.
       // Quem só examina continua onde está, a não ser que tenha dito que ia para lá.
       const onlySeeks = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && (r.seeks || r.strikes))) && !roundActions.some((e) => mark(safe).some((x) => contentStems(e.content).has(x)));
-      const target = onlySeeks ? where.place : headed.length === 1 ? headed[0] : onlyStrikes && where.trail.includes(safe) ? where.place : safe;
+      /** Ninguém foi, e ainda assim o Mestre mudou para o lugar citado. */
+      const stayed = went.length > 0 && went.length === trips.length && reachedBy.length === 0 && went.some((t) => t.options.some((p) => samePlace(p, safe)));
+      const target = goal ? goal : stayed ? where.place : onlySeeks ? where.place : headed.length === 1 ? headed[0] : onlyStrikes && where.trail.includes(safe) ? where.place : safe;
       // O Mestre trocou a ação por um passeio: o que o jogador escreveu é o que acontece.
       const swapped = target !== safe && onlyStrikes ? roundActions.filter((e) => { const did = contentStems(heroBeats(e.actorName ?? '')); return ![...contentStems(e.content)].some((w) => did.has(w)); }) : [];
       const place = open ? where.place : target;
@@ -1900,6 +1912,22 @@ export class AIOrchestrator {
         plan.brief = { ...plan.brief, beats: [...swapped.map((e) => `${e.actorName}: ${e.content}`), ...kept.map((x) => x.text)], causes: [...swapped.map((e) => e.actorName ?? ''), ...kept.map((x) => x.cause)], hook: '' };
         trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro trocou a ação de ${swapped.map((e) => e.actorName).join(', ')}: vale a fala do jogador.`] });
       }
+      // Chegaram, e o roteiro continuou no lugar de partida: a cena passa a ser a da chegada, para o texto e o registro dizerem o mesmo.
+      const travelers = open || target === safe || samePlace(target, where.place) ? [] : roundActions.map((e) => e.actorName ?? '').filter((n, i, all) => all.indexOf(n) === i && (reachedBy.some((t) => t.who === n) || walkers.some((r) => heroOf(r.character) === heroOf(n))));
+      const astray = travelers.filter((n) => !mark(target).some((w) => contentStems(heroBeats(n)).has(w)));
+      if (astray.length > 0) {
+        const others = plan.brief.beats.map((text, i) => ({ text, cause: plan.brief.causes?.[i] ?? '' })).filter((x) => heroOf(x.cause) && !astray.some((n) => heroOf(n) === heroOf(x.cause)));
+        const arrival = `${astray.join(' e ')} ${astray.length > 1 ? 'chegam' : 'chega'} a outro lugar: ${target}${stands.here.length > 0 ? `. Ali ${stands.here.length > 1 ? 'estão' : 'está'} ${stands.here.join(' e ')}` : ''}`;
+        plan.brief = {
+          ...plan.brief,
+          beats: [...astray.map((n) => `${n}: ${speechOf(n)}`), arrival, ...others.map((x) => x.text)],
+          causes: [...astray, astray[0], ...others.map((x) => x.cause)],
+          npcs: plan.brief.npcs.filter((n) => stands.here.some((h) => asNpc(n.name).includes(h))),
+          hook: '',
+        };
+        trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro ficou no lugar de partida: a cena passa a ser a chegada de ${astray.join(', ')} a ${target}.`] });
+      }
+      if (trips.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: trips.map((t) => `Aonde ${t.who} foi: ${brief?.goes?.[t.key] || 'sem resposta do Mestre'}.`) });
       brief = dropAbsent(plan.brief, absent, characters.map((c) => c.name), placesKnown(where, map));
       if (audience.mode === 'public' && waiting.length === 0 && roundActions.length + decided.tries.length > 0) {
         const reached = place !== where.place;
@@ -1940,6 +1968,7 @@ export class AIOrchestrator {
       const past = settleAnswers({
         answers: (brief.answers ?? []).map((a) => ({ ...a, who: heroName(a.who) })),
         asks: recalled.asks,
+        unread: !heardPast,
         speeches: [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && !waiting.includes(n) && !unreal.has(n)).map((who) => ({ who, text: speechOf(who) })),
         facts: factsFor(this.db.getWorldFacts(campaignId), factOwnerOf(audience)),
         known: [...known, ...compiled.record],
@@ -1962,6 +1991,8 @@ export class AIOrchestrator {
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
       script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...held.flatMap((h) => effectsOf(h.args).filter(isLoss).map((e) => `${h.hero} oferece ${e.what === 'gold' ? `${e.amount} moedas` : e.name}${noDeal ? `. A outra pessoa não pega nada: tudo continua na mão de ${h.hero}` : `. Se a outra pessoa não aceitar, isso continua na mão de ${h.hero}. Se aceitar e foi por uma resposta, a resposta aparece na cena`}`)), ...(noDeal && held.length === 0 ? (rulings ?? []).filter((r) => r.goldSpent > 0 || r.offersItem).map((r) => heroName(r.character)) : []).map((n) => `As moedas de ${n} continuam com ${n}`), ...sure, ...unhurt(), ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0, blows.length > 0 && waiting.length === 0) }];
       shownBefore.push(...instructionsIn(script[0].content));
+      // O registro de um golpe é para o Mestre saber, não para a mesa ler.
+      shownBefore.push(...rollsSince(this.db, campaignId, factOwnerOf(audience)).filter((e) => e.metadata?.attack).map((e) => e.content), ...[...struck, ...toolExecutions.filter((t) => t.toolName === 'resolve_attack' && t.committed)].map((t) => inWords(t.output)));
       // A imagem parte do que foi decidido: esperar o texto só a atrasaria.
       delivery.sketch([...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), ...tries, brief.hook].filter(Boolean).join('\n'));
       const after = this.db.getLatestPublicNarrationId(campaignId) ?? undefined;

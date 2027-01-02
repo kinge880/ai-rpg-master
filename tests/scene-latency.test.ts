@@ -45,7 +45,8 @@ function table(reply: (stage: Stage, nth: number) => Reply = () => ({}), provide
       if (stage === 'narracao') return { ...base, toolCalls: [], text: r.text ?? 'Kael empurra a porta e ela cede com um gemido. Lá dentro, algo se arrasta no escuro.' };
       if (stage === 'sugestoes') return { ...base, toolCalls: [], text: '["Recuar", "Gritar", "Acender a tocha"]' };
       if (stage === 'direcao') return { ...base, toolCalls: [...(r.tools ?? []), ...(r.args?.noScript ? [] : [['direct_scene', { ...SCRIPT, ...r.args }] as const])].map(([name, a], i) => ({ id: `d${i}`, name, arguments: a })) };
-      const args = { ...(stage === 'direct_scene' ? SCRIPT : { changes: [], actors: [], rolls: [] }), ...r.args };
+      // Salvo ordem em contrário, toda oferta é aceita.
+      const args = { ...(req.toolChoice === 'judge_offers' ? { offers: [{ a_character: 'Kael', b_reply: '', c_result: 'aceita', d_gets: '' }] } : {}), ...(stage === 'direct_scene' ? SCRIPT : { changes: [], actors: [], rolls: [] }), ...r.args };
       return { ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] };
     },
   });
@@ -237,7 +238,7 @@ describe('Ficha, dado e texto saem da mesma decisão', () => {
   it('as ferramentas que vêm dentro do roteiro passam pelo servidor como qualquer outra', async () => {
     const { t, told } = await play([], (s) => (s === 'judge_actions' ? { args: { actions: [] } } : {}));
     expect(told).toContain('A grade se abre');
-    const inside = table((s) => (s === 'direcao' ? { args: { ...plan, a_rules: [{ tool: 'apply_consequences', args: { cause: 'corda', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] } }, { tool: 'request_roll', args: JSON.stringify(ROLL[1]) }, { tool: 'update_narrative_plan', args: { worldBible: 'outro' } }] } } : {}));
+    const inside = table((s) => (s === 'direcao' ? { args: { ...plan, a_rules: [{ tool: 'apply_consequences', args: { cause: 'corda', effects: [{ who: 'Kael', what: 'gold', change: 'gain', amount: 2 }] } }, { tool: 'request_roll', args: JSON.stringify(ROLL[1]) }, { tool: 'update_narrative_plan', args: { worldBible: 'outro' } }] } } : {}));
     await inside.act('Puxo a corda');
     await inside.ai.backstageDone(inside.id);
     expect(inside.trace().tools.map((x) => [x.name, x.committed])).toEqual([['apply_consequences', true], ['request_roll', true]]);

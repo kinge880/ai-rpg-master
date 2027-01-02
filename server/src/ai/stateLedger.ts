@@ -476,6 +476,12 @@ export async function applyNarratedChanges(params: {
   fight?: boolean;
   /** A cena já foi lida: só se acerta o que mudou de mãos ou feriu. */
   late?: boolean;
+  /** O dado desta pessoa já cobrou o preço, ou ainda vai cobrar: o texto não fere por cima. */
+  spared?: (hero: string) => boolean;
+  /** A ação não era perigosa: um susto custa pouco. */
+  mild?: (hero: string) => boolean;
+  /** Quantas moedas o jogador disse que pagava. */
+  offered?: (hero: string) => number | undefined;
 }): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
   const { db, world, campaignId, narration } = params;
   const applied: ToolExecutionRecord[] = [];
@@ -551,6 +557,7 @@ export async function applyNarratedChanges(params: {
       if (mark === 'refused') mismatches.push(refusedText);
       return !mark;
     };
+    if (change.amount === undefined && ['gold_spend', 'give', 'purchase'].includes(change.kind) && (change.kind !== 'give' || !change.item)) change.amount = params.offered?.(char.name) || undefined;
     const quantity = change.quantity ? Math.max(1, Math.round(change.quantity)) : 1;
     const item = change.item;
     const itemKey = normalizeText(item ?? '');
@@ -562,6 +569,7 @@ export async function applyNarratedChanges(params: {
         // Ninguém se fere com o próprio golpe: quem bateu foi anotado no lugar de quem apanhou.
         const hitter = change.hitBy ? world.findCharacter(campaignId, change.hitBy) : undefined;
         if (hitter?.id === char.id) break;
+        if (change.kind === 'damage' && params.spared?.(char.name)) break;
         if (fight && change.kind === 'damage' && !lookup(marks, char.name, 'damage')) {
           // Em cena de luta, ler quem bateu em quem é incerto demais para mexer na ficha: o combate e o Mestre já registraram.
           const foe = change.hitBy ? findByName(db.getTacticalMap(campaignId)?.tokens ?? [], change.hitBy) : undefined;
@@ -580,7 +588,7 @@ export async function applyNarratedChanges(params: {
             await run('resolve_hazard', {
               characterName: char.name,
               hazardType: 'other',
-              severity: change.kind === 'death' ? 'severe' : change.severity,
+              severity: change.kind === 'death' ? 'severe' : params.mild?.(char.name) ? 'minor' : change.severity,
               reason: change.evidence.slice(0, 120),
             });
           }

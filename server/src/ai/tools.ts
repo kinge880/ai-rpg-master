@@ -394,6 +394,7 @@ const ALL_TOOLS: AIToolDefinition[] = [
           items: { type: 'string' },
           description: 'Títulos dos perigos que o grupo resolveu de vez. Um perigo trocado sem ser resolvido segue avançando longe do grupo.',
         },
+        endedItems: { type: 'array', items: { type: 'string' }, description: 'Ameaças, mentiras, mistérios e consequências do plano que acabaram, com o texto igual ao do plano. Nas outras listas, só o que é novo: o que já está no plano continua.' },
         pendingConsequences: { type: 'array', items: { type: 'string' } },
         openMysteries: { type: 'array', items: { type: 'string' } },
         discoveredClues: { type: 'array', items: { type: 'string' } },
@@ -900,6 +901,7 @@ async function runGMTool(
       const plan = world.updateNarrativePlan(campaignId, {
         ...readPlan(args),
         resolvedThreats: Array.isArray(args.resolvedThreats) ? args.resolvedThreats.map(String) : undefined,
+        endedItems: Array.isArray(args.endedItems) ? args.endedItems.map(String) : undefined,
       });
       return {
         output: `Plano secreto atualizado (local: ${plan.sceneLocation}, ameaças: ${plan.hiddenThreats.length}).`,

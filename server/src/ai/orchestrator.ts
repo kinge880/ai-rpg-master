@@ -2638,7 +2638,12 @@ export class AIOrchestrator {
     const cfg = this.db.getInternalAIConfig();
     const { provider, providerName } = this.resolveProvider();
     const model = cfg.fastModel || cfg.masterModel || 'gemini-3.5-flash-lite';
-    const recent = this.db.listStoryEvents(campaignId, 30).filter((e) => e.visibility === 'public');
+    // Tudo o que veio depois do último resumo: com muitos dados e avisos no meio, uma janela fixa deixava cenas sem resumo nenhum.
+    const last = this.db.listMemorySummaries(campaignId, 1)[0];
+    const story = this.db.listStoryEvents(campaignId, 200);
+    // O que aconteceu enquanto o último resumo era escrito não está nele: a conta parte do último evento que ele leu.
+    const read = story.findIndex((e) => e.id === last?.upToEventId);
+    const recent = story.slice(read + 1).filter((e) => e.visibility === 'public' && (read >= 0 || !last || e.createdAt > last.createdAt)).slice(-60);
     if (recent.length < 4) return;
 
     const started = Date.now();
@@ -2649,7 +2654,7 @@ export class AIOrchestrator {
           { role: 'system', content: SUMMARIZER_SYSTEM_PROMPT },
           {
             role: 'user',
-            content: recent.map((e) => `[${e.actorName || e.type}]: ${e.content}`).join('\n'),
+            content: `${last ? `ATÉ AQUI, só para você entender quem é quem. Não repita:\n${last.summary}\n\nEVENTOS A RESUMIR:\n` : ''}${recent.map((e) => `[${e.actorName || e.type}]: ${e.content}`).join('\n')}`,
           },
         ],
         temperature: 0.3,

@@ -9,7 +9,7 @@ import { GM_TOOLS } from '../ai/tools.js';
 import type { GameDatabase } from '../db/database.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
-import { contentStems, contentWords, excerpt } from '../ai/lexicon.js';
+import { closeness, contentStems, contentWords, excerpt } from '../ai/lexicon.js';
 import { compileNarrationContext, publicKnowledge } from './narrationContext.js';
 import { factsAbout, factsFor, MASTER_FACT_CHARS, worldFactLines } from '../world/worldFacts.js';
 import { readWhereabouts } from '../world/whereabouts.js';
@@ -143,7 +143,7 @@ export function compileGMContext(
   const worldMap = db.getWorldMap(campaignId);
   const combat = db.getCombat(campaignId);
   const tacticalMap = db.getTacticalMap(campaignId);
-  const summaries = db.listMemorySummaries(campaignId, 3);
+  const allSummaries = db.listMemorySummaries(campaignId, 200);
   // listEvents retorna em ordem cronológica crescente (mais antigo -> mais novo)
   // Só ações e falas contam para o limite: registros de dados e de ficha não empurram a história para fora.
   const window = db.listStoryEvents(campaignId, recentLimit * 6).filter((e) => e.metadata?.card !== 'recap');
@@ -190,6 +190,9 @@ export function compileGMContext(
   // Nível 2: Recuperação FTS5 + 1-hop apenas sobre histórico relevante e autorizado para a audiência
   const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience, spoken);
   const asked = spoken.join(' ') || ftsSourceText;
+  // Os três últimos resumos contam o presente. Dos mais antigos, entram os que falam do que foi dito agora.
+  const older = allSummaries.slice(0, -3).map((s) => ({ s, near: closeness(asked, s.summary) })).filter((x) => x.near > 0).sort((a, b) => b.near - a.near).slice(0, 2).map((x) => x.s);
+  const summaries = [...allSummaries.slice(0, -3).filter((s) => older.includes(s)), ...allSummaries.slice(-3)];
   // Na luta ninguém pergunta pelo passado, e o pedido fica menor.
   const recalls = spoken.length > 0 && !combat?.active && campaign.phase === 'active';
   const close = recalls ? onSubject(retrieval.askedEvents, asked) : [];

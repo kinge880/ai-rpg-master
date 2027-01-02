@@ -13,7 +13,7 @@ const CONTEXT_CHARS = 1100;
 
 /** O que a conferência da narração encontrou de novo sobre o mundo. */
 export interface WorldNews {
-  facts: Array<{ kind: WorldFactKind; text: string; people: string[]; witnesses: string[]; evidence: string }>;
+  facts: Array<{ kind: WorldFactKind; text: string; people: string[]; witnesses: string[]; evidence: string; /** Id do fato conhecido que este atualiza ou repete. */ replaces?: string }>;
   /** Ids dos fatos que a cena mostrou cumpridos ou desfeitos. */
   settled: string[];
 }
@@ -25,6 +25,12 @@ export function alike(a: string, b: string, share = 0.7): boolean {
   const [small, big] = [words(a), words(b)].sort((x, y) => x.size - y.size);
   if (small.size === 0) return normalizeText(a) === normalizeText(b);
   return [...small].filter((w) => big.has(w)).length / small.size >= share;
+}
+
+/** O mesmo texto, mesmo com as palavras em outra ordem. Semelhança não basta: "é aliado" e "não é mais aliado" diferem em duas palavras, e dizem o contrário. */
+export function sameText(a: string, b: string): boolean {
+  const key = (s: string) => [...new Set(normalizeText(s).split(' ').filter(Boolean))].sort().join(' ');
+  return key(a) === key(b);
 }
 
 /** O que esta pessoa pode ver. Sem jogador, só o que é de todos. */
@@ -45,16 +51,21 @@ function trim(facts: WorldFact[]): WorldFact[] {
 export function addWorldFact(
   db: GameDatabase,
   campaignId: string,
-  fact: Pick<WorldFact, 'kind' | 'text' | 'people'> & Partial<Pick<WorldFact, 'knownBy' | 'playerId' | 'status'>>
+  fact: Pick<WorldFact, 'kind' | 'text' | 'people'> & Partial<Pick<WorldFact, 'knownBy' | 'playerId' | 'status'>> & { replaces?: string }
 ): WorldFact | undefined {
   const text = fact.text.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
   if (!text) return undefined;
-  const facts = db.getWorldFacts(campaignId);
+  let facts = db.getWorldFacts(campaignId);
   const samePeople = (f: WorldFact) => f.people.some((p) => fact.people.some((q) => normalizeText(p) === normalizeText(q)));
   const known = facts.find(
-    (f) => f.playerId === fact.playerId && (f.kind === fact.kind || f.kind === 'note' || fact.kind === 'note') && (alike(f.text, text) || (f.kind === 'death' && samePeople(f)))
+    (f) => f.playerId === fact.playerId && (f.kind === fact.kind || f.kind === 'note' || fact.kind === 'note') && (sameText(f.text, text) || (f.kind === 'death' && samePeople(f)))
   );
   if (known) return undefined;
+  // O fato novo toma o lugar do antigo, que fica guardado como encerrado. O que o grupo fixou ou corrigiu só o grupo muda,
+  // uma promessa só termina quando alguém a cumpre, e morte tem caminho próprio.
+  const old = facts.find((f) => f.id === fact.replaces && f.playerId === fact.playerId && f.status === 'open' && !f.pinned && !f.edited);
+  const aboutSame = old && (old.people.length === 0 || fact.people.length === 0 || samePeople(old)) && [...words(old.text)].some((x) => words(text).has(x));
+  if (old && aboutSame && old.kind !== 'death' && (old.kind !== 'promise' || fact.kind === 'promise')) facts = facts.map((f) => (f === old ? { ...f, status: 'closed' as const } : f));
   const made: WorldFact = {
     id: crypto.randomUUID(),
     kind: fact.kind,

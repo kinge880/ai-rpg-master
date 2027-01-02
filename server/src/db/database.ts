@@ -1156,14 +1156,14 @@ export class GameDatabase {
     return toPlain<{ total: number }>(row).total;
   }
 
-  public listMemorySummaries(campaignId: string, limit = 5): { id: string; summary: string; createdAt: string }[] {
+  public listMemorySummaries(campaignId: string, limit = 5): { id: string; summary: string; createdAt: string; upToEventId?: string }[] {
     const rows = this.db
-      .prepare('SELECT id, summary, created_at FROM memory_summaries WHERE campaign_id = ? ORDER BY created_at DESC LIMIT ?')
+      .prepare('SELECT id, summary, created_at, up_to_event_id FROM memory_summaries WHERE campaign_id = ? ORDER BY created_at DESC LIMIT ?')
       .all(campaignId, limit);
     return rows
       .map((row) => {
-        const r = toPlain<{ id: string; summary: string; created_at: string }>(row);
-        return { id: r.id, summary: r.summary, createdAt: r.created_at };
+        const r = toPlain<{ id: string; summary: string; created_at: string; up_to_event_id: string | null }>(row);
+        return { id: r.id, summary: r.summary, createdAt: r.created_at, ...(r.up_to_event_id ? { upToEventId: r.up_to_event_id } : {}) };
       })
       .reverse();
   }

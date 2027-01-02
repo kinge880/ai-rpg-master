@@ -82,10 +82,16 @@ export function changeQuest(
     };
   }
   const done = change.action === 'complete';
+  // Com inimigo de pé, o que a missão pedia ainda pode dar errado.
+  if (done && db.getCombat(campaignId)?.active && db.getTacticalMap(campaignId)?.tokens.some((t) => !t.characterId && t.hpCurrent > 0)) {
+    return { ok: false, summary: `Operação rejeitada: a missão "${found.entry.quest.title}" só termina depois da luta.` };
+  }
   const reward: QuestReward = { ...found.entry.quest.reward };
   for (const key of ['xp', 'gold', 'item'] as const) if (change.reward?.[key]) Object.assign(reward, { [key]: change.reward[key] });
   const quest: Quest = { ...found.entry.quest, reward, status: done ? 'done' : 'failed', endedAt: new Date().toISOString() };
 
+  // O que o grupo já carrega, como o selo que foi buscar, não aparece outra vez como prêmio.
+  const carried = Boolean(reward.item) && db.listCharacters(campaignId).some((c) => findByName(c.inventory, reward.item!).status === 'found');
   db.runInTransaction(campaignId, () => {
     save(db, campaignId, quests.map((q) => (q.id === quest.id ? quest : q)));
     announce(db, campaignId, quest, done ? `Missão concluída: ${quest.title}` : `Missão perdida: ${quest.title}`);
@@ -97,7 +103,7 @@ export function changeQuest(
         characterName: character.name,
         xpDelta: reward.xp,
         goldDelta: reward.gold,
-        ...(reward.item ? { addItem: { name: reward.item, type: 'misc' as const } } : {}),
+        ...(reward.item && !carried ? { addItem: { name: reward.item, type: 'misc' as const } } : {}),
       });
     }
   });

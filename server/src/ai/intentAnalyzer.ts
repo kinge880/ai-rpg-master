@@ -80,7 +80,7 @@ const ACTIONS: Array<[IntentAction, RegExp]> = [
 const NOT_DONE = /(?<![\p{L}])(?:n[ãa]o|nem|nunca|jamais|sem)\s+(?:(?:vou|quero|pretendo|irei|posso|ouso|me|o|a|os|as|lhe|mais|nem)\s+)*$/iu;
 const STOPPED = /(?<![\p{L}])(?:antes\s+de|quase|(?:desist|recus|evit|deix|hesit)[\p{L}]*\s+(?:(?:de|em)\s+)?|a\s+ponto\s+de|prestes\s+a)\s*(?:me\s+|o\s+|a\s+)?$/iu;
 const WEIGHING = /(?<![\p{L}])(?:parece\s+que|ser[aá]\s+que|e\s+se|talvez|supondo|hipoteticamente|imagin[eo]|penso\s+em|pensando\s+em|cogito|algu[eé]m|ele|ela|eles|elas)(?![\p{L}])/iu;
-const FEIGNED = /(?<![\p{L}])(?:finj[oa]|fingir|fingindo|blef[oa]|mint[oa]|simul[oa]|amea[çc][oa]r?|convenc\w*|persuad\w*)(?![\p{L}])/iu;
+const FEIGNED = /(?<![\p{L}])(?:finj[oa]|fingir|fingindo|blef[oa]|mint[oa]|simul[oa]|amea[çc](?:o|ar)|convenc\w*|persuad\w*)(?![\p{L}])/iu;
 const IDIOM = /(?<![\p{L}])(?:pul[oa]|salt[oa])\s+(?:de\s+(?:alegria|felicidade|susto)|da\s+cama|corda)(?![\p{L}])|(?<![\p{L}])me\s+(?:jogo|atiro|lan[çc]o)\s+(?:no\s+ch[ãa]o(?!\s+d)|para\s+(?:tr[áa]s|o\s+lado)|atr[áa]s|de\s+lado|n[oa]s?\s+(?:cama|bra[çc]os|sof[áa]))/iu;
 /** Quem impede, pede ou proíbe fala do ato de outra pessoa. */
 const PREVENTED = /(?<![\p{L}])(?:impe[çc]o|pro[íi]bo|seguro|pe[çc]o|imploro|convenço|mando|digo)\s.*(?:de|(?:para|pra)\s+n[ãa]o)\s+(?:me\s+|o\s+|a\s+)?$/iu;
@@ -172,7 +172,7 @@ export function analyzeIntent(text: string, _currentScene = ''): AnalyzedIntent 
 
   // 3. Ação social / blefe ("finjo que vou pular", "minto com voz fria", "convencer meu companheiro a pular", "ameaço")
   const isSocialOrBluff =
-    /\b(?:finjo|fingir|blef[oa]|mint[oa]|mentir|disfar[çc][oa]|invent[oa]\s+uma\s+(?:desculpa|hist[óo]ria)|convenc[eo]r?|persuad[io]r?|amea[çc][oa]r?|intimid[oa]r?|engan[oa]r?)\b/i.test(
+    /\b(?:finjo|fingir|blef[oa]|mint[oa]|mentir|disfar[çc][oa]|invent[oa]\s+uma\s+(?:desculpa|hist[óo]ria)|convenc[eo]r?|persuad[io]r?|amea[çc](?:o|ar)|intimid[oa]r?|engan[oa]r?)\b/i.test(
       lower
     );
 

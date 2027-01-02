@@ -3,6 +3,7 @@ import type https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { MeaningIndex, loadEmbedder } from './memory/meaning.js';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
@@ -305,6 +306,14 @@ if (isDirectRun) {
     }
 
     await app.fastify.listen({ host: '0.0.0.0', port });
+    // Não segura a abertura do servidor: até o modelo carregar, vale a busca por palavras.
+    void loadEmbedder(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../memory-model'))
+      .then((embed) => {
+        if (!embed) return;
+        app.ai.useMeaning(new MeaningIndex(app.db, embed, path.join(path.dirname(app.db.dbPath), 'sentido.db')));
+        console.log('  Memória por sentido:       ligada');
+      })
+      .catch((err) => console.warn('[Memória] O modelo de busca por sentido não abriu. O jogo segue com a busca por palavras:', err instanceof Error ? err.message : err));
     const securePort = Number(process.env.HTTPS_PORT || port + 443);
     const secure = securePort > 0 && (await app.listenHttps(securePort));
     const lanIp = getLanIp();

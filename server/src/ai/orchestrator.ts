@@ -2,6 +2,7 @@ import { autoPlayed } from '../play/autoTurn.js';
 import type { AIProviderName, GameEvent, SceneDraft } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
+import type { MeaningIndex } from '../memory/meaning.js';
 import { buildStructuredGMContextWithTelemetry } from './memory.js';
 import type { MemoryAudience } from '../memory/memoryEngine.js';
 import crypto from 'node:crypto';
@@ -254,6 +255,8 @@ export class AIOrchestrator {
   private latestTurn = new Map<string, string>();
   private lastConsistencyReports = new Map<string, EvaluationResult>();
 
+  private meaning?: MeaningIndex;
+
   constructor(
     private db: GameDatabase,
     private world: WorldManager,
@@ -264,6 +267,11 @@ export class AIOrchestrator {
   ) {
     this.nvidiaProvider = new RotatingNvidiaProvider(db);
     this.voiceGen = voiceGen ?? new VoiceGenerator(imageGen?.getMediaDir());
+  }
+
+  /** A busca por sentido é opcional e chega depois de o servidor abrir. */
+  public useMeaning(index: MeaningIndex | undefined): void {
+    this.meaning = index;
   }
 
   public setAudioListeners(hasListeners: (campaignId: string) => boolean): void {
@@ -285,6 +293,7 @@ export class AIOrchestrator {
     this.payments.delete(campaignId);
     this.settlements.delete(campaignId);
     this.latestTurn.delete(campaignId);
+    this.meaning?.forget(campaignId);
   }
 
   public async warmup(): Promise<{ ok: boolean; latencyMs: number; provider: string; error?: string }> {
@@ -569,6 +578,7 @@ export class AIOrchestrator {
     const compiled = buildStructuredGMContextWithTelemetry(this.db, campaignId, this.wiki, {
       audience,
       direct,
+      meant: this.meaning && !this.db.getCombat(campaignId)?.active ? await this.meaning.nearest(campaignId, roundActions.map((e) => e.content)) : undefined,
     });
     const messages: AIMessage[] = compiled.messages;
     const narratorMessages: AIMessage[] = compiled.narrator;

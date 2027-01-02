@@ -597,6 +597,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'payments', // Map por campaignId, limpo ao terminar e por clearCampaignState(campaignId)
       'settlements', // Map por campaignId, limpo ao terminar e por clearCampaignState(campaignId)
       'backstage', // Map por campaignId, limpo ao terminar e por clearCampaignState(campaignId)
+      'indexing', // MeaningIndex: Map por campaignId, só a leitura em andamento; limpo ao terminar
       'telemetryByCampaign', // limpo por clearCampaignTelemetry(campaignId)
       'coordinatorActiveGenerations', // indexado por campaignId
       'cacheInvalidationListeners',

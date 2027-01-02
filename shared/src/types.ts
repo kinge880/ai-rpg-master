@@ -611,7 +611,7 @@ export type TurnOutcome = 'published' | 'rewritten' | 'trimmed' | 'replaced' | '
 
 export interface TurnTraceStep {
   /** direcao: o Mestre decide com os segredos e mexe nas fichas. roteiro: ao mesmo tempo, entrega a cena. narracao: o texto, sem eles. conferencia: a ficha. avaliacao: as regras de publicação. bastidores: depois de publicada, não segura a cena. */
-  stage: 'direcao' | 'roteiro' | 'arbitro' | 'narracao' | 'reescrita' | 'conferencia' | 'avaliacao' | 'bastidores';
+  stage: 'direcao' | 'roteiro' | 'arbitro' | 'lembranca' | 'narracao' | 'reescrita' | 'conferencia' | 'avaliacao' | 'bastidores';
   ms: number;
   /** Quando a etapa começou, contando do início da cena. Etapas juntas têm começos parecidos. */
   at?: number;

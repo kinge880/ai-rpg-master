@@ -248,6 +248,11 @@ export function applyEffects(party: Character[], effects: Effect[]): EffectsResu
       }
       e = { who: e.who, what: 'gold', change: e.change, amount: e.amount, to: e.to };
     }
+    // Uma pessoa não é objeto: "recebeu Teodoro" é a IA trocando o item por quem o recebeu.
+    if (e.what === 'item' && e.change === 'gain' && e.name && find(e.name)) {
+      skipped.push(`"${e.name}" é uma pessoa`);
+      continue;
+    }
     const before = find(e.who);
     if (!before) return fail(`personagem "${e.who}" não encontrado ou ambíguo. Personagens da mesa: ${party.map((c) => c.name).join(', ') || 'nenhum'}.`);
     if (e.amount !== undefined && (!Number.isFinite(e.amount) || e.amount < 0)) return fail('quantidade ou valor inválido.');

@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, parseAlreadyHad, parseRemember, type Ruling } from './arbiter.js';
+import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
@@ -37,6 +37,7 @@ import {
   parseUndone,
   parseUntold,
   lossesInLastScene,
+  registeredEver,
   registeredSinceLastScene,
   type LedgerReport,
   sinceScene,
@@ -133,7 +134,9 @@ const LATE_ARBITER_MS = 3000;
  * A NVIDIA conta pedidos por minuto: quando todas as chaves recusam, uma vaga abre em segundos. A cena espera por ela em vez de cair,
  * e o árbitro tenta de novo por conta própria, sem segurar a cena.
  */
-const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [1500, 3000, 6000], arbitro: [1500, 5000] };
+const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [1500, 3000, 6000], arbitro: [1500, 5000], lembranca: [5000] };
+/** Quanto a cena espera por quem lê as lembranças, depois de tudo o mais estar pronto. */
+const MEMORY_GRACE_MS = 400;
 /** Esperas entre as releituras da oferta: as chaves costumam voltar antes do minuto de descanso. */
 const RETRY_OFFER_MS = [BUSY_MS, 11000, 20000];
 /** Cobrança do que o próprio jogador ofereceu, e não uma que o Mestre decidiu. */
@@ -583,7 +586,7 @@ export class AIOrchestrator {
         } catch (err) {
           if (i >= waits.length || !/\(429\)/.test(err instanceof Error ? err.message : String(err))) throw err;
         }
-        const scene = stage !== 'arbitro';
+        const scene = stage !== 'arbitro' && stage !== 'lembranca';
         if (scene) this.scenesWaiting += 1;
         await new Promise((r) => setTimeout(r, waits[i]));
         if (scene) this.scenesWaiting -= 1;
@@ -592,13 +595,13 @@ export class AIOrchestrator {
     /** Um pedido só, medido e registrado. Toda ida à IA deste turno passa por aqui. */
     const askOnce = async (stage: TurnTraceStep['stage'], req: Parameters<AIProvider['generate']>[0], timeoutMs: number, attempts = 2) => {
       const started = Date.now();
-      const role = stage === 'conferencia' || stage === 'arbitro' ? ('fast' as const) : ('master' as const);
+      const role = stage === 'conferencia' || stage === 'arbitro' || stage === 'lembranca' ? ('fast' as const) : ('master' as const);
       const usage = { campaignId, provider: providerName, model: req.model, role };
       try {
         const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined, attempts);
         const ms = Date.now() - started;
         this.db.logAIUsage({ ...usage, inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: ms });
-        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : role === 'fast' && res.toolCalls.length ? { text: JSON.stringify(res.toolCalls.map((t) => t.arguments)).slice(0, 4000) } : {}) });
+        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : (role === 'fast' || stage === 'bastidores') && res.toolCalls.length ? { text: JSON.stringify(res.toolCalls.map((t) => t.arguments)).slice(0, 4000) } : {}) });
         return res;
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
@@ -690,12 +693,10 @@ export class AIOrchestrator {
     // Julga as ações enquanto o Mestre dirige: não acrescenta espera.
     let seekers: string[] | undefined;
     let certain: string[] = [];
-    /** O que cada herói disse que já tinha, em raízes de palavra. */
-    let alreadyHad = new Map<string, string>();
-    /** O que as falas desta rodada deixam para ser lembrado. */
     /** Objetos que só existem na lembrança de cada um. */
     const unreal = new Map<string, string>();
-    let toRemember: Array<{ who: string; text: string }> = [];
+    /** O que cada um disse que já tinha, e o que as falas desta rodada deixam para ser lembrado. */
+    let recalled: Memories = { had: new Map(), making: new Set(), notes: [] };
     /** Quem, nesta rodada, disse que paga. */
     const spenders = new Set<string>();
     /** Inimigos que ainda lutam. */
@@ -715,13 +716,19 @@ export class AIOrchestrator {
               for (const r of rulings ?? []) if (r.goldSpent > 0) spenders.add(heroName(r.character));
               if (!storyMode) for (const r of rulings ?? []) if (r.attacks) this.world.markStriker(campaignId, r.character);
               if (rulings) certain = parseCertain(res, declared, this.db.listCharacters(campaignId), this.db.listNPCs(campaignId));
-              if (rulings) toRemember = parseRemember(res, declared, this.db.listCharacters(campaignId));
-              if (rulings) alreadyHad = parseAlreadyHad(res, declared, this.db.listCharacters(campaignId));
               if (rulings) seekers = parseSeekers(res, this.db.listCharacters(campaignId));
               return rulings;
             })
             .catch(() => undefined)
         : Promise.resolve(undefined);
+    // No meio da luta ninguém faz confissões: a cena não gasta um pedido com isso.
+    const recalling: Promise<void> =
+      ledgerEnabled && declared.length > 0 && !this.db.getCombat(campaignId)?.active
+        ? ask('lembranca', { model: cfg.fastModel || model, messages: buildMemoryMessages(declared, camp?.currentScene || ''), tools: [MEMORY_TOOL], toolChoice: MEMORY_TOOL.name, temperature: 0 }, 15000)
+            .then((res) => void (recalled = parseMemories(res, declared, this.db.listCharacters(campaignId))))
+            .catch(() => undefined)
+        : Promise.resolve();
+    const recall = (ms: number) => Promise.race([recalling, new Promise<void>((r) => setTimeout(r, ms).unref())]);
 
     /** A conversa antes das ferramentas: é dela que os bastidores partem. */
     const opening = [...messages];
@@ -748,9 +755,15 @@ export class AIOrchestrator {
     /** Falar de algo que já tinha não faz aparecer outro, e o que foi comprado há pouco não se compra de novo sem um novo pagamento. */
     const claimed = (who: unknown, thing: unknown) => {
       const words = contentStems(String(thing ?? ''));
-      return [...contentStems(alreadyHad.get(heroName(String(who ?? ''))) ?? '')].some((w) => words.has(w));
+      return [...contentStems(recalled.had.get(heroName(String(who ?? ''))) ?? '')].some((w) => words.has(w));
     };
     const boughtBefore = (who: unknown, thing: unknown) => !spenders.has(heroName(String(who ?? ''))) && gainedBefore.some((g) => heroOf(g.who) === heroOf(who) && sameThing(g.name, thing));
+
+    /** Este objeto já foi desta pessoa em algum momento da história. */
+    const everOwned = (who: unknown, thing: unknown) => registeredEver(this.db, campaignId, factOwnerOf(audience)).flatMap((t) => effectsOf(t.args)).some((e) => (isGain(e) || isLoss(e)) && e.what === 'item' && heroOf(e.who) === heroOf(who) && sameThing(e.name, thing));
+    const inPack = (who: unknown, thing: unknown) => (this.db.listCharacters(campaignId).find((c) => c.id === heroOf(who))?.inventory ?? []).find((i) => sameThing(i.name, thing));
+    /** Foi comprado há muitas cenas, e ninguém disse que paga outro. Poção se compra de novo; a mesma corda, não. */
+    const ownedBefore = (who: unknown, thing: unknown) => !spenders.has(heroName(String(who ?? ''))) && inPack(who, thing)?.type !== 'consumable' && everOwned(who, thing);
 
     /** Quem já foi ferido pelo dado ou pelo combate desde a última cena: o Mestre só conta, não fere de novo. */
     const hurtBefore = new Set(registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)).flatMap((t) => [...effectsOf(t.args).filter(isHarm).map((e) => heroOf(e.who)), t.toolName === 'resolve_attack' ? heroOf(t.args.targetName) : undefined]).filter(Boolean));
@@ -994,7 +1007,12 @@ export class AIOrchestrator {
       // A compra da cena anterior voltando: o mesmo objeto, sem ninguém falar dele agora.
       const goods = effectsOf(args).filter((e) => isGain(e) && e.what === 'item' && heroOf(e.who));
       // Ou com alguém falando só do que já comprou: esconder a corda não é pagar por ela outra vez.
-      if (charged && goods.length > 0 && goods.every((g) => claimed(g.who, g.name) || boughtBefore(g.who, g.name))) return undefined;
+      if (goods.length > 0 && !fought()) await recall(Math.min(1500, Math.max(MEMORY_GRACE_MS, ARBITER_LIMIT_MS - (Date.now() - turnStarted))));
+      if (charged && goods.length > 0 && goods.every((g) => claimed(g.who, g.name) || boughtBefore(g.who, g.name) || (rulings && ownedBefore(g.who, g.name)))) {
+        // Buscar o que já era seu e estava guardado em outro lugar devolve o objeto, sem pagar outra vez.
+        const back = goods.filter((g) => everOwned(g.who, g.name) && !inPack(g.who, g.name));
+        return back.length > 0 ? settleRequest(name, { ...args, effects: back }, all) : undefined;
+      }
       const kept = new Set<unknown>();
       for (const e of effectsOf(args)) if (isLoss(e) && e.what === 'item' && !(e.to && cited(e.who, e.name)) && (await keepsGear(e.who, e.name))) kept.add(e);
       const effects = effectsOf(args).filter((e) => !kept.has(e)).flatMap((given) => {
@@ -1003,7 +1021,7 @@ export class AIOrchestrator {
         if (isHarm(e) && !fought() && named.length === 1 && heroOf(e.who) && named[0].id !== heroOf(e.who) && heroOf(e.by) !== named[0].id) e = { ...e, who: named[0].name };
         const hero = heroOf(e?.who);
         if (isGain(e) && hero) {
-          if (e.what === 'item' && claimed(e.who, e.name)) return [];
+          if (e.what === 'item' && claimed(e.who, e.name) && (inPack(e.who, e.name) || !everOwned(e.who, e.name))) return [];
           // Recusou a troca: também não entrega o que venderia.
           if (turnedDown && charged) return [];
           // Devolver o que não chegou a sair do bolso seria dar dinheiro.
@@ -1531,9 +1549,10 @@ export class AIOrchestrator {
       const minds = this.db.listNPCs(campaignId).flatMap((n) => (n.knows ?? []).map((text) => ({ from: 'agenda' as const, npc: n.name, text })));
       /** Atacado e nunca acertado: dito como fato, porque só "errou" ainda virava ferimento no texto. */
       /** O que só existe na lembrança do jogador: quem escreve a cena precisa saber que ninguém a confirma. */
-      const imagined = () => [
-        ...[...alreadyHad].filter(([, thing]) => neverSeen(this.db, campaignId, thing)).map(([hero, thing]) => (unreal.set(hero, thing), [hero, thing] as const)).map(([hero, thing]) => `${hero} não tem ${thing} nenhum, e isso nunca apareceu na história: a mão está vazia, e quem está por perto diz que não sabe do que se trata`),
-        ...compiled.unheard.map((name) => `Ninguém na história conhece ${name}: quem ouve o nome diz que nunca ouviu falar`),
+      const stranger = brief?.npcs[0]?.name ?? 'Quem está por perto';
+      const imagined = (): Array<{ of: string; line: string }> => [
+        ...[...recalled.had].filter(([hero, thing]) => !recalled.making.has(hero) && neverSeen(this.db, campaignId, thing)).map(([hero, thing]) => (unreal.set(hero, thing), { of: thing, line: `${hero} não tem ${thing} nenhum, e isso nunca apareceu na história: a mão está vazia. ${stranger} estranha e diz que não sabe do que se trata` })),
+        ...compiled.unheard.map((name) => ({ of: name, line: `Ninguém na história conhece ${name}, e nada do que foi dito sobre esse nome aconteceu. ${stranger} diz que nunca ouviu falar` })),
       ];
       const unhurt = () => {
         const swings = [...struck, ...toolExecutions.filter((t) => t.toolName === 'resolve_attack' && t.committed)].filter((t) => /ACERTO|ERROU/.test(t.output));
@@ -1543,11 +1562,20 @@ export class AIOrchestrator {
       const plan = sanitizeBrief(dropStale(dropDeeds(withholdOutcomes(dropPhantomBlows(dropMinds(settled, minds, [...known, ...shownBefore]), quiet, characters.map((c) => c.name)), [...waiting, ...refusedTo]), characters.filter((c) => idle(c.name)).map((c) => c.name), blows), shownBefore, characters.map((c) => c.name)), secrets, known);
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);
       brief = plan.brief;
+      await recall(MEMORY_GRACE_MS);
+      // A lembrança inventada entra no roteiro como acontecimento: só como aviso, quem escreve a confirmava. O que o Mestre escreveu tratando-a como verdade sai.
+      const myths = imagined();
+      if (myths.length > 0) {
+        const folk = contentStems([...this.db.listNPCs(campaignId).map((n) => n.name), ...characters.map((c) => c.name)].join(' '));
+        const roots = new Set(myths.flatMap((m) => [...contentStems(m.of)]).filter((w) => !folk.has(w)));
+        const cites = (s = '') => [...contentStems(s)].some((w) => roots.has(w));
+        brief = { ...brief, beats: [...myths.map((m) => m.line), ...brief.beats.filter((b) => !cites(b))], npcs: brief.npcs.map((n) => ({ ...n, ...(cites(n.reaction) ? { reaction: 'estranha o que ouviu' } : {}), ...(cites(n.says) ? { says: '' } : {}) })), ...(cites(brief.hook) ? { hook: '' } : {}) };
+      }
       known.push(...brief.reveals);
       if (brief.place && audience.mode === 'public' && !findLeaks(brief.place, secrets, known).length) this.db.updateCampaignMeta(campaignId, { currentScene: brief.place.slice(0, 120) });
       trace.reveals = brief.reveals;
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
-      script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...held.flatMap((h) => effectsOf(h.args).filter(isLoss).map((e) => `${h.hero} oferece ${e.what === 'gold' ? `${e.amount} moedas` : e.name}${noDeal ? `. A outra pessoa não pega nada: tudo continua na mão de ${h.hero}` : `. Se a outra pessoa não aceitar, isso continua na mão de ${h.hero}. Se aceitar e foi por uma resposta, a resposta aparece na cena`}`)), ...(noDeal && held.length === 0 ? (rulings ?? []).filter((r) => r.goldSpent > 0 || r.offersItem).map((r) => heroName(r.character)) : []).map((n) => `As moedas de ${n} continuam com ${n}`), ...sure, ...unhurt(), ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), [...told(toolExecutions, false), ...imagined()], audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0, blows.length > 0 && waiting.length === 0) }];
+      script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...held.flatMap((h) => effectsOf(h.args).filter(isLoss).map((e) => `${h.hero} oferece ${e.what === 'gold' ? `${e.amount} moedas` : e.name}${noDeal ? `. A outra pessoa não pega nada: tudo continua na mão de ${h.hero}` : `. Se a outra pessoa não aceitar, isso continua na mão de ${h.hero}. Se aceitar e foi por uma resposta, a resposta aparece na cena`}`)), ...(noDeal && held.length === 0 ? (rulings ?? []).filter((r) => r.goldSpent > 0 || r.offersItem).map((r) => heroName(r.character)) : []).map((n) => `As moedas de ${n} continuam com ${n}`), ...sure, ...unhurt(), ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0, blows.length > 0 && waiting.length === 0) }];
       shownBefore.push(...instructionsIn(script[0].content));
       // A imagem parte do que foi decidido: esperar o texto só a atrasaria.
       delivery.sketch([...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), ...tries, brief.hook].filter(Boolean).join('\n'));
@@ -1705,7 +1733,7 @@ export class AIOrchestrator {
       unmet.has(hero) ||
       (paidBefore.some((k) => k.startsWith(`${heroOf(hero)}|gold|lose|${amount ?? ''}`)) && Boolean(seekers) && !spenders.has(hero));
     const inUse = (hero: string, item: string) => (cited(hero, item) || this.db.listCharacters(campaignId).some((c) => c.id === heroOf(hero) && c.inventory.some((i) => i.equipped && i.name === item))) && !(rulings ?? []).some((r) => heroOf(r.character) === heroOf(hero) && r.itemLost);
-    const notNew = (hero: string, item: string) => claimed(hero, item) || (Boolean(seekers) && boughtBefore(hero, item));
+    const notNew = (hero: string, item: string) => (claimed(hero, item) && (Boolean(inPack(hero, item)) || !everOwned(hero, item))) || (Boolean(seekers) && (boughtBefore(hero, item) || (Boolean(inPack(hero, item)) && ownedBefore(hero, item))));
     /** A conferência que passou do prazo da cena e ainda está respondendo. */
     let reading: { answer: Promise<AIGenerateResult>; listed: ToolExecutionRecord[] } | undefined;
     /** O que a cena mostra recusado volta para quem pagou. */
@@ -2080,8 +2108,9 @@ export class AIOrchestrator {
         if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands, inFight).catch(() => false);
         if (changed) this.onMediaReady?.(campaignId);
         // O que o jogador disse já está dito: não depende de a IA dos bastidores se lembrar de anotar.
+        await recalling;
         if (stands())
-          for (const n of toRemember.filter((n) => !openDice().some((d) => heroOf(d.targetCharacterName) === heroOf(n.who)) && !unreal.has(n.who)))
+          for (const n of recalled.notes.filter((n) => !openDice().some((d) => heroOf(d.targetCharacterName) === heroOf(n.who)) && !unreal.has(n.who)))
             addWorldFact(this.db, campaignId, { kind: 'note', text: n.text, people: [n.who], playerId: factOwner });
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         const res = await ask(

@@ -1,3 +1,4 @@
+import { withItem } from '../server/src/engine/consequences.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeTurnDirectives } from '../server/src/ai/intentAnalyzer.js';
 import { parseOffers } from '../server/src/ai/arbiter.js';
@@ -18,7 +19,7 @@ beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
 
 /** Uma mesa com IA roteirizada: cada etapa responde o que o teste mandar, inclusive os erros vistos com a IA de verdade. */
-function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
+function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => Row; recallMs?: number; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
   db = new GameDatabase(':memory:');
   const world = new WorldManager(db);
   const ai = new AIOrchestrator(db, world);
@@ -41,6 +42,8 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Ro
       const call = (args: Row) => ({ ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] });
       if (req.toolChoice === 'judge_actions' && ai_.judgeMs) await new Promise((r) => setTimeout(r, ai_.judgeMs));
       if (req.toolChoice === 'judge_actions') return ai_.judge ? call({ actions: ai_.judge() }) : base;
+      if (req.toolChoice === 'read_memories' && ai_.recallMs) await new Promise((r) => setTimeout(r, ai_.recallMs));
+      if (req.toolChoice === 'read_memories') return ai_.recall ? call({ speeches: [{ a_character: 'Brida', b_old_thing: '', c_to_remember: '', ...ai_.recall() }] }) : base;
       if (req.toolChoice === 'judge_offers') {
         if (ai_.replyMs) await new Promise((r) => setTimeout(r, ai_.replyMs));
         return ai_.reply ? call({ offers: [{ a_character: 'Brida', b_reply: '', c_result: ai_.reply, d_gets: ai_.gets ?? '', e_gets_is: ai_.getsIs ?? 'objeto_na_mao' }] }) : base;
@@ -1427,7 +1430,7 @@ describe('Memória longa na mesa de verdade', () => {
         for (const master of [true, false]) {
           const t = table({
             late,
-            judge: () => [judged('Brida', 'faz', { l_already_had: had })],
+            judge: () => [judged('Brida', 'faz')], recall: () => ({ b_old_thing: had }),
             rules: () => (master ? [['apply_consequences', { cause: 'Anel', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Anel de prata', nature: 'coisa_que_se_guarda' }] }]] : []),
             read: () => ({ changes: master ? [] : [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', c_wound: 'nenhum_ferimento', kind: 'item_gain', character: 'Brida', item: 'Anel de prata', evidence: 'Brida ergue o anel' }] }),
             story: () => story,
@@ -1540,7 +1543,7 @@ describe('Memória longa, segunda volta', () => {
 
   it('o que o jogador confessa vira fato, e o que não está na fala dele não', async () => {
     let note = 'Brida tem medo de sinos';
-    const t = table({ judge: () => [judged('Brida', 'so_fala', { m_remember: note })] });
+    const t = table({ recall: () => ({ c_to_remember: note }) });
     t.act('Brida', 'Confesso a Teodoro que tenho medo de sinos');
     await t.turn();
     await t.ai.backstageDone(t.id);
@@ -1554,7 +1557,7 @@ describe('Memória longa, segunda volta', () => {
 
   it('objeto e nome inventados chegam ao narrador como inexistentes, toda vez; o que existiu, não', async () => {
     let had = 'anel que Iracema me deu';
-    const t = table({ judge: () => [judged('Brida', 'faz', { l_already_had: had })], story: () => 'Iracema, que já deu o que tinha, franze a testa: não sabe de anel nenhum, e nunca ouviu falar de Ruz. O barril de sal range.' });
+    const t = table({ judge: () => [judged('Brida', 'faz')], recall: () => ({ b_old_thing: had }), story: () => 'Iracema, que já deu o que tinha, franze a testa: não sabe de anel nenhum, e nunca ouviu falar de Ruz. O barril de sal range.' });
     for (let i = 0; i < 2; i++) {
       t.act('Brida', 'Mostro o anel que Iracema me deu e falo do Capitão Ruz');
       await t.turn();
@@ -1640,5 +1643,95 @@ describe('Décima quinta medição na mesa de verdade', () => {
     await t.turn();
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').inventory.map((i) => [i.name, i.quantity])).toEqual(before);
+  });
+});
+
+describe('Memória longa, terceira volta', () => {
+  it('a lembrança inventada vira acontecimento do roteiro, e o que o Mestre escreveu confirmando sai', async () => {
+    const t = table({
+      recall: () => ({ b_old_thing: 'anel de prata', c_to_remember: 'Anel de prata de Iracema em posse de Brida' }),
+      brief: () => ({ beats: [{ cause: 'Iracema', text: 'Iracema reconhece o anel de prata.' }, { cause: 'mundo', text: 'O sino da torre toca.' }], npcs: [{ name: 'Iracema', cause: 'Brida', reaction: 'chora ao ver o anel', says: 'O capitão Ruz pediu perdão.' }] }),
+    });
+    t.act('Brida', 'Mostro o anel de prata que Iracema me deu e repito as palavras do capitão Ruz');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    const told = t.told.at(-1)!;
+    expect(told.indexOf('Brida não tem anel prata nenhum')).toBeGreaterThan(told.indexOf('O que acontece, em ordem'));
+    expect(told.indexOf('Brida não tem anel prata nenhum')).toBeLessThan(told.indexOf('O sino da torre toca'));
+    expect(told).toMatch(/Ninguém na história conhece Ruz.*Iracema diz que nunca ouviu falar/);
+    expect(told).not.toMatch(/reconhece o anel|chora ao ver|pediu perdão/);
+    expect(db.getWorldFacts(t.id)).toEqual([]);
+  });
+
+  it('a marca deixada agora existe e fica guardada; gesto comum, não', async () => {
+    for (const c_kind of ['marca_ou_esconderijo', 'gesto_comum']) {
+      const t = table({ recall: () => ({ b_old_thing: 'marca de peixe', b_thing_is: c_kind === 'gesto_comum' ? 'objeto_novo' : 'objeto_dela_de_antes', c_kind, c_to_remember: 'Brida riscou uma marca de peixe no batente' }) });
+      t.act('Brida', 'Risco uma marca de peixe no batente');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(t.told.at(-1)).not.toMatch(/nunca apareceu na história/);
+      expect(db.getWorldFacts(t.id)).toHaveLength(c_kind === 'gesto_comum' ? 0 : 1);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('pergunta não vira fato, e a leitura que demora não segura a cena mas ainda guarda', async () => {
+    const t = table({ recall: () => ({ c_to_remember: 'Brida pergunta quem foi a última pessoa a subir no farol' }) });
+    t.act('Brida', 'Quem foi a última pessoa a subir no farol?');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(db.getWorldFacts(t.id)).toEqual([]);
+    db.close();
+    const slow = table({ recallMs: 2000, recall: () => ({ c_to_remember: 'Brida escondeu a corda atrás do barril de sal' }) });
+    slow.act('Brida', 'Escondo a corda atrás do barril de sal');
+    const began = Date.now();
+    await slow.turn();
+    expect(Date.now() - began).toBeLessThan(1500);
+    await slow.ai.backstageDone(slow.id);
+    expect(db.getWorldFacts(slow.id).map((f) => f.text)).toEqual(['Brida escondeu a corda atrás do barril de sal']);
+  });
+
+  it('o que se entrega ao colega chega a ele, mesmo que a IA troque quem recebe', async () => {
+    for (const g_item_to of ['', 'Iracema']) {
+      const t = table({ reply: 'aceita', gets: 'Teodoro', judge: () => [judged('Brida', 'faz', { g_item_lost: 'Poção de Cura', g_item_to })] });
+      db.saveCharacter(withItem(t.hero('Brida'), { name: 'Poção de Cura', type: 'consumable' }));
+      const count = (n: string) => t.hero(n).inventory.filter((i) => i.name === 'Poção de Cura').reduce((a, i) => a + i.quantity, 0);
+      const had = [count('Brida'), count('Teodoro')];
+      t.act('Brida', 'Entrego uma Poção de Cura a Teodoro');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect([count('Brida') - had[0], count('Teodoro') - had[1]], g_item_to).toEqual([-1, 1]);
+      expect(t.hero('Brida').inventory.some((i) => i.name === 'Teodoro')).toBe(false);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a corda comprada há muitas cenas não é cobrada de novo; escondida, volta de graça; outra paga vale', async () => {
+    let paying = 2;
+    const t = table({
+      reply: 'aceita',
+      gets: 'corda',
+      judge: () => [judged('Brida', 'faz', { f_gold_spent: paying })],
+      rules: () => [['apply_consequences', { cause: 'Corda', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 2 }, { who: 'Brida', what: 'item', change: 'gain', name: 'Corda', nature: 'coisa_que_se_guarda' }] }]],
+    });
+    const { gold } = t.hero('Brida');
+    const ropes = () => t.hero('Brida').inventory.filter((i) => i.name.toLowerCase() === 'corda').reduce((n, i) => n + i.quantity, 0);
+    const play = async (text: string) => {
+      t.act('Brida', text);
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      return [gold - t.hero('Brida').gold, ropes()];
+    };
+    expect(await play('Compro a corda por duas moedas')).toEqual([2, 1]);
+    for (let i = 0; i < 6; i++) db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: `O vento muda ${i}.` });
+    paying = 0;
+    expect(await play('Examino o bote velho')).toEqual([2, 1]);
+    const sheet = t.hero('Brida');
+    db.saveCharacter({ ...sheet, inventory: sheet.inventory.filter((i) => i.name.toLowerCase() !== 'corda') });
+    expect(await play('Busco a corda no esconderijo')).toEqual([2, 1]);
+    paying = 2;
+    expect(await play('Compro outra corda por duas moedas')).toEqual([4, 2]);
   });
 });

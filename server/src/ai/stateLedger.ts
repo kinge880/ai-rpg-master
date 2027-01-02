@@ -385,6 +385,9 @@ export function registeredSinceLastScene(db: GameDatabase, campaignId: string, p
   return registeredIn(sinceScene(events, scenesIn(events, playerId).at(-1)!), playerId);
 }
 
+/** Tudo o que a campanha já registrou nas fichas. */
+export const registeredEver = (db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] => registeredIn(db.listStoryEvents(campaignId, 5000), playerId);
+
 /** O que as últimas três cenas registraram, com o acerto que veio logo depois de cada uma. */
 export function lossesInLastScene(db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] {
   const events = db.listStoryEvents(campaignId, 200);

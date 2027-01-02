@@ -1,0 +1,9 @@
+{
+  "name": "memoria-por-sentido",
+  "private": true,
+  "description": "Opcional. Instalado por INSTALAR_MEMORIA.bat, fora das dependências do jogo.",
+  "type": "module",
+  "dependencies": {
+    "@huggingface/transformers": "4.4.0"
+  }
+}

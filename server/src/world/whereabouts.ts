@@ -36,11 +36,21 @@ export const NEW_PLACE = 'LUGAR NOVO';
 const STILL = { alone: 2, talking: 4 };
 const MAX_PLACES = 10;
 
-const same = (a: string, b: string) => normalizeText(a) === normalizeText(b);
+/** "Capítulo I · O Cais" é título de cena: o lugar é o Cais. */
+const unlabeled = (s: string) => s.replace(/^cap[ií]tulo\s+\S+\s*·\s*(?=\S)/i, '');
+export const same = (a: string, b: string) => {
+  const key = (s: string) => normalizeText(unlabeled(s)).replace(/^(?:o|a|os|as) (?=\S)/, '');
+  return key(a) === key(b);
+};
 const words = (s: string) => normalizeText(s).split(' ').filter(Boolean);
 const within = (a: Set<string>, b: Set<string>) => a.size > 0 && [...a].every((w) => b.has(w));
 
 export function readWhereabouts(db: GameDatabase, campaignId: string): Whereabouts {
+  const w = readRecord(db, campaignId);
+  return { ...w, place: unlabeled(w.place), trail: w.trail.map(unlabeled), away: Object.fromEntries(Object.entries(w.away).map(([who, where]) => [who, unlabeled(where)])), ...(w.heading ? { heading: unlabeled(w.heading) } : {}) };
+}
+
+function readRecord(db: GameDatabase, campaignId: string): Whereabouts {
   const saved = db.getCampaignById(campaignId)?.currentScene ?? '';
   // Mesas antigas guardaram o identificador do mapa no lugar do nome. O modelo também troca os traços dele.
   const now = db.getWorldMap(campaignId).nodes.find((n) => same(n.id.replace(/[-_]/g, ' '), saved.replace(/[-_]/g, ' ')))?.name ?? (/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(saved) ? saved.replace(/_/g, ' ') : saved);
@@ -61,7 +71,7 @@ export function readWhereabouts(db: GameDatabase, campaignId: string): Whereabou
 export function placesKnown(w: Whereabouts, map: WorldMapState): string[] {
   const next = nodeAhead(map);
   const all = [w.place, ...[...w.trail].reverse(), ...Object.values(w.away), ...(w.heading ? [w.heading] : []), ...(next ? [next.name] : []), ...map.nodes.filter((n) => n.discovered).map((n) => n.name)];
-  return all.filter((p, i) => p && all.findIndex((x) => same(x, p)) === i).slice(0, 12);
+  return all.map(unlabeled).filter((p, i, list) => p && list.findIndex((x) => same(x, p)) === i).slice(0, 12);
 }
 
 /** O lugar depois da cena. */
@@ -78,7 +88,7 @@ export function placeAfter(w: Whereabouts, known: string[], chosen: string | und
 }
 
 /** A posição de todos depois da cena. Quem não tem um fato que o mova fica onde estava. */
-export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]; met: string[]; apart?: Array<{ who: string; where: string }>; heroes: string[] }): Whereabouts {
+export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]; met: string[]; apart?: Array<{ who: string; where: string }>; heroes: string[]; /** Quem já aparecia na cena anterior. */ seen?: string[] }): Whereabouts {
   const moved = !same(place, w.place);
   const does = (name: string, ...what: string[]) => scene.moves.some((m) => same(m.name, name) && what.includes(m.does));
   const [joins, arrives, stays, leaves] = MOVES;
@@ -89,6 +99,8 @@ export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]
     if (does(name, leaves)) away[name] = 'outro lugar';
     else if (moved && !does(name, joins, arrives) && !follows.some((f) => same(f, name))) away[name] = w.place;
   }
+  // Já estava com eles antes de saírem, mesmo que o registro não soubesse: também ficou.
+  if (moved) for (const name of scene.met) if (scene.seen?.some((s) => same(s, name)) && !w.here.some((h) => same(h, name)) && !Object.keys(w.away).some((h) => same(h, name)) && !does(name, joins, arrives) && !follows.some((f) => same(f, name))) away[name] = w.place;
   for (const a of scene.apart ?? []) if (!same(a.where, place)) away[a.who] = a.where;
   const gone = (name: string) => Object.keys(away).some((n) => same(n, name));
   const back = Object.keys(w.away).filter((n) => !hero(n));
@@ -96,6 +108,8 @@ export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]
   return { place, trail: (moved ? [...w.trail.filter((p) => !same(p, place)), w.place] : w.trail).filter(Boolean).slice(-MAX_PLACES), here, with: follows.filter((n) => !gone(n)), away, still: w.still };
 }
 
+/** O mesmo lugar, com ou sem artigo e título de cena. */
+export const samePlace = same;
 /** O lugar do mapa que tem este nome. */
 export const nodeAt = (map: WorldMapState, place: string) => map.nodes.find((n) => same(n.name, place));
 /** O próximo lugar da história que o grupo ainda não viu. */

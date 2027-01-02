@@ -38,6 +38,7 @@ export async function writeEnding(db: GameDatabase, ai: AIOrchestrator, campaign
   const quests = db.getQuests(campaignId).map((q) => `${q.title} (${q.status === 'done' ? 'cumprida' : q.status === 'failed' ? 'perdida' : 'em aberto'})`);
   const facts = factsFor(db.getWorldFacts(campaignId), undefined).filter((f) => f.kind !== 'secret').map((f) => f.text);
 
+  const chapters = (db.getCampaignSecrets(campaignId).narrativePlan.path?.past ?? []).flatMap((p) => (p.summary ? [`${p.title}: ${p.summary}`] : []));
   const started = Date.now();
   const log = (inputTokens: number, outputTokens: number, error?: string) =>
     db.logAIUsage({ campaignId, provider: providerName, model, role: 'master', inputTokens, outputTokens, latencyMs: Date.now() - started, error });
@@ -65,6 +66,7 @@ Respeite os limites de conteúdo. Não faça perguntas.`,
               `HERÓIS: ${heroes.map((c) => `${c.name}, ${c.archetype}, nível ${c.level}${isDead(c) ? ', morto' : ''}`).join('; ')}`,
               `MISSÕES: ${quests.join('; ') || 'nenhuma'}`,
               `O QUE O MUNDO LEMBRA: ${facts.join(' | ') || 'nada registrado'}`,
+              ...(chapters.length ? [`CAPÍTULOS:\n${chapters.join('\n')}`] : []),
               `RESUMOS:\n${db.listMemorySummaries(campaignId, 12).map((s) => s.summary).join('\n') || 'nenhum'}`,
               `ÚLTIMOS ACONTECIMENTOS:\n${events.join('\n')}`,
             ].join('\n\n'),

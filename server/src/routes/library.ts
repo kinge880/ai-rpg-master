@@ -10,6 +10,7 @@ import { coverFromDataUrl, coverToDataUrl } from '../library/coverFile.js';
 import { inventRoles } from '../library/storyRoles.js';
 import { readAdventure } from '../library/readAdventure.js';
 import { BackupError, exportBackup, restoreBackup } from '../play/campaignBackup.js';
+import { campaignGallery } from '../library/gallery.js';
 import { renderBook } from '../library/book.js';
 import { draftStory, MAX_SOURCE, type DraftRequest } from '../library/storyDraft.js';
 import { toPublicStory, type StoryStore } from '../library/storyStore.js';
@@ -88,6 +89,11 @@ export function registerLibraryRoutes(
     const pdf = await renderBook(db, campaign.id, { mediaDir: imageGen?.getMediaDir(), coverUrl: cover });
     const name = campaign.title.normalize('NFD').replace(/[^\w ]/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'historia';
     return reply.type('application/pdf').header('Content-Disposition', `attachment; filename="${name}.pdf"`).send(pdf);
+  });
+
+  fastify.get('/api/rooms/:code/galeria', async (req, reply) => {
+    const campaign = db.getCampaignByRoomCode((req.params as { code: string }).code);
+    return campaign ? campaignGallery(db, campaign.id) : reply.code(404).send({ error: 'Sala não encontrada' });
   });
 
   // PDF chega cru: em base64 um livro de aventura ficaria um terço maior.

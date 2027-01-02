@@ -1,5 +1,5 @@
-import type { GameEvent, WorldFact } from '@rpg/shared';
-import { closeness, contentStems, excerpt, stem } from '../ai/lexicon.js';
+import type { Character, GameEvent, WorldFact } from '@rpg/shared';
+import { closeness, contentStems, contentWords, excerpt, stem } from '../ai/lexicon.js';
 import type { GameDatabase } from '../db/database.js';
 import { normalizeText } from '../engine/transactions.js';
 
@@ -45,9 +45,76 @@ export function recordLines(source: { facts: WorldFact[]; events: GameEvent[]; a
     '[REGISTRO DA CAMPANHA · o que há de mais próximo do que os jogadores acabaram de dizer]',
     ...(lines.length ? lines : ['- Nada parecido foi registrado.']),
     ...(source.unheard.length ? [`Nomes que só existem na fala do jogador, sem registro na história: ${source.unheard.join(', ')}.`] : []),
-    'Pergunta sobre o passado se responde com este registro, na própria cena: o nome, a palavra ou o número exato, dito por quem sabe ou lembrado pelo personagem. Lembrança que não está aqui, nos fatos nem nas últimas cenas não aconteceu: ninguém a confirma, e quem ouve estranha ou diz que não foi assim. Mostrar, lembrar ou dizer que tem algo não põe nada na mochila.',
+    'Pergunta sobre o passado se responde com este registro, na própria cena: o nome, a palavra ou o número exato, dito por quem sabe ou lembrado pelo personagem, e vai também em a_answers. Lembrança que não está aqui, nos fatos nem nas últimas cenas não aconteceu: ninguém a confirma, e quem ouve estranha ou diz que não foi assim. Mostrar, lembrar ou dizer que tem algo não põe nada na mochila.',
   ];
 }
+
+/** O que a mesa perguntou ao passado. Pedido junto com a cena: a resposta estava no contexto, e o texto só repetia a pergunta. */
+export const ANSWER_FIELD = {
+  a_answers: {
+    type: 'array',
+    maxItems: 3,
+    description: 'Uma entrada para cada fala que pergunta sobre algo de antes, tenta lembrar ou conta algo como já acontecido. Vazio se nenhuma.',
+    items: {
+      type: 'object',
+      properties: {
+        a_who: { type: 'string', description: 'O personagem de jogador que falou.' },
+        b_about: { type: 'string', description: 'Só o nome da coisa ou pessoa de que a fala trata.' },
+        c_basis: { type: 'string', enum: ['esta_registrado', 'nao_esta_registrado', 'nao_e_sobre_o_passado'], description: 'O registro, os fatos, a ficha ou as cenas dizem isso?' },
+        d_answer: { type: 'string', description: 'A própria informação pedida, em uma frase: o nome, a palavra, o número ou o lugar exato. Vazio se não está registrado.' },
+      },
+      required: ['a_who', 'b_about', 'c_basis', 'd_answer'],
+    },
+  },
+};
+export interface PastAnswer {
+  who: string;
+  about: string;
+  basis: string;
+  text: string;
+}
+const bare = (s: string) => s.replace(/[.\s]+$/, '');
+/** "Brida: Tenho medo de sinos" é a fala guardada palavra por palavra. */
+const asTold = (fact: string) => fact.replace(/^([^:]{2,40}): (.+)$/, '$1 disse: "$2"');
+
+/** O que a cena precisa responder sobre o passado. Só vale o que o registro sustenta e o que não está já na própria pergunta. */
+export function settleAnswers(source: {
+  answers: PastAnswer[];
+  /** Quem perguntou ou tentou lembrar, pela leitura das falas. */
+  asks: Set<string>;
+  speeches: Array<{ who: string; text: string }>;
+  facts: WorldFact[];
+  /** Tudo que os jogadores já podem saber. */
+  known: string[];
+  characters: Character[];
+  people: string[];
+}): { told: Array<{ who: string; line: string; adds: string[] }>; blank: PastAnswer[] } {
+  const names = contentStems(source.people.join(' '));
+  const ground = contentStems([...source.known, ...source.facts.map((f) => f.text), JSON.stringify(source.characters)].join(' '));
+  const told: Array<{ who: string; line: string; adds: string[] }> = [];
+  const blank: PastAnswer[] = [];
+  for (const { who, text } of source.speeches) {
+    const said = contentStems(text);
+    const own = contentStems(who);
+    const adds = (s: string) => [...contentStems(s)].filter((w) => !said.has(w) && !own.has(w));
+    const given = source.answers.find((a) => normalizeText(a.who) === normalizeText(who) && a.basis !== 'nao_e_sobre_o_passado');
+    const fresh = given?.basis === 'esta_registrado' ? adds(given.text) : [];
+    const answered = fresh.length > 0 && fresh.filter((w) => ground.has(w)).length * 2 >= fresh.length;
+    if (answered) told.push({ who, line: `${who} se lembra: ${bare(given!.text)}.`, adds: fresh });
+    // O Mestre não respondeu, ou deu voltas sem tocar no que está anotado: vale o fato que trata do mesmo assunto, além do nome das pessoas.
+    const subject = contentWords(text).filter((w) => !names.has(stem(w))).join(' ');
+    const fact = source.facts.filter((f) => f.status === 'open').map((f) => ({ f, near: closeness(subject, f.text) })).filter((x) => x.near >= 2 && adds(x.f.text).some((w) => !names.has(w))).sort((a, b) => b.near - a.near)[0]?.f;
+    if (source.asks.has(who) && fact && !(answered && adds(fact.text).some((w) => !names.has(w) && fresh.includes(w)))) told.push({ who, line: `${who} se lembra: ${bare(asTold(fact.text))}.`, adds: adds(fact.text) });
+    else if (!answered && given?.basis === 'nao_esta_registrado' && !fact) blank.push(given);
+  }
+  return { told, blank };
+}
+
+/** O texto já traz a resposta, com as palavras que ela acrescenta à pergunta. */
+export const answers = (text: string, adds: string[]): boolean => {
+  const has = contentStems(text);
+  return adds.filter((w) => has.has(w)).length * 2 > adds.length;
+};
 
 /** Só o que trata do mesmo assunto: uma fala qualquer que divide uma palavra com a pergunta só ocuparia espaço. */
 export function onSubject(events: GameEvent[], asked: string, limit = 4): GameEvent[] {

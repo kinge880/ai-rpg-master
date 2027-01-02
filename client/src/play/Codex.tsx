@@ -3,6 +3,7 @@ import type { CampaignPublicState, NPCAttitude, PublicNPC } from '@rpg/shared';
 import { ImagePlus, MessageCircle } from 'lucide-react';
 import { Portrait } from '../components/Portrait';
 import { storage } from '../lib/api';
+import { Gallery } from './Gallery';
 import { WorldFacts } from './WorldFacts';
 
 const ATTITUDE: Record<NPCAttitude, string> = {
@@ -57,7 +58,7 @@ interface CodexProps {
 }
 
 export const Codex: React.FC<CodexProps> = ({ state, onAct, onDraw, onEditFact, onDeleteFact }) => {
-  const [tab, setTab] = useState<'pessoas' | 'mundo' | 'historia' | 'notas'>('pessoas');
+  const [tab, setTab] = useState<'pessoas' | 'mundo' | 'historia' | 'imagens' | 'notas'>('pessoas');
   const notesKey = `rpg_notes_${state.campaign.roomCode}`;
   const [notes, setNotes] = useState(() => storage.read(notesKey));
   const { publicBriefing, contentLimits } = state.campaign;
@@ -65,7 +66,7 @@ export const Codex: React.FC<CodexProps> = ({ state, onAct, onDraw, onEditFact, 
   return (
     <div className="space-y-5">
       <div role="tablist" aria-label="Códice" className="flex flex-wrap gap-2">
-        {([['pessoas', 'Pessoas'], ['mundo', 'Mundo'], ['historia', 'História'], ['notas', 'Notas']] as const).map(([id, label]) => (
+        {([['pessoas', 'Pessoas'], ['mundo', 'Mundo'], ['historia', 'História'], ['imagens', 'Imagens'], ['notas', 'Notas']] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className="chip">{label}</button>
         ))}
       </div>
@@ -122,6 +123,8 @@ export const Codex: React.FC<CodexProps> = ({ state, onAct, onDraw, onEditFact, 
           )}
         </div>
       )}
+
+      {tab === 'imagens' && <Gallery roomCode={state.campaign.roomCode} current={state.campaign.sceneImageUrl} />}
 
       {tab === 'notas' && (
         <div>

@@ -6,10 +6,11 @@ import { ActionCards } from './ActionCards';
 
 const DICE: DieType[] = ['d4', 'd6', 'd8', 'd10', 'd12', 'd20'];
 
-type Mode = 'fazer' | 'falar' | 'grupo' | 'perguntar';
+type Mode = 'fazer' | 'falar' | 'contar' | 'grupo' | 'perguntar';
 const MODES: Array<{ id: Mode; label: string; prompt: string }> = [
   { id: 'fazer', label: 'Fazer', prompt: 'O que você faz?' },
   { id: 'falar', label: 'Falar', prompt: 'O que você diz?' },
+  { id: 'contar', label: 'Contar', prompt: 'Escreva um trecho: o que acontece agora?' },
   { id: 'grupo', label: 'Grupo', prompt: 'Combine sem gastar a vez' },
   { id: 'perguntar', label: 'Perguntar', prompt: 'Tire uma dúvida com o Mestre' },
 ];
@@ -21,6 +22,8 @@ interface ComposerProps {
   onSend: (text: string, secret?: boolean) => void;
   onFreeRoll?: (roll: { die: DieType; reason: string }) => void;
   onAsk: (text: string) => Promise<{ answer?: string; error?: string }>;
+  /** Modo história: quem joga também escreve a história. */
+  canTell?: boolean;
   /** Só existe com mais gente na mesa. */
   onTalk?: (text: string) => void;
   /** Colegas que ainda vão rolar um dado desta cena. */
@@ -88,7 +91,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
       onTalk?.(clean);
       return;
     }
-    onSend(as === 'falar' ? `Digo: "${clean}"` : clean, hiding);
+    onSend(as === 'falar' ? `Digo: "${clean}"` : as === 'contar' ? `Conto: ${clean}` : clean, hiding);
     setSecret(false);
     setMode('fazer');
   };
@@ -178,8 +181,8 @@ export const Composer: React.FC<ComposerProps> = (props) => {
       )}
 
       <div className="flex flex-wrap items-center gap-1">
-        <div role="group" aria-label="Tipo de mensagem" className="flex gap-1 sm:gap-1.5">
-          {MODES.filter((m) => m.id !== 'grupo' || onTalk).map((m) => (
+        <div role="group" aria-label="Tipo de mensagem" className="flex flex-wrap gap-1 sm:gap-1.5">
+          {MODES.filter((m) => (m.id !== 'grupo' || onTalk) && (m.id !== 'contar' || props.canTell)).map((m) => (
             <button
               key={m.id}
               type="button"

@@ -13,7 +13,7 @@ const SOFT = '#6b6255';
 const ACCENT = '#8a5a14';
 const PAGE = { width: 419.53, height: 595.28 }; // A5
 const MARGIN = { top: 56, bottom: 60, left: 50, right: 50 };
-const MAX_EVENTS = 20_000;
+export const MAX_EVENTS = 20_000;
 
 /** As fontes do livro só têm letras latinas: emoji e marcas de Markdown sairiam como quadrados. */
 const clean = (s: string) =>

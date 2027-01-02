@@ -28,6 +28,7 @@ const withSpeech = (text: string): React.ReactNode[] =>
 const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
   recap: { label: 'Anteriormente', icon: BookOpen },
   quest_active: { label: 'Nova missão', icon: Flag },
+  chapter_done: { label: 'Fim de capítulo', icon: Trophy },
   quest_done: { label: 'Missão concluída', icon: Trophy },
   quest_failed: { label: 'Missão perdida', icon: Flag },
   fight: { label: 'Fim da luta', icon: Swords },
@@ -85,7 +86,7 @@ const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ 
         <p className="font-display text-xl leading-tight font-semibold">{title}</p>
         {!levelUp && meta.detail && <p className="mt-1 text-sm text-slate-300">{meta.detail}</p>}
         {levelUp && <p className="mt-1 text-sm text-slate-300">{event.content}</p>}
-        {meta.reward && meta.card !== 'quest_failed' && <p className="mt-1.5 text-sm font-semibold text-lamp-soft">{meta.card === 'quest_done' ? 'Ganhou' : 'Recompensa'}: {meta.reward}</p>}
+        {meta.reward && meta.card !== 'quest_failed' && <p className="mt-1.5 text-sm font-semibold text-lamp-soft">{meta.card === 'quest_done' || meta.card === 'chapter_done' ? 'Ganhou' : 'Recompensa'}: {meta.reward}</p>}
         {action}
       </div>
     </div>
@@ -158,6 +159,23 @@ interface ChronicleProps {
   children?: React.ReactNode;
 }
 
+const TOLD = 'Conto: ';
+
+interface Outcome { who: string; result: string; price?: string }
+const RESULT: Record<string, string> = { consegue: 'conseguiu', consegue_com_preco: 'conseguiu, mas pagou um preço', nao_consegue: 'não conseguiu' };
+
+/** Modo história: no que deu cada tentativa, no lugar do dado. */
+const Outcomes: React.FC<{ list?: Outcome[] }> = ({ list }) =>
+  list?.length ? (
+    <ul className="mt-3 space-y-1 border-l-2 pl-3 text-sm" style={{ borderColor: 'var(--story-accent)', color: 'var(--story-muted)' }}>
+      {list.map((o) => (
+        <li key={o.who}>
+          <strong>{o.who}</strong> {RESULT[o.result]}{o.price ? `: ${o.price}` : '.'}
+        </li>
+      ))}
+    </ul>
+  ) : null;
+
 export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, draft, speakingId, paused, onListen, onUndo, onRetry, levelAction, failed, children }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
@@ -225,6 +243,7 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
               <div key={keys.get(ev.id)} ref={isLatest ? latestRef : undefined}>
                 {isLatest && <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />}
                 <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
+                <Outcomes list={ev.metadata?.outcomes as Outcome[] | undefined} />
                 <div className="mt-2 -ml-2 flex flex-wrap" style={{ color: 'var(--story-muted)' }}>
                   {onListen && ev.id !== DRAFT_ID && (
                     <button type="button" onClick={() => onListen(ev)} className="story-tool">
@@ -240,8 +259,8 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
           if (ev.type === 'player_action') {
             return (
               <div key={ev.id} className="border-l-2 pl-4" style={{ borderColor: 'var(--story-accent)' }}>
-                <p className="text-sm font-semibold" style={{ color: 'var(--story-accent)' }}>{ev.actorName || 'Jogador'}</p>
-                <p className="mt-0.5 text-base">{ev.content}</p>
+                <p className="text-sm font-semibold" style={{ color: 'var(--story-accent)' }}>{ev.actorName || 'Jogador'}{ev.content.startsWith(TOLD) && ' conta'}</p>
+                <p className="mt-0.5 text-base">{ev.content.startsWith(TOLD) ? ev.content.slice(TOLD.length) : ev.content}</p>
               </div>
             );
           }

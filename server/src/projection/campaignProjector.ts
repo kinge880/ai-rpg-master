@@ -97,6 +97,8 @@ export interface PublicEventMetadataDTO {
   readonly card?: string;
   readonly detail?: string;
   readonly reward?: string;
+  /** Modo história: no que deu cada tentativa da cena. */
+  readonly outcomes?: ReadonlyArray<{ readonly who: string; readonly result: string; readonly price?: string }>;
 }
 
 export interface PublicEventDTO {
@@ -391,7 +393,10 @@ function toAdminCharacterDTO(
 function toPublicEventMetadataDTO(e: GameEvent): PublicEventMetadataDTO | undefined {
   const raw = e.metadata;
   if (!raw) return undefined;
-  const out: Record<string, string | number> = {};
+  const out: Record<string, unknown> = {};
+  if (Array.isArray(raw.outcomes)) {
+    out.outcomes = (raw.outcomes as Array<Record<string, unknown>>).map((o) => ({ who: String(o.who), result: String(o.result), ...(o.price ? { price: String(o.price) } : {}) }));
+  }
   if (e.type === 'roll_result') {
     for (const key of ['total', 'natural', 'dc'] as const) if (typeof raw[key] === 'number') out[key] = raw[key];
     for (const key of ['die', 'degree', 'reason'] as const) if (typeof raw[key] === 'string') out[key] = raw[key];

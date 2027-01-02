@@ -66,6 +66,8 @@ export interface Ruling {
   thing?: boolean;
   /** Alguém resiste: o resultado é do dado. */
   opposed?: string;
+  /** Só examina ou procura. */
+  seeks?: boolean;
   /** Vai a outro lugar. */
   goes?: boolean;
   /** É um golpe, mesmo que contra uma coisa. */
@@ -215,6 +217,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       thing,
       canFail,
       opposed: opponent(r) ?? ((canFail && bodily && kindOf(r) === 'faz') || (thing && r.b_kind === 'ataca') ? 'obstáculo' : undefined),
+      seeks: r.b_kind === 'procura',
       goes: r.b_kind === 'vai',
       strikes: r.b_kind === 'ataca',
       attacks: target,
@@ -349,6 +352,8 @@ export interface Memories {
   recalls: Set<string>;
   /** Quem está deixando a marca ou o esconderijo agora: ela nasce nesta cena, não é lembrança inventada. */
   making: Set<string>;
+  /** Quem perguntou sobre algo de antes ou tentou lembrar. */
+  asks: Set<string>;
   /** O que cada fala deixa para ser lembrado. */
   notes: Array<{ who: string; text: string }>;
 }
@@ -356,7 +361,7 @@ const PASSING = new Set(['pergunta_ou_lembranca', 'gesto_comum', 'luta']);
 /** Só vale o que está mesmo na fala. */
 export function parseMemories(res: AIGenerateResult, actions: Action[], characters: Character[]): Memories {
   const raw = res.toolCalls.find((t) => t.name === MEMORY_TOOL.name)?.arguments?.speeches;
-  const out: Memories = { had: new Map(), recalls: new Set(), making: new Set(), notes: [] };
+  const out: Memories = { had: new Map(), recalls: new Set(), making: new Set(), asks: new Set(), notes: [] };
   const names = contentStems(characters.map((c) => c.name).join(' '));
   for (const r of (Array.isArray(raw) ? raw : []) as Array<Record<string, unknown>>) {
     const found = findByName(characters, str(r?.a_character));
@@ -374,6 +379,7 @@ export function parseMemories(res: AIGenerateResult, actions: Action[], characte
       // Quem pergunta pelo objeto pode só estar usando outro nome para ele: a resposta é do registro.
       if (own.some((w) => told.has(stem(w))) && r.b_thing_past !== 'nao_diz') out.recalls.add(who);
     }
+    if (r.c_kind === 'pergunta_ou_lembranca') out.asks.add(who);
     if (r.c_kind === 'marca_ou_esconderijo') out.making.add(who);
     // Pergunta não conta nada: o que fica é o que foi afirmado.
     const note = PASSING.has(str(r.c_kind)) ? undefined : named(r.c_to_remember);

@@ -1,7 +1,9 @@
 import { contentStems } from './lexicon.js';
 import type { AIGenerateResult, AIToolCall, AIToolDefinition } from './types.js';
 import { normalizeText } from '../engine/transactions.js';
+import { STORY_DIRECTION, type StoryOutcome } from './storyWeight.js';
 import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
+import type { PastAnswer } from '../memory/record.js';
 import { MOVES, NEW_PLACE, mentions, type Move } from '../world/whereabouts.js';
 
 /** Liga cada acontecimento a quem o provocou: se essa pessoa ainda vai rolar um dado, ele não aconteceu. */
@@ -77,7 +79,7 @@ const SCENE_TOOL: AIToolDefinition = {
  * A resposta inteira do Mestre: o que muda na mesa e a cena, em um pedido só que não pode vir pela metade.
  * As regras vêm antes, para a cena já ser escrita de acordo com elas.
  */
-export const briefTool = (rules: string[], places: string[] = []): AIToolDefinition => ({
+export const briefTool = (rules: string[], places: string[] = [], tries: Record<string, unknown> = {}): AIToolDefinition => ({
   ...SCENE_TOOL,
   parameters: {
     ...SCENE_TOOL.parameters,
@@ -100,9 +102,10 @@ export const briefTool = (rules: string[], places: string[] = []): AIToolDefinit
           required: ['tool', 'args'],
         },
       },
+      ...tries,
       ...(SCENE_TOOL.parameters.properties as object),
     },
-    required: ['a_place', 'a_moves', 'a_rules', 'deal', 'beats'],
+    required: ['a_place', 'a_moves', 'a_rules', ...Object.keys(tries), 'deal', 'beats'],
   },
 });
 /** Só a cena, para quando ela faltou. */
@@ -162,9 +165,17 @@ export interface SceneBrief {
   newPlace?: string;
   /** Quem do mundo mudou de lugar. */
   moves?: Move[];
+  /** O que o Mestre respondeu a quem perguntou sobre o passado. */
+  answers?: PastAnswer[];
   /** Heróis que estão em outro lugar. */
   apart?: Array<{ who: string; where: string }>;
   pace: 'rapido' | 'normal' | 'lento';
+}
+
+/** O preço da escolha entra no roteiro como acontecimento: avisar o narrador não basta. */
+export function withPrices(brief: SceneBrief, outcomes: StoryOutcome[]): SceneBrief {
+  const fresh = outcomes.filter((o) => o.price && !wasShown(o.price, brief.beats.map(contentStems)));
+  return { ...brief, beats: [...brief.beats, ...fresh.map((o) => o.price!)], causes: [...(brief.causes ?? brief.beats.map(() => '')), ...fresh.map((o) => o.who)] };
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
@@ -199,12 +210,13 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     place: text(args.a_place) || text(args.place) || undefined,
     newPlace: text(args.a_new_place) || undefined,
     moves: objects(args.a_moves).map((m) => ({ name: text(m.name), does: text(m.does), proof: text(m.proof) })).filter((m) => m.name && m.does),
+    answers: objects(args.a_answers).map((a) => ({ who: text(a.a_who), about: text(a.b_about), basis: text(a.c_basis), text: text(a.d_answer) })).filter((a) => a.who),
     ...(Array.isArray(args.a_apart) ? { apart: objects(args.a_apart).map((a) => ({ who: text(a.who), where: text(a.where) })).filter((a) => a.who && a.where) } : {}),
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
   };
   // Com um dado pedido, a cena pode não ter mais nada a contar: ela para antes dele.
   const rolls = typeof args.a_rules === 'string' ? /request_roll|resolve_attack/.test(args.a_rules) : objects(args.a_rules).some((r) => r.tool === 'request_roll' || r.tool === 'resolve_attack');
-  return brief.beats.length > 0 || brief.npcs.length > 0 || rolls ? brief : undefined;
+  return brief.beats.length > 0 || brief.npcs.length > 0 || brief.answers!.length > 0 || rolls ? brief : undefined;
 }
 
 /** Trechos { ... } completos de um texto, mesmo com chaves dentro de aspas. Um bloco cortado no meio vai até o fim. */
@@ -458,8 +470,13 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
 }
 
 /** Ficha, dado e roteiro saem da mesma resposta: pedidos separados decidiam finais diferentes para a mesma ação. */
-export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só, em uma única chamada de ${SCENE_TOOL.name}. Em a_rules, as ferramentas que a situação exige. Em beats, a cena que elas produzem: nada ganho, perdido, pago ou ferido em um só dos dois. Dano só quando algo machuca o corpo nesta cena, nunca por ver, ouvir, achar ou temer.
-O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Por dinheiro ninguém arrisca a vida, trai os seus nem entrega o que ama: a pessoa recusa do jeito dela. Quem vai rolar um dado agora fica fora de beats, npcs, reveals e hook: isso só se decide depois do dado.
+const direction = (rule: string) => `[DIREÇÃO] Decida uma vez só, em uma única chamada de ${SCENE_TOOL.name}. Em a_rules, as ferramentas que a situação exige. Em beats, a cena que elas produzem: nada ganho, perdido, pago ou ferido em um só dos dois. Dano só quando algo machuca o corpo nesta cena, nunca por ver, ouvir, achar ou temer.
+${rule}
 A cena anda: cada acontecimento muda algo. O que o jogador fez tem resultado concreto: a marca achada tem forma, o obstáculo atacado cede, racha ou mostra por que resiste, e quem andou chegou. Imagem, gesto, fala e ameaça que as últimas cenas já mostraram não voltam iguais: aproxime, transforme ou encerre.
 Seja breve: cada campo com o mínimo de palavras.`;
+export const DIRECT_NOW = direction(
+  'O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Por dinheiro ninguém arrisca a vida, trai os seus nem entrega o que ama: a pessoa recusa do jeito dela. Quem vai rolar um dado agora fica fora de beats, npcs, reveals e hook: isso só se decide depois do dado.'
+);
+/** No modo história não há dado a esperar. */
+export const DIRECT_STORY = direction(STORY_DIRECTION);
 export const SCRIPT_MISSING = `[ROTEIRO] Falta entregar a cena. Chame ${BRIEF_TOOL.name} agora, de acordo com os resultados acima.`;

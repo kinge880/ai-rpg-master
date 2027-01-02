@@ -4,7 +4,7 @@ import { io, type Socket } from 'socket.io-client';
 import { ARCHETYPES, LEVEL_ABILITIES, abilityEffect, abilityOffers, type CampaignPublicState } from '@rpg/shared';
 import { createAppServer, type AppServerInstance } from '../server/src/index.js';
 import { compileGMContext } from '../server/src/memory/contextCompiler.js';
-import { addWorldFact, recordWorldNews, worldFactLines } from '../server/src/world/worldFacts.js';
+import { addWorldFact, dropRetold, factsAtStake, recordWorldNews, worldFactLines } from '../server/src/world/worldFacts.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 
@@ -93,6 +93,99 @@ describe('O que o mundo sabe', () => {
     expect(t.facts()).toHaveLength(0);
     addWorldFact(app.db, t.id, { kind: 'promise', text: promise.text, people: ['Ana'] });
     expect(addWorldFact(app.db, t.id, { kind: 'promise', text: 'Ana prometeu a Borin devolver o martelo.', people: ['Ana'] })).toBeUndefined();
+  });
+
+  it('o fato que mudou toma o lugar do antigo, e textos parecidos não se apagam', async () => {
+    const t = await table();
+    const note = (text: string, replaces?: string) => ({ kind: 'note' as const, text, people: [], witnesses: [], evidence: '', replaces });
+    const pairs = [['A chave está no sótão.', 'A chave está no porão.'], ['Borin é aliado do grupo.', 'Borin não é mais aliado do grupo.'], ['Kael deve 40 moedas a Mira.', 'Kael pagou 40 moedas a Mira.']];
+    for (const [old, now] of pairs) {
+      app.db.saveWorldFacts(t.id, []);
+      const first = addWorldFact(app.db, t.id, { kind: 'note', text: old, people: [] })!;
+      recordWorldNews(app.db, t.id, { settled: [], facts: [note(now, first.id)] });
+      expect(t.facts().map((f) => [f.text, f.status])).toEqual([[old, 'closed'], [now, 'open']]);
+      // Encerrado e trocado na mesma cena, e sem a IA dizer qual: nenhum dos dois se perde.
+      app.db.saveWorldFacts(t.id, [{ ...first }]);
+      recordWorldNews(app.db, t.id, { settled: [first.id], facts: [note(now)] });
+      expect(t.facts().map((f) => f.status)).toEqual(['closed', 'open']);
+      // O que o grupo fixou, só o grupo muda.
+      app.db.saveWorldFacts(t.id, [{ ...first, pinned: true }]);
+      recordWorldNews(app.db, t.id, { settled: [], facts: [note(now, first.id)] });
+      expect(t.facts().map((f) => f.status)).toEqual(['open', 'open']);
+    }
+    app.db.saveWorldFacts(t.id, []);
+    const vow = addWorldFact(app.db, t.id, { kind: 'promise', text: promise.text, people: ['Ana'] })!;
+    recordWorldNews(app.db, t.id, { settled: [], facts: [note('Ana olhou o martelo de Borin.', vow.id), note('A lua nasceu vermelha.', vow.id)] });
+    expect(t.facts()[0].status).toBe('open');
+  });
+
+  it('a conferência lê qual fato a novidade substitui', async () => {
+    const t = await table();
+    addWorldFact(app.db, t.id, { kind: 'note', text: 'A chave está no sótão.', people: [] });
+    t.say.narration = ['Ana esconde a chave no porão da casa.'];
+    t.say.report = [{ facts: [{ a_replaces: 1, kind: 'note', text: 'A chave está no porão.', people: [], witnesses: [], evidence: 'Ana esconde a chave no porão' }] }];
+    await t.act('Escondo a chave no porão.');
+    expect(t.facts().map((f) => [f.text, f.status])).toEqual([['A chave está no sótão.', 'closed'], ['A chave está no porão.', 'open']]);
+  });
+
+  it('número errado não apaga outro assunto, e uma novidade encerra todos os fatos que troca', async () => {
+    const t = await table();
+    const add = (text: string, people: string[] = ['Ana']) => addWorldFact(app.db, t.id, { kind: 'note', text, people })!.id;
+    const [knife, barrel, retold, ally] = [add('Ana enterrou a faca sob a figueira.'), add('Ana: Guardo a corda no barril'), add('A corda de Ana está dentro do barril.'), add('Ana e Borin são aliados.', ['Ana', 'Borin'])];
+    const news = (text: string, people: string[], replaces: string[]) => recordWorldNews(app.db, t.id, { settled: [], facts: [{ kind: 'note', text, people, witnesses: [], evidence: '', replaces }] });
+    news('Ana levou a corda para o moinho.', ['Ana'], [knife, barrel, retold]);
+    news('Borin rompeu com Ana.', ['Borin', 'Ana'], [ally]);
+    expect(t.facts().filter((f) => f.status === 'open').map((f) => f.text)).toEqual(['Ana enterrou a faca sob a figueira.', 'Ana levou a corda para o moinho.', 'Borin rompeu com Ana.']);
+  });
+
+  it('a fala guardada some quando o fato reescrito diz o mesmo, e fica quando ele perde o que importa', async () => {
+    const t = await table();
+    const said = addWorldFact(app.db, t.id, { kind: 'note', text: 'Ana: Confesso a Borin que tenho medo de sinos', people: ['Ana'] })!.id;
+    dropRetold(app.db, t.id, [said], [{ text: 'Ana fez uma confissão.', evidence: 'Confesso a Borin que tenho medo de sinos' }]);
+    expect(t.facts()).toHaveLength(1);
+    dropRetold(app.db, t.id, [said], [{ text: 'Ana tem medo de sinos.', evidence: 'tenho medo de sinos' }]);
+    expect(t.facts()).toHaveLength(0);
+  });
+
+  it('o fato antigo de que a cena trata chega à conferência, por mais fatos que haja depois dele', () => {
+    const facts = Array.from({ length: 40 }, (_, i) => ({ id: String(i), kind: 'note' as const, text: i === 0 ? 'A faca de prata está no barril de sal.' : `zunzum${i} naquela${i} esquina${i}`, people: [], status: 'open' as const, createdAt: '' }));
+    const stake = factsAtStake(facts, 'Ana tira a faca do barril e a enterra sob a figueira.');
+    expect(stake).toHaveLength(20);
+    expect(stake[0].id).toBe('0');
+    expect(stake.at(-1)!.id).toBe('39');
+  });
+
+  it('o plano secreto soma: mistério novo não apaga os outros, e só sai o que acabou', async () => {
+    const t = await table();
+    const set = (p: object) => app.world.updateNarrativePlan(t.id, p);
+    set({ openMysteries: ['Quem apagou o farol?', 'O que canta no poço?'], npcLies: ['Mira diz que dormia'] });
+    set({ openMysteries: ['De quem é o anel?', 'Quem apagou o farol?'] });
+    expect(set({}).openMysteries).toEqual(['Quem apagou o farol?', 'O que canta no poço?', 'De quem é o anel?']);
+    const after = set({ endedItems: ['O que canta no poço?'], hiddenThreats: ['Um vigia no telhado'] });
+    expect(after).toMatchObject({ openMysteries: ['Quem apagou o farol?', 'De quem é o anel?'], npcLies: ['Mira diz que dormia'], hiddenThreats: ['Um vigia no telhado'] });
+    for (let i = 0; i < 20; i++) set({ openMysteries: [`Mistério ${i}`] });
+    expect(set({}).openMysteries).toHaveLength(10);
+  });
+
+  it('nenhuma cena fica sem resumo, e o resumo antigo volta quando se fala dele', async () => {
+    const t = await table();
+    const say = (content: string, type: 'narration' | 'system' = 'narration') => app.db.addEvent({ campaignId: t.id, type, visibility: type === 'system' ? 'gm_only' : 'public', content });
+    const first = say('Ana enterra o sino de prata.');
+    app.db.addMemorySummary(t.id, 'Ana enterrou o sino de prata junto ao poço.', first.id);
+    for (let i = 0; i < 5; i++) say(`A cena ${i} acontece.`);
+    for (let i = 0; i < 60; i++) say(`registro ${i}`, 'system');
+    await app.ai.summarizeRecentEvents(t.id);
+    const asked = t.asked.filter((a) => a.startsWith('Você é o RESUMIDOR')).at(-1)!;
+    expect(asked).toContain('A cena 0 acontece.');
+    expect(asked).toContain('Ana enterrou o sino de prata junto ao poço.');
+    expect(asked).not.toContain('Ana enterra o sino de prata.');
+    for (let i = 0; i < 4; i++) app.db.addMemorySummary(t.id, `Dia ${i} de viagem.`);
+    const context = (said: string) => {
+      app.db.addEvent({ campaignId: t.id, type: 'player_action', visibility: 'public', actorName: 'Ana', content: said });
+      return compileGMContext(app.db, t.id).messages.map((m) => m.content).join('\n').split('=== RESUMOS COMPACTADOS ===')[1] ?? '';
+    };
+    expect(context('Olho o mar.')).not.toContain('junto ao poço');
+    expect(context('Onde enterrei o sino de prata?')).toContain('junto ao poço');
   });
 
   it('NPC que não estava lá e comenta o segredo faz a cena ser reescrita, uma vez', async () => {

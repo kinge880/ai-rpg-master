@@ -21,6 +21,9 @@ npm.cmd run build
 npm.cmd start
 ```
 
+### Memória por sentido (opcional, grátis)
+Abra `INSTALAR_MEMORIA.bat` uma vez. Ele baixa cerca de 800 MB para a pasta `memory-model` (modelo [multilingual-e5-base](https://huggingface.co/intfloat/multilingual-e5-base), licença MIT). O Mestre passa a achar lembranças antigas mesmo quando a pergunta usa outras palavras. Roda no processador, sem chave nem pedidos à IA, e usa cerca de 700 MB de memória. Para desligar, apague a pasta `memory-model/modelo`.
+
 ### Voz do narrador no próprio PC (opcional, grátis)
 > **Desativada por enquanto.** O jogo não gera voz. Para religar, mude `voiceNarration.enabled` para `true` em `shared/src/narrators.ts` e compile de novo.
 

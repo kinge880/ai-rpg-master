@@ -1,3 +1,4 @@
+import type { Meant } from './meaning.js';
 import type { GameEvent, NPCEntity } from '@rpg/shared';
 import { relatedTerms as relatedWords } from '../ai/lexicon.js';
 import type { CampaignMemoryRecord, FtsVisibilityFilter, GameDatabase } from '../db/database.js';
@@ -53,6 +54,8 @@ export interface RetrievedCampaignMemory {
   historicalEvents: GameEvent[];
   /** Os que respondem ao que os jogadores disseram, do mais próximo ao mais distante. */
   askedEvents: GameEvent[];
+  /** Os que se destacam pelo sentido, mesmo sem palavra em comum com a fala. */
+  meantEvents: GameEvent[];
   expandedNpcs: NPCEntity[];
 }
 
@@ -114,7 +117,9 @@ export function retrieveCampaignMemory(
   maxItems = 8,
   audience?: MemoryAudience,
   /** O que cada jogador acabou de dizer. Vem antes da cena: misturadas, as palavras da pergunta se perdem entre as dela. */
-  spoken: string[] = []
+  spoken: string[] = [],
+  /** O que a busca por sentido achou para cada fala, quando está instalada. */
+  meant: Map<string, Meant[]> = new Map()
 ): RetrievedCampaignMemory {
   const ftsQuery = buildFtsQuery(queryText);
   const allNpcs = db.listNPCs(campaignId);
@@ -130,17 +135,20 @@ export function retrieveCampaignMemory(
       ...[exact, wide].filter(Boolean).map((q) => db.searchEventsFts(campaignId, q, maxItems * 2, visFilter, recent)),
       ...(wide ? [db.searchEventsFts(campaignId, wide, maxItems * 2, visFilter, recent, 'event_terms_fts')] : []),
     ]);
-  const asked = spoken.map((s) => [buildFtsQuery(s), relatedWords(s).join(' OR ')] as const).filter(([q, w]) => q || w);
+  // Quem não pode saber sai antes do limite, como na busca por palavras.
+  const byMeaning = new Map([...meant].map(([s, list]) => [s, db.getEventsByIds(campaignId, list.slice(0, 200).map((m) => m.id)).filter((e) => !recentEventIds.has(e.id) && isEventAllowedForAudience(e, audience)).slice(0, maxItems * 2)]));
+  const sure = new Set([...meant.values()].flat().filter((m) => m.sure).map((m) => m.id));
+  const asked = spoken.map((s) => [buildFtsQuery(s), relatedWords(s).join(' OR '), byMeaning.get(s) ?? []] as const).filter(([q, w, m]) => q || w || m.length);
   /** Três de cada quatro vagas são do que os jogadores disseram, divididas entre eles; o resto é da cena. */
-  const share = <T extends { id: string }>(about: (exact: string, wide: string) => T[]): { all: T[]; mine: T[] } => {
-    const lists = asked.map(([q, w]) => about(q, w));
+  const share = <T extends { id: string }>(about: (exact: string, wide: string, near?: GameEvent[]) => T[]): { all: T[]; mine: T[] } => {
+    const lists = asked.map(([q, w, near]) => about(q, w, [...near]));
     const turns = Array.from({ length: maxItems * 2 }, (_, i) => lists.flatMap((l) => l[i] ?? [])).flat();
     const unique = (list: T[]) => [...new Map(list.map((x) => [x.id, x])).values()];
     const mine = unique(turns).slice(0, Math.ceil(maxItems * 0.75));
     return { mine, all: unique([...mine, ...about(ftsQuery, wideQuery)]).slice(0, maxItems) };
   };
   const ftsMemories = share(memoriesAbout).all.filter((m) => isMemoryAllowedForAudience(m, audience));
-  const found = share(eventsAbout);
+  const found = share((q, w, near = []) => (near.length ? fuse([eventsAbout(q, w), near as Array<GameEvent & { score: number }>]) : eventsAbout(q, w)));
   const ftsEvents = found.all.filter((e) => isEventAllowedForAudience(e, audience));
 
   // 1-hop expansion: NPCs e entidades relacionadas (sujeito/objeto de memórias, locais, itens, facções)
@@ -210,6 +218,7 @@ export function retrieveCampaignMemory(
     memories: Array.from(memoryById.values()).slice(0, maxItems + 4),
     historicalEvents: ftsEvents,
     askedEvents: found.mine.filter((e) => isEventAllowedForAudience(e, audience)),
+    meantEvents: [...new Map([...byMeaning.values()].flat().filter((e) => sure.has(e.id)).map((e) => [e.id, e])).values()],
     expandedNpcs,
   };
 }

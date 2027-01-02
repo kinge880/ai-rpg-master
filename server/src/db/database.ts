@@ -184,6 +184,31 @@ function maskKey(key: string): string | undefined {
   return `${key.slice(0, 4)}...${key.slice(-4)}`;
 }
 
+function toGameEvent(row: unknown): GameEvent {
+  const r = toPlain<{
+    id: string;
+    campaign_id: string;
+    type: GameEvent['type'];
+    visibility: GameEvent['visibility'];
+    target_player_id: string | null;
+    actor_name: string | null;
+    content: string;
+    metadata_json: string | null;
+    created_at: string;
+  }>(row);
+  return {
+    id: r.id,
+    campaignId: r.campaign_id,
+    type: r.type,
+    visibility: r.visibility,
+    targetPlayerId: r.target_player_id ?? undefined,
+    actorName: r.actor_name ?? undefined,
+    content: r.content,
+    metadata: r.metadata_json ? JSON.parse(r.metadata_json) : undefined,
+    createdAt: r.created_at,
+  };
+}
+
 export class GameDatabase {
   public db!: DatabaseSyncType;
   public readonly dbPath: string;
@@ -767,6 +792,7 @@ export class GameDatabase {
         pendingConsequences: parsedPlan.pendingConsequences || [],
         openMysteries: parsedPlan.openMysteries || [],
         discoveredClues: parsedPlan.discoveredClues || [],
+        ...(parsedPlan.path ? { path: parsedPlan.path } : {}),
       },
     };
   }
@@ -1081,32 +1107,7 @@ export class GameDatabase {
     const rows = this.db
       .prepare('SELECT * FROM events WHERE campaign_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
       .all(campaignId, limit);
-    return rows
-      .map((row) => {
-        const r = toPlain<{
-          id: string;
-          campaign_id: string;
-          type: GameEvent['type'];
-          visibility: GameEvent['visibility'];
-          target_player_id: string | null;
-          actor_name: string | null;
-          content: string;
-          metadata_json: string | null;
-          created_at: string;
-        }>(row);
-        return {
-          id: r.id,
-          campaignId: r.campaign_id,
-          type: r.type,
-          visibility: r.visibility,
-          targetPlayerId: r.target_player_id ?? undefined,
-          actorName: r.actor_name ?? undefined,
-          content: r.content,
-          metadata: r.metadata_json ? JSON.parse(r.metadata_json) : undefined,
-          createdAt: r.created_at,
-        };
-      })
-      .reverse();
+    return rows.map(toGameEvent).reverse();
   }
 
   /** Eventos da história atual: depois de uma troca, a anterior não conta. */
@@ -1114,6 +1115,23 @@ export class GameDatabase {
     const since = this.getCampaignSettings(assertCampaignId(campaignId)).storySince;
     const events = this.listEvents(campaignId, limit);
     return since ? events.filter((e) => e.createdAt >= since) : events;
+  }
+
+  /** As cenas da história atual que a busca por sentido lê. A fala do jogador fica de fora: uma pergunta antiga seria sempre a mais parecida com a nova. */
+  public listScenesToRemember(campaignId: string): Array<{ id: string; content: string }> {
+    const cid = assertCampaignId(campaignId);
+    const rows = this.db
+      .prepare("SELECT id, content FROM events WHERE campaign_id = ? AND type IN ('narration', 'npc_dialogue', 'whisper') AND visibility <> 'gm_only' AND created_at >= ? AND trim(content) <> '' ORDER BY created_at")
+      .all(cid, this.getCampaignSettings(cid).storySince ?? '');
+    return rows.map((r) => toPlain<{ id: string; content: string }>(r));
+  }
+
+  /** Os eventos pedidos, na ordem em que foram pedidos. */
+  public getEventsByIds(campaignId: string, ids: string[]): GameEvent[] {
+    if (ids.length === 0) return [];
+    const rows = this.db.prepare('SELECT * FROM events WHERE campaign_id = ? AND id IN (SELECT value FROM json_each(?))').all(assertCampaignId(campaignId), JSON.stringify(ids));
+    const byId = new Map(rows.map(toGameEvent).map((e) => [e.id, e]));
+    return ids.flatMap((id) => byId.get(id) ?? []);
   }
 
   /** Apaga o que pertence só à história atual. Personagens, notas, crônica e livro ficam. */
@@ -1163,14 +1181,14 @@ export class GameDatabase {
     return toPlain<{ total: number }>(row).total;
   }
 
-  public listMemorySummaries(campaignId: string, limit = 5): { id: string; summary: string; createdAt: string }[] {
+  public listMemorySummaries(campaignId: string, limit = 5): { id: string; summary: string; createdAt: string; upToEventId?: string }[] {
     const rows = this.db
-      .prepare('SELECT id, summary, created_at FROM memory_summaries WHERE campaign_id = ? ORDER BY created_at DESC LIMIT ?')
+      .prepare('SELECT id, summary, created_at, up_to_event_id FROM memory_summaries WHERE campaign_id = ? ORDER BY created_at DESC LIMIT ?')
       .all(campaignId, limit);
     return rows
       .map((row) => {
-        const r = toPlain<{ id: string; summary: string; created_at: string }>(row);
-        return { id: r.id, summary: r.summary, createdAt: r.created_at };
+        const r = toPlain<{ id: string; summary: string; created_at: string; up_to_event_id: string | null }>(row);
+        return { id: r.id, summary: r.summary, createdAt: r.created_at, ...(r.up_to_event_id ? { upToEventId: r.up_to_event_id } : {}) };
       })
       .reverse();
   }

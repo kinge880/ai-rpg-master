@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import type { WorldFact, WorldFactKind } from '@rpg/shared';
 import { WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
-import { closeness } from '../ai/lexicon.js';
+import { closeness, contentStems } from '../ai/lexicon.js';
+import { isGrounded } from '../ai/sceneFacts.js';
 import { normalizeText } from '../engine/transactions.js';
 
 const MAX_FACTS = 120;
@@ -13,7 +14,7 @@ const CONTEXT_CHARS = 1100;
 
 /** O que a conferência da narração encontrou de novo sobre o mundo. */
 export interface WorldNews {
-  facts: Array<{ kind: WorldFactKind; text: string; people: string[]; witnesses: string[]; evidence: string }>;
+  facts: Array<{ kind: WorldFactKind; text: string; people: string[]; witnesses: string[]; evidence: string; /** Ids dos fatos conhecidos que este atualiza ou repete. */ replaces?: string | string[] }>;
   /** Ids dos fatos que a cena mostrou cumpridos ou desfeitos. */
   settled: string[];
 }
@@ -25,6 +26,12 @@ export function alike(a: string, b: string, share = 0.7): boolean {
   const [small, big] = [words(a), words(b)].sort((x, y) => x.size - y.size);
   if (small.size === 0) return normalizeText(a) === normalizeText(b);
   return [...small].filter((w) => big.has(w)).length / small.size >= share;
+}
+
+/** O mesmo texto, mesmo com as palavras em outra ordem. Semelhança não basta: "é aliado" e "não é mais aliado" diferem em duas palavras, e dizem o contrário. */
+export function sameText(a: string, b: string): boolean {
+  const key = (s: string) => [...new Set(normalizeText(s).split(' ').filter(Boolean))].sort().join(' ');
+  return key(a) === key(b);
 }
 
 /** O que esta pessoa pode ver. Sem jogador, só o que é de todos. */
@@ -45,16 +52,28 @@ function trim(facts: WorldFact[]): WorldFact[] {
 export function addWorldFact(
   db: GameDatabase,
   campaignId: string,
-  fact: Pick<WorldFact, 'kind' | 'text' | 'people'> & Partial<Pick<WorldFact, 'knownBy' | 'playerId' | 'status'>>
+  fact: Pick<WorldFact, 'kind' | 'text' | 'people'> & Partial<Pick<WorldFact, 'knownBy' | 'playerId' | 'status'>> & { replaces?: string | string[] }
 ): WorldFact | undefined {
   const text = fact.text.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
   if (!text) return undefined;
-  const facts = db.getWorldFacts(campaignId);
+  let facts = db.getWorldFacts(campaignId);
   const samePeople = (f: WorldFact) => f.people.some((p) => fact.people.some((q) => normalizeText(p) === normalizeText(q)));
   const known = facts.find(
-    (f) => f.playerId === fact.playerId && (f.kind === fact.kind || f.kind === 'note' || fact.kind === 'note') && (alike(f.text, text) || (f.kind === 'death' && samePeople(f)))
+    (f) => f.playerId === fact.playerId && (f.kind === fact.kind || f.kind === 'note' || fact.kind === 'note') && (sameText(f.text, text) || (f.kind === 'death' && samePeople(f)))
   );
   if (known) return undefined;
+  // O fato novo toma o lugar do antigo, que fica guardado como encerrado. O que o grupo fixou ou corrigiu só o grupo muda,
+  // uma promessa só termina quando alguém a cumpre, e morte tem caminho próprio.
+  const ids = [fact.replaces ?? []].flat();
+  const now = contentStems(text);
+  const names = contentStems([...fact.people, ...db.listCharacters(campaignId).map((c) => c.name), ...db.listNPCs(campaignId).map((n) => n.name)].join(' '));
+  /** O número que a IA deu pode estar errado. Dividir só o nome de alguém não faz o mesmo assunto, a não ser que seja o laço entre as mesmas duas pessoas. */
+  const aboutSame = (f: WorldFact) =>
+    (f.people.length === 0 || fact.people.length === 0 || samePeople(f)) &&
+    ([...contentStems(f.text)].some((x) => now.has(x) && !names.has(x)) || f.people.filter((p) => fact.people.some((q) => normalizeText(p) === normalizeText(q))).length >= 2);
+  const over = (f: WorldFact) =>
+    ids.includes(f.id) && f.playerId === fact.playerId && f.status === 'open' && !f.pinned && !f.edited && f.kind !== 'death' && (f.kind !== 'promise' || fact.kind === 'promise') && aboutSame(f);
+  facts = facts.map((f) => (over(f) ? { ...f, status: 'closed' as const } : f));
   const made: WorldFact = {
     id: crypto.randomUUID(),
     kind: fact.kind,
@@ -82,6 +101,27 @@ export function recordWorldNews(db: GameDatabase, campaignId: string, news: Worl
     // Boato corre solto: não tem lista de quem sabe.
     addWorldFact(db, campaignId, { ...f, ...(f.kind === 'rumor' ? {} : { knownBy }), playerId });
   }
+}
+
+/** A fala guardada palavra por palavra e o mesmo fato reescrito nesta cena: fica o reescrito, desde que diga quase tudo da fala, ou do trecho dela de que saiu. */
+export function dropRetold(db: GameDatabase, campaignId: string, spoken: string[], written: Array<{ text: string; evidence: string }>): void {
+  const facts = db.getWorldFacts(campaignId);
+  const names = contentStems([...db.listCharacters(campaignId).map((c) => c.name), ...db.listNPCs(campaignId).map((n) => n.name)].join(' '));
+  const covers = (text: string, part: string) => {
+    const said = [...contentStems(part)].filter((w) => !names.has(w));
+    return said.length > 0 && said.filter((w) => contentStems(text).has(w)).length / said.length >= 0.6;
+  };
+  const retold = (f: WorldFact) => written.some((n) => covers(n.text, f.text) || (isGrounded(n.evidence, f.text) && covers(n.text, n.evidence)));
+  const kept = facts.filter((f) => !spoken.includes(f.id) || f.pinned || f.edited || !retold(f));
+  if (kept.length < facts.length) db.saveWorldFacts(campaignId, kept);
+}
+
+/** Os fatos que a cena pode mudar: os que tratam do que se passou nela e os mais novos, na ordem em que foram anotados. Só os últimos deixava de fora justamente o antigo que acabou de mudar. */
+export function factsAtStake(facts: WorldFact[], scene: string, limit = 20): WorldFact[] {
+  const open = facts.filter((f) => f.status === 'open');
+  const near = open.map((f) => ({ f, near: closeness(f.text, scene) })).filter((x) => x.near > 1).sort((a, b) => b.near - a.near).slice(0, limit / 2).map((x) => x.f);
+  const chosen = new Set([...near, ...[...open].reverse()].slice(0, limit + near.length).filter((f, i, all) => all.indexOf(f) === i).slice(0, limit));
+  return open.filter((f) => chosen.has(f));
 }
 
 /** Alguém voltou da morte: o registro não pode continuar dizendo o contrário. */

@@ -16,17 +16,18 @@ import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 export const LEDGER_NOTES_SCHEMA = {
   facts: {
     type: 'array',
-    description: 'Até 3 fatos que ainda vão importar daqui a várias cenas. Vazio se nenhum.',
+    description: 'Até 3 fatos novos, ou que mudaram, que ainda vão importar daqui a várias cenas. Vazio se nenhum.',
     items: {
       type: 'object',
       properties: {
+        a_replaces: { type: 'array', items: { type: 'number' }, description: 'Números de todos os fatos em FATOS CONHECIDOS que deixam de valer com este, ou que ele repete. Vazio se é outro assunto.' },
         kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
         text: { type: 'string', description: 'Uma frase completa: quem fez, com o nome, e a palavra, o número ou o lugar exato.' },
         people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
         witnesses: { type: 'array', items: { type: 'string' }, description: 'NPCs que viram ou ouviram na cena.' },
         evidence: { type: 'string', description: 'Trecho copiado literalmente da narração ou da ação.' },
       },
-      required: ['kind', 'text', 'evidence'],
+      required: ['a_replaces', 'kind', 'text', 'evidence'],
     },
   },
   settled: {
@@ -254,13 +255,14 @@ export function parseLedgerNews(
       people: names(f.people),
       witnesses: names(f.witnesses),
       evidence: String(f.evidence ?? ''),
+      replaces: (Array.isArray(f.a_replaces) ? f.a_replaces : String(f.a_replaces ?? '').split(/\D+/)).flatMap((n) => scene.facts[Number(n) - 1]?.id ?? []),
     }))
     .filter((f) => f.kind in WORLD_FACT_LABELS && f.text && isGrounded(f.evidence, told))
     .slice(0, 3);
   // Um fato só se encerra com a cena que o encerra: o trecho existe e fala da mesma coisa, além do nome das pessoas.
   const promised = list(payload.a_promises)
     .filter((p) => p.status === 'ja_cumprida' || p.status === 'impossivel_agora')
-    .map((p): Record<string, unknown> => ({ number: p.number, evidence: p.evidence, outcome: p.status === 'ja_cumprida' ? 'cumprido' : 'desfeito', asked: true }));
+    .map((p): Record<string, unknown> => ({ number: p.number, evidence: p.evidence || p.description, outcome: p.status === 'ja_cumprida' ? 'cumprido' : 'desfeito', asked: true }));
   const settled = [...promised, ...list(payload.settled)].flatMap((s) => {
     const fact = scene.facts[Number(s.number) - 1];
     if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito')) return [];
@@ -689,6 +691,8 @@ export async function applyNarratedChanges(params: {
         break;
       }
       case 'heal':
+        // Na luta, curar é habilidade, poção ou socorro, e cada um já registrou a sua. Uma frase da cena não devolve vida.
+        if (fight) break;
         if (char.hpCurrent < char.hpMax && pending('heal', `${char.name} não recuperou PV.`)) {
           await run('update_character', {
             characterName: char.name,

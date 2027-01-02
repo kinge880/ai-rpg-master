@@ -230,6 +230,46 @@ export interface NarrativeDanger {
   rumor?: boolean;
 }
 
+export type StoryStepKind = 'lugar' | 'pessoa' | 'item' | 'luta' | 'missao' | 'cena';
+
+export interface StoryStep {
+  id: string;
+  kind: StoryStepKind;
+  /** Nome do lugar, pessoa, item ou missão. Vazio quando só a cena pode mostrar. */
+  target: string;
+  text: string;
+  status: 'open' | 'done' | 'skipped';
+  /** A frase da história que mostrou o passo. */
+  proof?: string;
+}
+
+export interface StoryMilestone {
+  id: string;
+  /** O que passa a ser verdade na história. */
+  change: string;
+  steps: StoryStep[];
+  status: 'open' | 'done' | 'skipped';
+}
+
+export interface StoryChapter {
+  number: number;
+  title: string;
+  goal: string;
+  milestones: StoryMilestone[];
+  since: string;
+}
+
+/** O caminho da história, escrito pela IA e conferido pelo servidor. */
+export interface StoryPath {
+  chapter?: StoryChapter;
+  past: Array<{ number: number; title: string; changes: string[]; since: string; endedAt: string; /** O que a mesa viveu nele. A primeira frase vale sozinha. */ summary?: string }>;
+  /** Cenas jogadas fora de luta, e em qual delas o último passo foi dado. */
+  scenes: number;
+  lastStep: number;
+  /** Cada fio solto e a última cena que tocou nele. */
+  threads: Record<string, number>;
+}
+
 export interface NarrativePlan {
   sceneLocation: string;
   hiddenThreats: string[];
@@ -240,6 +280,7 @@ export interface NarrativePlan {
   pendingConsequences: string[];
   openMysteries: string[];
   discoveredClues: string[];
+  path?: StoryPath;
 }
 
 export type MapNodeType =

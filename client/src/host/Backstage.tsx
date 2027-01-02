@@ -31,6 +31,20 @@ export const Backstage: React.FC<{ xray: AdminXRayState }> = ({ xray }) => {
             {danger.preventionClues.length > 0 && <p className="mt-3 text-sm text-slate-400">Pistas para evitar: {danger.preventionClues.join('; ')}</p>}
           </section>
         )}
+        {plan.path?.chapter && (
+          <section>
+            <h3 className="text-xl">Capítulo {plan.path.chapter.number}: {plan.path.chapter.title}</h3>
+            <p className="mt-1 text-slate-300">{plan.path.chapter.goal}</p>
+            <ol className="mt-3 list-decimal space-y-3 pl-5 text-slate-200 marker:text-violet-400">
+              {plan.path.chapter.milestones.map((m) => (
+                <li key={m.id}>
+                  <p>{m.change}{m.status !== 'open' && <span className="text-sm text-slate-400"> ({m.status === 'done' ? 'aconteceu' : 'deixado de lado'})</span>}</p>
+                  <ul className="mt-1 space-y-0.5 text-sm text-slate-400">{m.steps.map((s) => <li key={s.id}>{s.status === 'done' ? 'Feito: ' : s.status === 'skipped' ? 'Sem efeito: ' : 'Falta: '}{s.text}</li>)}</ul>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
         <Secrets title="Ameaças ocultas" items={plan.hiddenThreats} />
         <Secrets title="Mentiras em jogo" items={plan.npcLies} />
         <Secrets title="Mistérios abertos" items={plan.openMysteries} />

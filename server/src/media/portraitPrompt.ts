@@ -98,6 +98,17 @@ export function fallbackTranslatePortraitPrompt(input: PortraitPromptInput, with
 }
 
 /**
+ * Regras de qualquer descrição de personagem. O que a ficha não diz é decidido uma vez e guardado:
+ * deixado em aberto, o modelo de imagem inventa outro cabelo e outra roupa a cada cena.
+ */
+export const LOOK_RULES =
+  'Begin with age, race and gender in 2 to 5 words, then a comma. Keep every trait that was given (height, build, hair, skin, eyes, face, clothes with their colors and wear, things worn and where they are worn) and never contradict or replace any. ' +
+  'A non-human race also needs its visible marks. Then complete what was not said, with concrete choices that fit the race, the class and the theme: hair color and style, skin, and the color of the main clothes.';
+
+/** A descrição que vale para as cenas: o pedido do retrato sem o enquadramento. */
+export const lookIn = (portraitPrompt: string): string => portraitPrompt.replace(/^[^,]*\bportrait,\s*/i, '');
+
+/**
  * Converte a descrição do personagem (mesmo em português com erros de digitação)
  * em um prompt visual curto e fiel em inglês, priorizando altura, biotipo e cor de cabelo.
  */
@@ -123,13 +134,9 @@ export async function buildFaithfulPortraitPrompt(
         {
           role: 'system',
           content:
-            'You convert RPG character descriptions (often in Portuguese with typos) into a single concise English image-generation prompt (30-55 words).\n' +
-            'STRICT RULES:\n' +
-            '1. Put the exact physical traits FIRST: gender, exact height/stature (e.g. "short stature"), exact body build (e.g. "very skinny slender frail build, narrow shoulders" vs "muscular"), exact hair color and style (e.g. "vibrant bright red ginger hair" — NEVER default to black hair if another color is given), face, age.\n' +
-            '2. NEVER add traits that contradict the user (if user asked for short/skinny, NEVER use tall, muscular, bulky, heroic build).\n' +
-            '3. Start with "three-quarter body RPG character portrait" whenever height or body build is mentioned so the body shape is clearly visible.\n' +
-            '4. Add subtle outfit/gear matching the campaign theme, race and archetype without overriding body or hair.\n' +
-            '5. Return ONLY the English prompt on one line, no quotes, no explanation.',
+            'You convert RPG character descriptions (often in Portuguese with typos) into a single concise English look for an image model (35-55 words).\n' +
+            `${LOOK_RULES}\n` +
+            'Return ONLY the English look on one line: no quotes, no names, no art style, no explanation.',
         },
         {
           role: 'user',
@@ -144,7 +151,7 @@ export async function buildFaithfulPortraitPrompt(
       .trim();
 
     if (cleaned.length >= 15) {
-      return cleaned.slice(0, 380);
+      return `three-quarter body RPG character portrait, ${cleaned.slice(0, 420)}`;
     }
   } catch (err) {
     console.warn('[PortraitPrompt] Falha na tradução via IA, usando fallback determinístico:', err);

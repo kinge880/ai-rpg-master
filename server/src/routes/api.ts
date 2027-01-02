@@ -192,7 +192,7 @@ export function registerApiRoutes(
         db,
         imageGen,
         campaign.id,
-        async () => ({ prompt, seedKey: campaign.id }),
+        async () => ({ prompt }),
         () => rooms.broadcastStateSync(campaign.id)
       ).catch(() => {});
     }
@@ -584,6 +584,7 @@ export function registerApiRoutes(
     const prompt = await buildFaithfulPortraitPrompt(body, ai, cfg);
     const portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg, {
       style: resolveVisualStyle(body.visualStyle, body.theme),
+      appearance: body.appearance,
     });
     return { portraitUrl, promptUsed: prompt };
   });
@@ -840,6 +841,7 @@ export function registerApiRoutes(
       );
       portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg, {
         style: resolveVisualStyle(camp?.visualStyle, effectiveTheme),
+        appearance: charData.appearance,
       });
     }
 

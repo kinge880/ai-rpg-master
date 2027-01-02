@@ -1114,7 +1114,7 @@ export class RoomManager {
         imageGen.generateCharacterPortrait(
           prompt,
           { imageProvider: cfg.imageProvider, comfyuiUrl: cfg.comfyuiUrl, comfyuiCheckpoint: cfg.comfyuiCheckpoint },
-          { style: resolveVisualStyle(camp?.visualStyle, camp?.theme) }
+          { style: resolveVisualStyle(camp?.visualStyle, camp?.theme), appearance: char.appearance }
         )
       )
       .then((url) => {
@@ -1665,7 +1665,7 @@ export class RoomManager {
           this.db,
           this.imageGen,
           campaignId,
-          async () => ({ prompt: premise.imagePrompt, seedKey: campaignId }),
+          async () => ({ prompt: premise.imagePrompt }),
           () => this.broadcastStateSync(campaignId)
         ).catch(() => {});
       }

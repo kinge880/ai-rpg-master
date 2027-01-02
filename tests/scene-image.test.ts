@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GameDatabase } from '../server/src/db/database.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
@@ -41,10 +45,12 @@ function reader(...answers: unknown[]) {
 }
 
 const tavern = {
-  scene: 'A tall man slams a mug on the tavern counter while the innkeeper steps back',
+  scene: 'Kael slams a mug on the tavern counter while Aldric steps back',
+  shot: 'low_angle',
   characters: ['kael'],
+  hands: { Kael: 'a clay mug' },
+  people: ['Aldric'],
   characterLooks: { Kael: 'tall man with bright red hair', Lyra: 'short woman with black hair' },
-  place: 'Taverna do Corvo',
   placeLook: 'low timber tavern with green lanterns',
   others: { Aldric: 'bald innkeeper with a grey beard' },
 };
@@ -101,7 +107,7 @@ describe('Imagem fiel à cena', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const gen = { generateSceneImage: async (p: string) => { if (p === 'velha') await gate; return `/media/${p}.png`; } } as unknown as ImageGenerator;
-    const run = (prompt: string) => illustrateScene(t.db, gen, t.camp.id, async () => ({ prompt, seedKey: 'k' }));
+    const run = (prompt: string) => illustrateScene(t.db, gen, t.camp.id, async () => ({ prompt }));
     const old = run('velha');
     t.narrate('Cena 2');
     await run('nova');
@@ -141,6 +147,118 @@ describe('Imagem fiel à cena', () => {
   });
 });
 
+describe('Ação, pessoas e aparência no pedido', () => {
+  it('abre com enquadramento e ação, e troca nomes próprios pela descrição', async () => {
+    const t = setup();
+    t.db.saveCharacter({ ...t.kael, name: 'Kael Duas-Espadas' });
+    const { llm } = reader({
+      ...tavern,
+      scene: 'Kael Duas-Espadas slams a mug while Dona Aldric steps back from Kael',
+      characters: ['Kael Duas-Espadas'],
+      characterLooks: { 'Kael Duas-Espadas': 'tall human man, bright red hair' },
+      people: ['Dona Aldric'],
+      others: { 'Dona Aldric': 'old woman, grey bun' },
+    });
+    const { prompt } = await buildScenePrompt(t.db, t.camp.id, 'A briga começa.', llm);
+    expect(prompt).toMatch(/^Low angle full-body shot\. The tall human man slams a mug while the old woman steps back from the tall human man\./);
+    expect(prompt).toContain('holding a clay mug');
+    expect(prompt).not.toMatch(/Kael|Espadas|Aldric/);
+  });
+
+  it('quem está junto é oferecido ao ilustrador com descrição, e quem ficou para trás não aparece', async () => {
+    const t = setup();
+    t.db.updateCampaignMeta(t.camp.id, { currentScene: 'Adega' });
+    t.db.saveWhereabouts(t.camp.id, { place: 'Adega', trail: [], here: ['Aldric'], away: { Lyra: 'Ponte', Tuco: 'Ponte' }, still: 0 });
+    const { llm, seen } = reader({ ...tavern, characters: ['Kael', 'Lyra'], people: ['Aldric', 'Tuco'], others: { ...tavern.others, Tuco: 'green goblin' } });
+    const { prompt } = await buildScenePrompt(t.db, t.camp.id, 'Kael bate a caneca.', llm);
+    expect(seen[0]).toMatch(/- Aldric: NEEDS LOOK/);
+    expect(prompt).toContain('bald innkeeper');
+    expect(prompt).not.toMatch(/goblin|black hair/);
+    await buildScenePrompt(t.db, t.camp.id, 'Kael bate outra vez.', llm);
+    expect(seen[1]).toContain('- Aldric: bald innkeeper');
+    expect(seen[1]).toContain('Last shot: low_angle');
+  });
+
+  it('o retrato desenhado para a ficha atual dita a aparência e vira referência; um antigo não', async () => {
+    const t = setup();
+    t.db.saveCharacter({ ...t.kael, portraitUrl: '/media/k.png' });
+    const drawn = (appearance: string) => ({ portraitOrigin: () => ({ appearance, look: 'tall human man, copper braid' }) });
+    const { llm } = reader(tavern);
+    const fits = await buildScenePrompt(t.db, t.camp.id, 'Kael bate.', llm, drawn(t.kael.appearance));
+    expect(fits.prompt).toContain('copper braid');
+    expect(fits.references).toEqual([{ url: '/media/k.png', who: 'the tall human man' }]);
+    const t2 = setup();
+    t2.db.saveCharacter({ ...t2.kael, portraitUrl: '/media/k.png' });
+    const old = await buildScenePrompt(t2.db, t2.camp.id, 'Kael bate.', llm, drawn('outra pessoa'));
+    expect(old.prompt).toContain('bright red hair');
+    expect(old.references).toEqual([]);
+  });
+});
+
+describe('ComfyUI', () => {
+  type Flow = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+  async function comfy(model: string) {
+    const flows: Flow[] = [];
+    let uploads = 0;
+    const lists: Record<string, [string, string[]]> = {
+      CheckpointLoaderSimple: ['ckpt_name', ['sdxl_turbo.safetensors']],
+      UNETLoader: ['unet_name', ['flux-2-klein-4b-fp8.safetensors', 'outro.safetensors']],
+      CLIPLoader: ['clip_name', ['qwen_3_4b.safetensors', 'qwen_3_4b_fp4_flux2.safetensors']],
+      VAELoader: ['vae_name', ['ae.safetensors', 'flux2-vae.safetensors']],
+    };
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c)).on('end', () => {
+        const url = req.url!;
+        const node = url.match(/object_info\/(\w+)/)?.[1];
+        const send = (o: unknown) => res.end(JSON.stringify(o));
+        if (node) return send({ [node]: { input: { required: { [lists[node][0]]: [lists[node][1]] } } } });
+        if (url === '/upload/image') return send({ name: `up${++uploads}.png` });
+        if (url === '/prompt') {
+          flows.push(JSON.parse(Buffer.concat(chunks).toString()).prompt);
+          return send({ prompt_id: 'p' });
+        }
+        if (url.startsWith('/history')) return send({ p: { outputs: { '9': { images: [{ filename: 'a', subfolder: '', type: 'output' }] } } } });
+        res.end('png');
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, r));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-comfy-'));
+    const cfg: ImageGenConfig = { imageProvider: 'comfyui', comfyuiUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`, comfyuiCheckpoint: model };
+    return { gen: new ImageGenerator(dir), cfg, flows, uploads: () => uploads, close: () => server.close() };
+  }
+
+  it('o klein recebe o retrato como referência e só nós que estão ligados', async () => {
+    const c = await comfy('flux-2-klein-4b-fp8.safetensors');
+    try {
+      const portrait = (await c.gen.generateCharacterPortrait('three-quarter body RPG character portrait, tall elf, silver hair', c.cfg, { appearance: 'elfo alto' }))!;
+      expect(c.gen.portraitOrigin(portrait)).toEqual({ appearance: 'elfo alto', look: 'tall elf, silver hair' });
+      await c.gen.generateSceneImage('The tall elf falls', c.cfg, { references: [{ url: portrait, who: 'the tall elf' }, { url: '/media/sumiu.png', who: 'x' }] });
+      expect(c.uploads()).toBe(1);
+      const flow = c.flows[1];
+      expect(flow.clip.inputs.clip_name).toBe('qwen_3_4b_fp4_flux2.safetensors');
+      expect(flow.vae.inputs.vae_name).toBe('flux2-vae.safetensors');
+      expect(flow.text.inputs.text).toMatch(/^Image 1 shows only .*the tall elf\..*The tall elf falls/);
+      expect(flow.guide.inputs.positive).toEqual(['yes0', 0]);
+      for (const n of Object.values(flow)) for (const v of Object.values(n.inputs)) if (Array.isArray(v)) expect(flow[v[0] as string]).toBeDefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it('um checkpoint comum segue no caminho de sempre, e o painel lista só o klein entre os outros modelos', async () => {
+    const c = await comfy('sdxl_turbo.safetensors');
+    try {
+      await c.gen.generateSceneImage('cena', c.cfg, { references: [{ url: '/media/a.png', who: 'x' }] });
+      expect(c.flows[0]['3'].class_type).toBe('KSampler');
+      expect(c.uploads()).toBe(0);
+      expect((await c.gen.listComfyCheckpoints(c.cfg.comfyuiUrl)).checkpoints).toEqual(['sdxl_turbo.safetensors', 'flux-2-klein-4b-fp8.safetensors']);
+    } finally {
+      c.close();
+    }
+  });
+});
+
 describe('Estilo visual', () => {
   it('usa o escolhido, a descrição livre ou o tema, sem forçar fantasia sombria', () => {
     expect(resolveVisualStyle('anime', 'Fantasia Sombria')).toContain('anime');
@@ -154,12 +272,11 @@ describe('Estilo visual', () => {
     expect(t.db.getCampaignById(t.camp.id)).toMatchObject({ visualStyle: 'anime', playMode: 'story' });
   });
 
-  it('a URL leva o estilo, e o mesmo lugar repete a semente', () => {
+  it('a URL leva o estilo, e cada imagem tem a própria semente', () => {
     const gen = new ImageGenerator('/tmp/rpg-media-test');
-    const url = (seedKey: string) => gen.buildPollinationsUrl('cena', 768, 512, 'scene', { style: 'anime look', seedKey });
-    expect(decodeURIComponent(url('a'))).toContain('anime look');
-    expect(url('a')).toBe(url('a'));
-    expect(url('a')).not.toBe(url('b'));
+    const urls = Array.from({ length: 5 }, () => gen.buildPollinationsUrl('cena', 768, 512, 'scene', { style: 'anime look' }));
+    expect(decodeURIComponent(urls[0])).toContain('anime look');
+    expect(new Set(urls).size).toBeGreaterThan(1);
   });
 
   it('"sem barba" não vira barba', () => {

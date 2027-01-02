@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ImageProviderName } from '@rpg/shared';
+import { lookIn } from './portraitPrompt.js';
 
 export interface ImageGenConfig {
   imageProvider: ImageProviderName;
@@ -9,10 +10,22 @@ export interface ImageGenConfig {
   comfyuiCheckpoint: string;
 }
 
+/** Um retrato já desenhado e como a pessoa é chamada no pedido. */
+export interface SceneReference {
+  url: string;
+  who: string;
+}
+
+/** De onde saiu um retrato: a aparência escrita na ficha e a descrição usada no desenho. */
+export interface PortraitOrigin {
+  appearance: string;
+  look: string;
+}
+
 export interface SceneImageOptions {
   style?: string;
-  /** Mesma chave, mesma semente: o lugar mantém composição parecida entre cenas. */
-  seedKey?: string;
+  /** Retratos de quem está na cena. Só os modelos que aceitam imagem de referência usam. */
+  references?: SceneReference[];
   /** Conferido quando chega a vez na fila, para não gastar GPU com cena que já passou. */
   isCurrent?: () => boolean;
 }
@@ -22,11 +35,14 @@ const COMFY_ANSWER_MS = 15_000;
 
 const DEFAULT_STYLE = 'fantasy digital painting, cinematic lighting';
 
-function seedFrom(key?: string): number {
-  return key
-    ? (crypto.createHash('sha256').update(key).digest().readUInt32BE(0) % 999998) + 1
-    : crypto.randomInt(1, 999999);
-}
+/** A semente muda a cada imagem. Presa ao lugar, ela repetia a mesma pose e o mesmo enquadramento em todas as cenas dali. */
+const newSeed = () => crypto.randomInt(1, 999_999);
+
+/** FLUX.2 klein lê frases longas, separa pessoas e aceita retratos como referência. */
+const isKlein = (model: string) => /flux.?2.*klein/i.test(model);
+const MAX_REFERENCES = 2;
+/** Referência pequena basta para rosto e roupa, e cada ponto dela custa tempo de placa. */
+const REFERENCE_MEGAPIXELS = 0.25;
 
 export class ImageGenerator {
   private queue: Promise<unknown> = Promise.resolve();
@@ -39,6 +55,19 @@ export class ImageGenerator {
 
   public getMediaDir(): string {
     return this.mediaDir;
+  }
+
+  private originFile(url: string): string {
+    return path.join(this.mediaDir, `${path.basename(url)}.json`);
+  }
+
+  /** Com que descrição este retrato foi desenhado. As cenas usam a mesma. */
+  public portraitOrigin(url: string): PortraitOrigin | undefined {
+    try {
+      return JSON.parse(fs.readFileSync(this.originFile(url), 'utf8')) as PortraitOrigin;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -66,7 +95,13 @@ export class ImageGenerator {
           input?: { required?: { ckpt_name?: [string[]] } };
         };
       };
-      const checkpoints = data?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] ?? [];
+      const unets = (await fetch(`${base}/object_info/UNETLoader`, { signal: AbortSignal.timeout(3000) })
+        .then((r) => r.json())
+        .catch(() => ({}))) as { UNETLoader?: { input?: { required?: { unet_name?: [string[]] } } } };
+      const checkpoints = [
+        ...(data?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] ?? []),
+        ...(unets.UNETLoader?.input?.required?.unet_name?.[0] ?? []).filter(isKlein),
+      ];
       return { online: true, checkpoints };
     } catch {
       return { online: false, checkpoints: [] };
@@ -83,8 +118,8 @@ export class ImageGenerator {
     const styled =
       kind === 'portrait'
         ? `${prompt}, ${opts.style ?? DEFAULT_STYLE}, detailed character illustration, clear lighting, clean background, no text, no watermark`
-        : `${prompt}. ${opts.style ?? DEFAULT_STYLE}, wide shot, detailed, no text, no watermark`;
-    const seed = seedFrom(opts.seedKey);
+        : `${prompt}. ${opts.style ?? DEFAULT_STYLE}, detailed, no text, no watermark`;
+    const seed = newSeed();
     return `https://image.pollinations.ai/prompt/${encodeURIComponent(styled)}?width=${width}&height=${height}&model=flux&nologo=true&enhance=false&seed=${seed}`;
   }
 
@@ -98,13 +133,11 @@ export class ImageGenerator {
       if (cfg.imageProvider === 'comfyui') {
         try {
           return await this.runComfyTxt2Img(
-            `${prompt}. ${opts.style ?? DEFAULT_STYLE}, cinematic wide angle, detailed environment`,
+            `${prompt}. ${opts.style ?? DEFAULT_STYLE}, detailed environment, modest clothing`,
             768,
             448,
             cfg,
-            seedFrom(opts.seedKey),
-            undefined,
-            opts.isCurrent
+            { isCurrent: opts.isCurrent, references: opts.references }
           );
         } catch {
           return opts.isCurrent?.() === false ? undefined : this.fetchPollinationsScene(prompt, opts);
@@ -148,19 +181,21 @@ export class ImageGenerator {
   public async generateCharacterPortrait(
     prompt: string,
     cfg: ImageGenConfig,
-    opts: Pick<SceneImageOptions, 'style'> = {}
+    opts: Pick<SceneImageOptions, 'style'> & { appearance?: string } = {}
   ): Promise<string | undefined> {
     return this.enqueue(async () => {
       if (cfg.imageProvider === 'off') return undefined;
       if (cfg.imageProvider === 'comfyui') {
         try {
-          return await this.runComfyTxt2Img(
-            `${prompt}, fully clothed, character portrait, ${opts.style ?? DEFAULT_STYLE}, clear lighting`,
+          const url = await this.runComfyTxt2Img(
+            `${prompt}, fully clothed, ${opts.style ?? DEFAULT_STYLE}, clear lighting`,
             640,
             768,
-            cfg,
-            seedFrom()
+            cfg
           );
+          const origin: PortraitOrigin = { appearance: opts.appearance ?? '', look: lookIn(prompt) };
+          fs.writeFileSync(this.originFile(url), JSON.stringify(origin));
+          return url;
         } catch {
           return this.buildPollinationsUrl(prompt, 512, 640, 'portrait', opts);
         }
@@ -180,7 +215,7 @@ export class ImageGenerator {
       await new Promise((r) => setTimeout(r, 2000));
     }
     try {
-      const url = await this.runComfyTxt2Img('a lantern on a wooden table', 512, 512, cfg, 1, 240_000);
+      const url = await this.runComfyTxt2Img('a lantern on a wooden table', 512, 512, cfg, { limitMs: 240_000 });
       fs.rmSync(path.join(this.mediaDir, path.basename(url)), { force: true });
       console.log(`[Imagem] ComfyUI pronto em ${Math.round((Date.now() - started) / 1000)}s.`);
     } catch (err) {
@@ -202,31 +237,13 @@ export class ImageGenerator {
     }
   }
 
-  private async runComfyTxt2Img(
-    positivePrompt: string,
-    width: number,
-    height: number,
-    cfg: ImageGenConfig,
-    seed: number,
-    limitMs = 60_000,
-    isCurrent?: () => boolean
-  ): Promise<string> {
-    const base = cfg.comfyuiUrl.replace(/\/+$/, '');
-    let ckpt = cfg.comfyuiCheckpoint;
-    if (!ckpt) {
-      const info = await this.listComfyCheckpoints(base);
-      if (!info.online || info.checkpoints.length === 0) {
-        throw new Error('ComfyUI offline ou sem checkpoints.');
-      }
-      ckpt = info.checkpoints[0];
-    }
-
+  private checkpointWorkflow(ckpt: string, positivePrompt: string, width: number, height: number): object {
     const isTurbo = /turbo|lightning/i.test(ckpt);
-    const workflow = {
+    return {
       '3': {
         class_type: 'KSampler',
         inputs: {
-          seed,
+          seed: newSeed(),
           steps: isTurbo ? 4 : 20,
           cfg: isTurbo ? 1.8 : 7,
           sampler_name: isTurbo ? 'dpmpp_sde' : 'euler',
@@ -266,6 +283,90 @@ export class ImageGenerator {
         inputs: { filename_prefix: 'rpg_master', images: ['8', 0] },
       },
     };
+  }
+
+  /** O codificador de texto e o VAE já instalados para o klein. O codificador menor deixa tudo na placa ao mesmo tempo. */
+  private async kleinParts(base: string): Promise<{ clip: string; vae: string }> {
+    const options = async (node: string, field: string): Promise<string[]> => {
+      const res = await fetch(`${base}/object_info/${node}`, { signal: AbortSignal.timeout(COMFY_ANSWER_MS) });
+      const info = (await res.json()) as Record<string, { input?: { required?: Record<string, [string[]]> } }>;
+      return info[node]?.input?.required?.[field]?.[0] ?? [];
+    };
+    const [clips, vaes] = await Promise.all([options('CLIPLoader', 'clip_name'), options('VAELoader', 'vae_name')]);
+    const encoders = clips.filter((n) => /qwen.?3.?4b/i.test(n));
+    const clip = encoders.find((n) => /fp4|fp8/i.test(n)) ?? encoders[0];
+    const vae = vaes.find((n) => /flux.?2.*vae/i.test(n));
+    if (!clip || !vae) throw new Error('Faltam no ComfyUI o codificador qwen_3_4b ou o flux2-vae do FLUX.2 klein.');
+    return { clip, vae };
+  }
+
+  /** Manda o retrato ao ComfyUI, que pode estar em outra máquina. */
+  private async uploadReference(base: string, url: string): Promise<string | undefined> {
+    const name = path.basename(url);
+    const file = path.join(this.mediaDir, name);
+    if (!fs.existsSync(file)) return undefined;
+    const form = new FormData();
+    form.append('image', new Blob([new Uint8Array(fs.readFileSync(file))]), `rpg_${name}`);
+    form.append('overwrite', 'true');
+    const res = await fetch(`${base}/upload/image`, { method: 'POST', body: form, signal: AbortSignal.timeout(COMFY_ANSWER_MS) });
+    return res.ok ? ((await res.json()) as { name: string }).name : undefined;
+  }
+
+  private async kleinWorkflow(base: string, unet: string, prompt: string, width: number, height: number, references: SceneReference[]): Promise<object> {
+    const { clip, vae } = await this.kleinParts(base);
+    const sent = (await Promise.all(references.slice(0, MAX_REFERENCES).map(async (r) => ({ ...r, file: await this.uploadReference(base, r.url).catch(() => undefined) })))).filter((r) => r.file);
+    const guide = sent.map((r, i) => `Image ${i + 1} shows only the face, hair and clothes of ${r.who}.`).join(' ');
+    const nodes: Record<string, { class_type: string; inputs: Record<string, unknown> }> = {
+      unet: { class_type: 'UNETLoader', inputs: { unet_name: unet, weight_dtype: 'default' } },
+      clip: { class_type: 'CLIPLoader', inputs: { clip_name: clip, type: 'flux2', device: 'default' } },
+      vae: { class_type: 'VAELoader', inputs: { vae_name: vae } },
+      text: { class_type: 'CLIPTextEncode', inputs: { text: guide ? `${guide} Draw a new scene, with a new pose and a new background: ${prompt}` : prompt, clip: ['clip', 0] } },
+      blank: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['text', 0] } },
+      noise: { class_type: 'RandomNoise', inputs: { noise_seed: newSeed() } },
+      sampler: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+      steps: { class_type: 'Flux2Scheduler', inputs: { steps: 4, width, height } },
+      size: { class_type: 'EmptyFlux2LatentImage', inputs: { width, height, batch_size: 1 } },
+    };
+    let positive: [string, number] = ['text', 0];
+    let negative: [string, number] = ['blank', 0];
+    sent.forEach((r, i) => {
+      nodes[`load${i}`] = { class_type: 'LoadImage', inputs: { image: r.file } };
+      nodes[`small${i}`] = { class_type: 'ImageScaleToTotalPixels', inputs: { image: [`load${i}`, 0], upscale_method: 'area', megapixels: REFERENCE_MEGAPIXELS, resolution_steps: 16 } };
+      nodes[`code${i}`] = { class_type: 'VAEEncode', inputs: { pixels: [`small${i}`, 0], vae: ['vae', 0] } };
+      nodes[`yes${i}`] = { class_type: 'ReferenceLatent', inputs: { conditioning: positive, latent: [`code${i}`, 0] } };
+      nodes[`no${i}`] = { class_type: 'ReferenceLatent', inputs: { conditioning: negative, latent: [`code${i}`, 0] } };
+      positive = [`yes${i}`, 0];
+      negative = [`no${i}`, 0];
+    });
+    return {
+      ...nodes,
+      guide: { class_type: 'CFGGuider', inputs: { cfg: 1, model: ['unet', 0], positive, negative } },
+      draw: { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['noise', 0], guider: ['guide', 0], sampler: ['sampler', 0], sigmas: ['steps', 0], latent_image: ['size', 0] } },
+      '8': { class_type: 'VAEDecode', inputs: { samples: ['draw', 0], vae: ['vae', 0] } },
+      '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'rpg_master', images: ['8', 0] } },
+    };
+  }
+
+  private async runComfyTxt2Img(
+    positivePrompt: string,
+    width: number,
+    height: number,
+    cfg: ImageGenConfig,
+    { limitMs = 60_000, isCurrent, references }: { limitMs?: number; isCurrent?: () => boolean; references?: SceneReference[] } = {}
+  ): Promise<string> {
+    const base = cfg.comfyuiUrl.replace(/\/+$/, '');
+    let ckpt = cfg.comfyuiCheckpoint;
+    if (!ckpt) {
+      const info = await this.listComfyCheckpoints(base);
+      if (!info.online || info.checkpoints.length === 0) {
+        throw new Error('ComfyUI offline ou sem checkpoints.');
+      }
+      ckpt = info.checkpoints[0];
+    }
+
+    const workflow = isKlein(ckpt)
+      ? await this.kleinWorkflow(base, ckpt, positivePrompt, width, height, references ?? [])
+      : this.checkpointWorkflow(ckpt, positivePrompt, width, height);
 
     const queueRes = await fetch(`${base}/prompt`, {
       method: 'POST',

@@ -134,6 +134,8 @@ export interface VisualCanon {
   characters: Record<string, { source: string; look: string }>;
   places: Record<string, string>;
   others: Record<string, string>;
+  /** Enquadramento da última imagem, para a próxima não repetir. */
+  lastShot?: string;
 }
 
 import type { Whereabouts } from '../world/whereabouts.js';

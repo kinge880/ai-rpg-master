@@ -1690,6 +1690,17 @@ export class WorldManager {
     if (enemies.length > 0 && enemies.every((t) => t.hpCurrent <= 0)) this.endCombat(campaignId);
   }
 
+  /** Desfaz uma luta que nunca deveria ter começado: sem placar, sem vitória e sem o inimigo no mapa. */
+  public dropFight(campaignId: string): void {
+    const combat = this.db.getCombat(campaignId);
+    const map = this.db.getTacticalMap(campaignId);
+    if (combat) this.db.saveCombat(campaignId, { ...combat, active: false });
+    if (map) this.db.saveTacticalMap(campaignId, { ...map, tokens: map.tokens.filter((t) => t.kind !== 'enemy') });
+    for (const c of this.db.listCharacters(campaignId)) {
+      if (c.effects?.length || c.stance !== 'normal') this.db.saveCharacter(syncCharacterDefenses({ ...c, effects: [], stance: 'normal' }));
+    }
+  }
+
   public endCombat(campaignId: string) {
     const combat = this.db.getCombat(campaignId);
     if (!combat?.active) return combat;

@@ -23,7 +23,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
           // As letras mantêm a ordem do raciocínio em modelos que devolvem os campos em ordem alfabética.
           properties: {
             a_character: { type: 'string', description: 'Quem age.' },
-            b_kind: { type: 'string', enum: KINDS, description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia ou atira em outra pessoa ou criatura, agora, para ferir. Segurar, empurrar e jogar algo fora é faz. procura: examina, lê, segue, escuta, revista ou paga para descobrir algo. pergunta e pensa: nada acontece ainda.' },
+            b_kind: { type: 'string', enum: KINDS, description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia ou atira em outra pessoa ou criatura, agora, para ferir. Segurar, empurrar, arrombar, golpear um objeto e jogar algo fora é faz. procura: examina, lê, segue, escuta, revista ou paga para descobrir algo. pergunta e pensa: nada acontece ainda.' },
             c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 6 palavras.' },
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
             e_fall_meters: { type: 'number', description: 'Metros que o corpo de QUEM FAZ cai. Queda de outra pessoa não conta. 0 se não há, ou se corda, água ou magia segura.' },
@@ -31,12 +31,12 @@ export const ARBITER_TOOL: AIToolDefinition = {
             g_item_lost: { type: 'string', description: 'Item próprio que não está mais com a pessoa depois disto: largado, jogado, entregue, escondido, gasto ou quebrado. Usar uma arma ou ferramenta não a gasta. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
             h_opposed: { type: 'string', description: 'Em um ataque, o inimigo golpeado, com o nome igual ao da lista NA LUTA; vazio se o jogador não disse quem. No resto, quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
-            h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que resiste. Porta, parede, corda e fechadura são coisa.' },
+            h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que a pessoa golpeia ou enfrenta. Porta, parede, corda e fechadura são coisa, mesmo que a fala diga atacar.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
           },
-          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed'],
+          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed', 'h_opposed_is'],
         },
       },
     },
@@ -75,6 +75,9 @@ export interface Ruling {
 const kindOf = (r: Record<string, unknown>): string => (KINDS.includes(str(r.b_kind)) || !str(r.b_kind) ? str(r.b_kind) : 'faz');
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
+
+/** "coisa" e "pessoa_ou_criatura" são o tipo repetido no lugar do nome: não dizem quem é. */
+const opponent = (r: Record<string, unknown>) => (['coisa', 'pessoa_ou_criatura', 'nada'].includes(str(r.h_opposed)) ? undefined : named(r.h_opposed));
 
 /** O jogador atacou sem dizer quem: o servidor escolhe o inimigo mais próximo. */
 export const ANY_FOE = 'o inimigo mais próximo';
@@ -127,7 +130,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     // Golpe sem alvo não é golpe: quem atira a adaga no mar só fica sem ela.
     const thing = r.h_opposed_is === 'coisa';
     // Quem ataca está em um ataque mesmo sem dizer contra quem: o risco dele é do combate, nunca um ferimento à parte.
-    const target = r.b_kind === 'ataca' && !thing ? named(r.h_opposed) ?? (named(r.g_item_lost) ? undefined : ANY_FOE) : undefined;
+    const target = r.b_kind === 'ataca' && !thing ? opponent(r) ?? (named(r.g_item_lost) ? undefined : ANY_FOE) : undefined;
     const costs = !target;
     // Quem paga para descobrir também paga.
     const spends = costs;
@@ -148,7 +151,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       offersItem,
       thing,
       canFail,
-      opposed: named(r.h_opposed) ?? (canFail && bodily && kindOf(r) === 'faz' ? 'obstáculo' : undefined),
+      opposed: opponent(r) ?? ((canFail && bodily && kindOf(r) === 'faz') || (thing && r.b_kind === 'ataca') ? 'obstáculo' : undefined),
       attacks: target,
       attribute: str(r.i_attribute) || undefined,
       dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),

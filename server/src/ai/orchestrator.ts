@@ -701,6 +701,13 @@ export class AIOrchestrator {
     const spenders = new Set<string>();
     /** Inimigos que ainda lutam. */
     const foesUp = () => (this.db.getCombat(campaignId)?.active ? this.db.getTacticalMap(campaignId)?.tokens ?? [] : []).filter((x) => !x.characterId && x.hpCurrent > 0);
+    /** O árbitro leu este alvo como um objeto: arrombar não é lutar. */
+    const isThing = (name: unknown, rulings: Ruling[] | undefined) => {
+      const words = [...contentStems(String(name ?? ''))];
+      return words.length > 0 && !this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(name))) && Boolean(rulings?.some((r) => r.thing && !r.attacks && words.every((w) => contentStems(`${r.opposed} ${/obstáculo/.test(r.opposed ?? '') ? roundActions.filter((e) => heroOf(e.actorName) === heroOf(r.character)).map((e) => e.content).join(' ') : ''}`).has(w))));
+    };
+    /** A luta que corria era contra um objeto, e foi desfeita. */
+    let mistaken = false;
     if (roundActions.length > 0) this.world.clearStrikers(campaignId);
     const judging: Promise<Ruling[] | undefined> =
       ledgerEnabled && declared.length > 0
@@ -715,6 +722,12 @@ export class AIOrchestrator {
               const rulings = parseRulings(res, declared, this.db.listCharacters(campaignId));
               for (const r of rulings ?? []) if (r.goldSpent > 0) spenders.add(heroName(r.character));
               if (!storyMode) for (const r of rulings ?? []) if (r.attacks) this.world.markStriker(campaignId, r.character);
+              // Uma luta aberta contra um objeto, enquanto o árbitro não respondia, prenderia a mesa em turnos com uma porta.
+              const foes = foesUp();
+              if (foes.length > 0 && foes.every((f) => isThing(f.name, rulings))) {
+                this.world.dropFight(campaignId);
+                mistaken = true;
+              }
               if (rulings) certain = parseCertain(res, declared, this.db.listCharacters(campaignId), this.db.listNPCs(campaignId));
               if (rulings) seekers = parseSeekers(res, this.db.listCharacters(campaignId));
               return rulings;
@@ -771,7 +784,7 @@ export class AIOrchestrator {
     const struck = registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)).filter((t) => t.toolName === 'resolve_attack');
     const fightAtStart = Boolean(this.db.getCombat(campaignId)?.active) || decided.fightOver || struck.length > 0;
     /** Houve luta nesta cena, mesmo que ela já tenha acabado: só o combate tira vida, e o texto pode contar o fim. */
-    const fought = () => fightAtStart || Boolean(this.db.getCombat(campaignId)?.active) || toolExecutions.some((t) => t.toolName === 'resolve_attack' && t.committed);
+    const fought = () => (fightAtStart && !mistaken) || Boolean(this.db.getCombat(campaignId)?.active) || toolExecutions.some((t) => t.toolName === 'resolve_attack' && t.committed);
     /** O Mestre decidiu que a oferta desta cena não foi aceita. */
     let noDeal = false;
     let deal = '';
@@ -835,6 +848,8 @@ export class AIOrchestrator {
     /** Quem recebe o golpe. Fora de luta: quem o jogador citou ou, se ele não disse, a ameaça da cena. undefined quando não há ninguém a atacar. */
     const prey = (target: unknown, attacker: unknown, script: SceneBrief | undefined): unknown => {
       if (foesUp().length > 0) return nthFoe(speechOf(attacker)) ?? aim(target, attacker);
+      // A luta acabou agora: um golpe atrasado não abre outra contra quem já caiu. Reforço, só se o Mestre o trouxer.
+      if (fought()) return undefined;
       const vague = contentStems(ANY_FOE);
       const named = [...contentStems(String(target ?? ''))].filter((w) => !vague.has(w)).join(' ');
       const said = contentStems(speechOf(attacker));
@@ -906,6 +921,9 @@ export class AIOrchestrator {
         const present = contentStems([...(script?.causes ?? []), ...(script?.beats ?? []), ...(script?.npcs ?? []).map((n) => n.name), ...roundActions.map((e) => e.content)].join(' '));
         const foes = (args.enemies as Array<{ name?: string }>).filter((e) => e);
         const real = foes.filter((e) => !knownNpc(e.name) || [...contentStems(String(e.name))].some((w) => present.has(w)));
+        const read = await judgment();
+        const alive = foes.filter((e) => !isThing(e.name, read));
+        if (alive.length < foes.length) return alive.length > 0 ? settleRequest(name, { ...args, enemies: alive }, all) : undefined;
         const other = real.length === 0 ? sceneFoe(script) : undefined;
         if (real.length < foes.length && (real.length > 0 || other)) return { name, args: { ...args, enemies: real.length > 0 ? real : [{ ...foes[0], name: other }] } };
       }
@@ -933,6 +951,7 @@ export class AIOrchestrator {
       // Quem acabou de rolar já tem a resposta: outro dado só depois que o jogador fizer algo novo.
       if ((name === 'request_roll' || name === 'resolve_attack') && decided.tries.some((t) => heroOf(t.actor) !== undefined && heroOf(t.actor) === heroOf(args.targetCharacterName ?? args.attackerName))) return undefined;
       if (name === 'resolve_attack' && heroCalled) {
+        if (!fight && fought()) return undefined;
         const r = rulingOf(await judgment(), args.attackerName);
         // Arrombar não é lutar: coisa não tem vez nem vida.
         if (r?.thing && !this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(args.targetName)))) return { name: 'request_roll', args: { targetCharacterName: r.character, reason: `Vencer ${args.targetName || 'o obstáculo'}`.slice(0, 80), attribute: r.attribute, dc: r.dc } };
@@ -965,8 +984,11 @@ export class AIOrchestrator {
         // Ficar parado, falar ou pensar não é arriscado por si: um risco leve que o árbitro não confirmou seria inventado.
         // Não achar ou não entender algo não machuca ninguém, e na luta só o golpe machuca. No resto, falhar custa pouco, a menos que a ação já fosse perigosa.
         const idleTalk = !r && args.failHarm === 'minor';
-        const failHarm = !args.failHarm || attacking || idleTalk || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
-        if (!certain.includes(who)) return { name, args: { ...args, failHarm } };
+        // Convencer, mentir ou negociar não corta ninguém: se a conversa vira briga, é o combate que fere.
+        const onlyTalk = !r?.harm && !r?.fallMeters && (args.attribute === 'CAR' || (r?.goldSpent ?? 0) > 0);
+        const failHarm = !args.failHarm || attacking || onlyTalk || idleTalk || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
+        const onFailure = onlyTalk && Array.isArray(args.onFailure) ? (args.onFailure as Array<Record<string, unknown>>).filter((e) => !isHarm(e)) : args.onFailure;
+        if (!certain.includes(who)) return { name, args: { ...args, failHarm, onFailure } };
         sure.push(...roundActions.filter((e) => e.actorName === who).map((e) => `${who} consegue, sem dificuldade: ${e.content}`));
         return undefined;
       }
@@ -1399,7 +1421,9 @@ export class AIOrchestrator {
     const inFight = foesUp().length > 0;
     /** Quem atacou sem que o roteiro mostre criatura alguma: a luta abre contra quem o jogador disse. */
     const menaces = new Map<string, string>();
-    if (directed && ledgerEnabled && !inFight && audience.mode === 'public')
+    /** O inimigo caiu antes deste golpe. */
+    const tooLate = directed && !inFight && fought();
+    if (directed && ledgerEnabled && !inFight && !tooLate && audience.mode === 'public')
       for (const n of new Set((rulings ? rulings.filter((r) => r.attacks).map((r) => r.character) : roundActions.map((e) => e.actorName ?? '').filter((x) => heroOf(x) && hostile(x))))) {
         const foe = await threat(n);
         if (foe) menaces.set(n, String(muster(foe, n, brief)));
@@ -1414,6 +1438,10 @@ export class AIOrchestrator {
       : directed && ledgerEnabled
         ? [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && hostile(n)).map((n) => ({ character: n, goldSpent: 0, attacks: inFight ? speechOf(n) : String(prey(ANY_FOE, n, brief) ?? menaces.get(n) ?? ANY_FOE), dc: 13 }))
         : [];
+    if (tooLate) {
+      for (const a of acts.filter((a) => a.attacks)) sure.push(`O golpe de ${heroName(a.character)} não encontra mais ninguém de pé`);
+      acts.splice(0, acts.length, ...acts.filter((a) => !a.attacks));
+    }
     if (!rulings && !storyMode) for (const a of acts) this.world.markStriker(campaignId, a.character);
     const judged = acts.length ? await this.applyRulings(campaignId, acts, { storyMode, secret: audience.mode === 'private', executions: toolExecutions, noDeal, aim: (target, attacker) => nthFoe(speechOf(attacker)) ?? aim(target, attacker) }) : [];
     for (const entry of judged) {

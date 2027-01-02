@@ -18,7 +18,7 @@ import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPh
 import { contentStems, contentWords } from './lexicon.js';
 import { sentences, collectSecrets, findLeaks } from './secrets.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
-import { CONDITION_RULES, activeConditions, squaresBetween } from '@rpg/shared';
+import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { MockGMProvider } from './providers/mock.js';
@@ -106,6 +106,7 @@ const SHOWN_FIELDS: Record<string, string[]> = {
   request_roll: ['reason'],
   upsert_npc: ['publicSummary'],
   start_combat: ['mapTitle'],
+  send_whisper: ['message'],
 };
 
 /** Identifica com que instruções uma resposta foi escrita. Muda sozinha quando o texto delas muda. */
@@ -920,6 +921,19 @@ export class AIOrchestrator {
     const hostile = (who: string) => directives.some((d) => d.startsWith('[COMBATE HOSTIL') && d.includes(`(${who})`));
     /** O jogador falou dessa pessoa ou criatura. */
     const cited = (who: unknown, name: unknown) => [...contentStems(String(name ?? ''))].some((w) => contentStems(speechOf(who)).has(w));
+    /** Quem escolhe a magia é o jogador. Se ele citou uma, as outras ficam guardadas; e a da cena anterior não é gasta de novo sem ele falar dela. Cura sem nome continua valendo. */
+    const notCast = (who: unknown, ability: unknown): boolean => {
+      const sheet = this.db.listCharacters(campaignId).find((c) => c.id === heroOf(who))?.abilities ?? [];
+      const own = findByName(sheet, String(ability ?? ''));
+      if (own.status !== 'found') return false;
+      // "Mísseis Mágicos" e "Escudo Mágico" dividem uma palavra: foi chamada a que a fala diz por mais inteiro.
+      const said = contentStems(speechOf(who));
+      const share = (n: string) => [...contentStems(n)].filter((w) => said.has(w)).length / Math.max(1, contentStems(n).size);
+      const best = Math.max(...sheet.map((a) => share(a.name)));
+      if (best > 0) return share(own.entry.name) < best;
+      const before = this.db.listTurnTraces(campaignId, 3).flatMap((t) => t.tools).some((t) => t.committed && t.name === 'use_ability' && heroOf(t.args.characterName) === heroOf(who) && normalizeText(String(t.args.abilityName ?? '')) === normalizeText(own.entry.name));
+      return before && abilityEffect(own.entry)?.kind !== 'heal';
+    };
     const knownNpc = (name: unknown) => this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(name ?? '')));
     /** A criatura que o próprio Mestre pôs agindo nesta cena: quem não é herói, conhecido nem o cenário. Sem alvo dito, quem só conversa não é a ameaça. */
     const sceneFoe = (script: SceneBrief | undefined, like?: unknown): string | undefined => {
@@ -1012,6 +1026,7 @@ export class AIOrchestrator {
         const other = real.length === 0 ? sceneFoe(script) : undefined;
         if (real.length < foes.length && (real.length > 0 || other)) return { name, args: { ...args, enemies: real.length > 0 ? real : [{ ...foes[0], name: other }] } };
       }
+      if (name === 'use_ability' && heroOf(args.characterName) && !fight && notCast(args.characterName, args.abilityName)) return undefined;
       if (name === 'resolve_attack' && idle(args.attackerName)) return undefined;
       if (name === 'request_roll' && idle(args.targetCharacterName) && (fight || !args.failHarm)) return undefined;
       // Com inimigo de pé, a missão ainda não acabou.
@@ -1185,6 +1200,7 @@ export class AIOrchestrator {
         }
         // Na luta, quem cobra a energia é a habilidade usada. Golpe comum não cansa.
         if (isEffort(e) && hero && fought()) return [];
+        if (isEffort(e) && hero && this.db.listCharacters(campaignId).find((c) => c.id === hero)?.abilities.some((a) => contentStems(`${args.cause ?? ''} ${e.name ?? ''}`).size > 0 && normalizeText(`${args.cause ?? ''} ${e.name ?? ''}`).includes(normalizeText(a.name)) && notCast(e.who, a.name))) return [];
         if (isAfflict(e) && hero) {
           const r = rulingOf(rulings, e.who);
           const hurtNow = effectsOf(args).some((x) => isHarm(x) && heroOf(x.who) === hero);
@@ -1311,7 +1327,7 @@ export class AIOrchestrator {
               messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: brief ? 'Roteiro entregue.' : 'Roteiro vazio: preencha beats e hook.' });
               continue;
             }
-            const spoiler = this.spoiler(tc.name, tc.arguments, realAI ? [...secretsBefore, ...secretsNow()] : [], known);
+            const spoiler = this.spoiler(tc.name, tc.arguments, realAI ? [...secretsBefore, ...secretsNow()] : [], tc.name === 'send_whisper' ? [...known, ...(readBrief(calls.find((t) => t.name === BRIEF_TOOL.name)?.arguments)?.reveals ?? [])] : known);
             // Pagamento recusado neste turno: o item não pode entrar "de graça" em uma chamada separada.
             const payer = receivesItem(tc.arguments);
             const unpaid = payer !== undefined && toolExecutions.some((t) => !t.committed && /insuficiente para gastar/i.test(t.output) && sameHero(t.args, payer));

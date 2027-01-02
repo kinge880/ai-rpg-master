@@ -199,6 +199,8 @@ export interface WorldFact {
   pinned?: boolean;
   /** O grupo corrigiu o texto. */
   edited?: boolean;
+  /** Quando deixou de valer. */
+  closedAt?: string;
   /** O que uma tentativa custou no modo história. Vale até alguém resolver. */
   price?: boolean;
   /** Só este jogador sabe. */

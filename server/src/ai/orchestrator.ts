@@ -15,13 +15,13 @@ import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRuli
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { CHAPTER_SYSTEM_PROMPT, NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
-import { isTold, owedFields, owedPrices, readOwed, type PriceShown, readTries, storyTries, toldLines, tryFields, type StoryOutcome } from './storyWeight.js';
+import { isOldPrice, isTold, PRICE_RESTS, readTold, toldChecks, toldFields, owedFields, owedPrices, readOwed, type PriceShown, readTries, storyTries, toldLines, tryFields, type StoryOutcome } from './storyWeight.js';
 import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, inWords, repeatedSentences, rulesIn, DIRECT_NOW, DIRECT_STORY, withPrices, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
 import { applyPathAnswer, rememberChapter, unwrittenChapter, pathBrief, pathQuestion, plotInView, promiseDue, pullsBack, pathSchema, sceneHappened } from '../world/storyPath.js';
 import { deniedIn, BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
-import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
+import { CONDITION_RULES, abilityEffect, activeConditions, isCompanion, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { GeminiProvider } from './providers/gemini.js';
 import { MockGMProvider } from './providers/mock.js';
@@ -238,6 +238,8 @@ export interface GMTurnResult {
   narrationEvent?: GameEvent;
   toolsExecuted: string[];
   error?: string;
+  /** Trechos contados que decidiam pelo herói de outra pessoa: saíram da história, e quem contou precisa saber. */
+  refused?: Array<{ event: GameEvent; hero: string }>;
 }
 
 export class AIOrchestrator {
@@ -526,14 +528,24 @@ export class AIOrchestrator {
           : undefined,
         arrived || phase !== 'active' ? undefined : rumorHint,
       ].filter(Boolean);
-      const result = await this.runTurnFor(
-        campaignId,
-        { mode: 'public' },
-        publicActions,
-        hints.length ? hints.join('\n') : undefined,
-        // O que o servidor mandou contar agora deixou de ser segredo.
-        [...(arrived ? [danger!.title, danger!.description] : []), ...(!arrived && phase === 'active' && rumorHint ? [rumorHint] : [])]
-      );
+      const play = (actions: GameEvent[]) =>
+        this.runTurnFor(
+          campaignId,
+          { mode: 'public' },
+          actions,
+          hints.length ? hints.join('\n') : undefined,
+          // O que o servidor mandou contar agora deixou de ser segredo.
+          [...(arrived ? [danger!.title, danger!.description] : []), ...(!arrived && phase === 'active' && rumorHint ? [rumorHint] : [])]
+        );
+      let result = await play(publicActions);
+      const refused = result.refused ?? [];
+      if (refused.length > 0) {
+        for (const r of refused) this.db.deleteEvent(campaignId, r.event.id);
+        const left = publicActions.filter((e) => !refused.some((r) => r.event.id === e.id));
+        // Os outros agiram de verdade e não perdem a vez. Sem ninguém mais, não há cena.
+        if (left.length > 0) result = await play(left);
+      }
+      if (refused.length > 0) result = { ...result, refused };
       results.push(result);
       if (phase === 'active' && publicActions.length > 0 && result.narrationEvent) {
         if (rumor && !arrived) this.world.rumorTold(campaignId, rumor.title);
@@ -544,6 +556,7 @@ export class AIOrchestrator {
       narrationEvent: results.at(-1)?.narrationEvent ?? results.find((r) => r.narrationEvent)?.narrationEvent,
       toolsExecuted: results.flatMap((r) => r.toolsExecuted),
       error: results.find((r) => r.error)?.error,
+      refused: results.flatMap((r) => r.refused ?? []),
     };
   }
 
@@ -742,8 +755,13 @@ export class AIOrchestrator {
     if (written.length > 0) messages.push({ role: 'user', content: toldLines(written) });
     const tries = storyMode && audience.mode === 'public' ? storyTries(roundActions.filter((e) => !written.includes(e) && heroOf(e.actorName)).map((e) => heroName(e.actorName!)), this.db.listStoryEvents(campaignId, 200)) : [];
     let outcomes: StoryOutcome[] = [];
+    const toldAsked = written.length > 0 && audience.mode === 'public'
+      ? toldChecks(written, (e) => this.db.listCharacters(campaignId).filter((c) => c.id !== heroOf(e.actorName) && !isCompanion(c.playerId)).map((c) => c.name))
+      : [];
+    const folk = [...this.db.listCharacters(campaignId), ...this.db.listNPCs(campaignId)].map((p) => p.name).join(' ');
+    const scenesBefore = storyMode ? this.db.listStoryEvents(campaignId, 200).filter((e) => e.type === 'narration' && e.visibility === 'public') : [];
     const openPrices = storyMode && audience.mode === 'public'
-      ? owedPrices(factsFor(this.db.getWorldFacts(campaignId)), roundActions.filter((e) => heroOf(e.actorName)).map((e) => heroName(e.actorName!)), roundActions.map((e) => e.content).join(' '), this.db.getCampaignSecrets(campaignId).narrativePlan.path?.threads ?? {})
+      ? owedPrices(factsFor(this.db.getWorldFacts(campaignId)), roundActions.filter((e) => heroOf(e.actorName)).map((e) => heroName(e.actorName!)), roundActions.map((e) => e.content).join(' '), this.db.getCampaignSecrets(campaignId).narrativePlan.path?.threads ?? {}, folk, scenesBefore.slice(-PRICE_RESTS).flatMap((e) => (Array.isArray(e.metadata?.weighed) ? e.metadata.weighed.map(String) : [])))
       : [];
     let owedShown: PriceShown[] = [];
     const declared = roundActions.filter((e) => !written.includes(e)).map((e) => ({ actor: e.actorName || '', text: e.content }));
@@ -861,7 +879,7 @@ export class AIOrchestrator {
     const trips = audience.mode === 'public' && !this.db.getCombat(campaignId)?.active
       ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })), decided.tries.filter((t) => heroOf(t.actor)).map((t) => ({ who: heroName(t.actor), text: t.text })))
       : [];
-    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...owedFields(openPrices), ...tryFields(tries) }, tripFields(trips, where.place, this.db.listNPCs(campaignId).filter((n) => n.status !== 'dead').map((n) => n.name).slice(0, 12)));
+    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...toldFields(toldAsked), ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...owedFields(openPrices), ...tryFields(tries) }, tripFields(trips, where.place, this.db.listNPCs(campaignId).filter((n) => n.status !== 'dead').map((n) => n.name).slice(0, 12)));
     /** O próximo lugar da história só aparece para quem ainda segue a história dele. */
     const aheadFits = () => {
       const next = nodeAhead(this.db.getWorldMap(campaignId));
@@ -1425,6 +1443,13 @@ export class AIOrchestrator {
           }
         }
 
+        // Antes de qualquer mudança na ficha: a cena nasceria do que não podia ser contado.
+        const refused = readTold(res.toolCalls.find((t) => t.name === BRIEF_TOOL.name)?.arguments, toldAsked);
+        if (refused.length > 0) {
+          closeTrace('failed');
+          return { toolsExecuted: [], refused };
+        }
+
         const nested = res.toolCalls.filter((t) => t.name === BRIEF_TOOL.name).flatMap((t) => rulesIn(t, ruleNames));
         if (res.toolCalls.length > 0) {
           const calls = [...res.toolCalls, ...nested];
@@ -1455,8 +1480,12 @@ export class AIOrchestrator {
             if (tc.name === BRIEF_TOOL.name) {
               const script = readBrief(tc.arguments);
               if (script) {
-                outcomes = readTries(tc.arguments, tries);
-                owedShown = readOwed(tc.arguments, openPrices);
+                owedShown = readOwed(tc.arguments, openPrices, folk, (f) => [...roundActions, ...scenesBefore.filter((e) => e.createdAt > f.createdAt)].map((e) => e.content).join('\n'));
+                const facts = factsFor(this.db.getWorldFacts(campaignId));
+                outcomes = readTries(tc.arguments, tries, certain, (who, price) => {
+                  const old = isOldPrice(facts, who, price, folk, scenesBefore.map((e) => e.createdAt), owedShown.filter((o) => o.over).map((o) => o.factId));
+                  return !old || (old === 'aberto' && owedShown.length === 0);
+                });
                 brief = withPrices(script, [...owedShown.map((o) => ({ who: o.who, price: o.shows })), ...outcomes]);
               }
               messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: brief ? 'Roteiro entregue.' : 'Roteiro vazio: preencha beats e hook.' });
@@ -2545,6 +2574,7 @@ export class AIOrchestrator {
           ...(unreal.size + compiled.unheard.length > 0 ? { imagined: [...unreal.values(), ...compiled.unheard] } : {}),
           ...(unpaid.length ? { unpaid } : {}),
           ...(shownOutcomes().length ? { outcomes: shownOutcomes() } : {}),
+          ...(owedShown.length ? { weighed: owedShown.map((o) => o.factId) } : {}),
           ...(untoldNow().length ? { untold: untoldNow() } : {}),
           ...(ignored.length ? { unanswered: roundActions.filter((e) => ignored.includes(e.actorName ?? '')).map((e) => `${e.actorName}: ${e.content}`.slice(0, 400)) } : {}),
         },
@@ -2555,7 +2585,7 @@ export class AIOrchestrator {
     let newPrices: WorldFact[] = [];
     if (narrationEvent && !isPrivateDelivery && outcome !== 'replaced') {
       closeFacts(this.db, campaignId, owedShown.filter((o) => o.over && brief?.beats.some((b) => alike(b, o.shows))).map((o) => o.factId));
-      newPrices = shownOutcomes().flatMap((o) => (o.price ? recordPrice(this.db, campaignId, o.who, o.price) ?? [] : []));
+      newPrices = shownOutcomes().flatMap((o) => (o.price && !isOldPrice(factsFor(this.db.getWorldFacts(campaignId)), o.who, o.price, folk, []) ? recordPrice(this.db, campaignId, o.who, o.price) ?? [] : []));
     }
 
     // O que todos descobriram nesta cena deixa de ser segredo nas próximas.

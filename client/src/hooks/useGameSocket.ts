@@ -19,6 +19,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   /** A cena que o Mestre está escrevendo agora. */
   const [draft, setDraft] = useState<SceneDraft | null>(null);
   const [lastRoll, setLastRoll] = useState<DiceRollResult | null>(null);
+  const [returned, setReturned] = useState<{ text: string }>();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   /** A mesa foi apagada enquanto este aparelho estava nela. */
   const [closed, setClosed] = useState('');
@@ -86,10 +87,16 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     });
     socket.on('scene:draft', (next: SceneDraft | null) => setDraft(next));
     socket.on('roll:resolved', (res: DiceRollResult) => setLastRoll(res));
-    socket.on('error:message', (msg: string) => {
+    const warn = (msg: string, ms = 5000) => {
       setErrorMsg(msg);
       clearTimeout(errorTimer.current);
-      errorTimer.current = setTimeout(() => setErrorMsg(null), 5000);
+      errorTimer.current = setTimeout(() => setErrorMsg(null), ms);
+    };
+    socket.on('error:message', (msg: string) => warn(msg));
+    // O Mestre só viu depois que o trecho decidia pelo herói de outra pessoa: o texto volta para quem escreveu.
+    socket.on('action:returned', ({ text, reason }: { text: string; reason: string }) => {
+      setReturned({ text });
+      warn(reason, 10000);
     });
     socket.on('session:lost', () => setLost(true));
     socket.on('table:closed', (msg: string) => {
@@ -231,6 +238,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     draft,
     lastRoll,
     errorMsg,
+    returned,
     closed,
     lost,
     sendAction,

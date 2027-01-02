@@ -121,8 +121,9 @@ describe('Modo história', () => {
     const t = table('story', [
       scene({ a_try_1: { result: 'consegue_com_preco', price: LOST } }),
       scene({ ...calm, a_price_1: { weighs: 'atrapalha', shows: 'Sem a lanterna, Kael tateia a parede' } }),
-      scene({ ...calm, a_price_1: { weighs: 'acabou' } }),
-      scene({ ...calm, a_price_1: { weighs: 'acabou', shows: 'Kael pesca a lanterna com a corda e a acende' } }),
+      scene(calm),
+      scene({ ...calm, a_price_1: { weighs: 'acabou', shows: 'A lanterna volta a brilhar' } }),
+      scene({ ...calm, a_price_1: { weighs: 'acabou', because: 'pesco a lanterna', shows: 'Kael pesca a lanterna com a corda e a acende' } }),
       scene(calm),
     ]);
     const prices = () => db.getWorldFacts(t.id).filter((f) => f.price).map((f) => [f.text, f.status]);
@@ -134,13 +135,79 @@ describe('Modo história', () => {
     expect((asked()[0][1] as any).description).toContain(LOST);
     expect(t.seen.master[1]).toContain(`Preço: Kael: ${LOST}`);
     expect(t.seen.narrator[1]).toContain('- Sem a lanterna, Kael tateia a parede');
-    // De outro herói, ninguém pergunta; e dizer que acabou sem mostrar como não encerra nada.
+    // Acabou de aparecer e ninguém falou dele: descansa.
     await t.act('Sigo em frente');
+    expect(asked()).toHaveLength(0);
+    // Dizer que acabou sem que ninguém tenha feito nada não encerra.
+    await t.act('Procuro a lanterna');
+    expect(asked()).toHaveLength(1);
     expect(prices()[0][1]).toBe('open');
     await t.act('Pesco a lanterna');
     expect(prices()[0][1]).toBe('closed');
     await t.act('Chamo por alguém', 'Lyra');
     expect(asked()).toHaveLength(0);
+  });
+
+  it('quem só espera não paga, e o que não é custo de quem tentou não vira preço', async () => {
+    const hurt = 'O ombro de Kael lateja ao ficar imóvel';
+    const t = table('story', [
+      scene({ a_try_1: { aims: 'so_espera_olha_ou_conversa', result: 'nao_consegue', price: hurt } }),
+      scene({ a_try_1: { result: 'consegue_com_preco', price: 'Kael deixa de ficar alerta', price_is: 'ganho_ou_alivio' } }),
+      scene({ a_try_1: { result: 'nao_consegue', price: 'As mãos de Lyra tremem na corda', price_is: 'problema_de_outra_pessoa' } }),
+    ]);
+    const waited = await t.act('Espero em silêncio');
+    expect(waited?.metadata?.outcomes).toBeUndefined();
+    expect(t.seen.narrator[0]).not.toContain(hurt);
+    await t.act('Empurro a pedra');
+    await t.act('Puxo a corda');
+    expect(db.getWorldFacts(t.id).filter((f) => f.price)).toEqual([]);
+  });
+
+  it('o preço resolvido não volta na mesma cena nem nas seguintes com outras palavras', async () => {
+    const back = { result: 'nao_consegue', price: 'O ombro de Kael lateja ao ficar imóvel' };
+    const t = table('story', [
+      scene({ a_try_1: { result: 'nao_consegue', price: 'Kael machuca o ombro na queda' } }),
+      scene({ a_try_1: back, a_price_1: { weighs: 'acabou', because: 'enfaixo o ombro', shows: 'O ombro enfaixado para de doer' } }),
+      scene({ a_try_1: back }),
+    ]);
+    await t.act('Salto da pedra');
+    await t.act('Enfaixo o ombro com calma');
+    await t.act('Empurro a grade');
+    expect(db.getWorldFacts(t.id).filter((f) => f.price).map((f) => f.status)).toEqual(['closed']);
+    expect(t.seen.narrator.at(-1)).not.toContain('lateja');
+  });
+
+  it('uma cena pesa um preço antigo e cria um novo, por mais que o Mestre mande', async () => {
+    const t = table('story', [
+      scene({ a_try_1: { result: 'nao_consegue', price: 'Kael machuca o ombro na queda' } }),
+      scene({ a_try_1: { result: 'nao_consegue', price: 'A corda de Kael se rompe' } }),
+      scene({
+        a_price_1: { weighs: 'atrapalha', shows: 'O ombro ferido trava o braço de Kael' },
+        a_price_2: { weighs: 'atrapalha', shows: 'Sem corda inteira, Kael fica preso' },
+        a_try_1: { result: 'nao_consegue', price: 'A bota de Kael afunda na lama' },
+        a_try_2: { result: 'nao_consegue', price: 'O escudo de Lyra racha ao meio' },
+      }),
+    ]);
+    await t.act('Salto da pedra');
+    await t.act('Subo pela parede');
+    db.addEvent({ campaignId: t.id, type: 'player_action', visibility: 'public', actorName: 'Lyra', content: 'Forço a grade com o escudo' });
+    await t.act('Uso a corda e o ombro para subir');
+    const told = ['trava o braço', 'fica preso', 'afunda na lama', 'racha ao meio'].filter((x) => t.seen.narrator[2].includes(x));
+    expect(told).toHaveLength(2);
+    expect(told[1]).toBe('afunda na lama');
+  });
+
+  it('quando a IA vê que o trecho decide por outro herói, ele sai da história antes de mexer na ficha', async () => {
+    const pulled = scene({ a_0_told_1: 'Lyra', a_rules: [{ tool: 'apply_consequences', args: { cause: 'fuga', effects: [{ who: 'Lyra', what: 'condition', change: 'gain', name: 'Abalado' }] } }] });
+    const t = table('story', [pulled, scene({ a_0_told_1: 'Lyra' }), scene()]);
+    await expect(t.act('Conto: faço Lyra fugir da torre')).resolves.toBeUndefined();
+    expect(db.listEvents(t.id, 50).some((e) => /faço Lyra/.test(e.content))).toBe(false);
+    expect(db.listCharacters(t.id).every((c) => c.conditions.length === 0)).toBe(true);
+    expect(t.seen.narrator).toHaveLength(0);
+    // Quem agiu junto não perde a vez.
+    db.addEvent({ campaignId: t.id, type: 'player_action', visibility: 'public', actorName: 'Lyra', content: 'Acendo a tocha' });
+    expect(await t.act('Conto: faço Lyra fugir da torre')).toBeDefined();
+    expect(t.seen.master.at(-1)).not.toContain('faço Lyra');
   });
 
   it('desfazer a rodada leva o preço junto', async () => {

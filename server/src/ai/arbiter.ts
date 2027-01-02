@@ -21,7 +21,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
           // As letras mantêm a ordem do raciocínio em modelos que devolvem os campos em ordem alfabética.
           properties: {
             a_character: { type: 'string', description: 'Quem age.' },
-            b_kind: { type: 'string', enum: ['faz', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: o corpo age de fato, agora. pergunta e pensa: nada acontece ainda.' },
+            b_kind: { type: 'string', enum: ['faz', 'ataca', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: o corpo age de fato, agora. ataca: golpeia, atira ou agarra outra pessoa ou criatura, agora, para ferir ou dominar. pergunta e pensa: nada acontece ainda.' },
             c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 12 palavras.' },
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
             e_fall_meters: { type: 'number', description: 'Metros de queda livre. 0 se não há, ou se corda, água ou magia segura.' },
@@ -52,6 +52,8 @@ export interface Ruling {
   itemLost?: string;
   /** Alguém resiste: o resultado é do dado. */
   opposed?: string;
+  /** A ação tenta ferir alguém: nunca se resolve sem dado. */
+  attacks?: string;
   attribute?: string;
   dc: number;
 }
@@ -79,8 +81,9 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
   if (!Array.isArray(raw)) return undefined;
   const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
   return raw.flatMap((r: Record<string, unknown>): Ruling[] => {
-    if (!r || typeof r !== 'object' || r.b_kind !== 'faz') return [];
+    if (!r || typeof r !== 'object' || (r.b_kind !== 'faz' && r.b_kind !== 'ataca')) return [];
     const found = findByName(characters, str(r.a_character));
     if (found.status !== 'found') return [];
     const mine = actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' ');
@@ -96,7 +99,8 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       goldSpent: Math.max(0, Math.round(num(r.f_gold_spent))),
       // Ninguém perde um item de que não falou.
       itemLost: item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
-      opposed: /\p{L}{3,}/u.test(str(r.h_opposed)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(r.h_opposed)) ? str(r.h_opposed) : undefined,
+      opposed: named(r.h_opposed),
+      attacks: r.b_kind === 'ataca' ? named(r.h_opposed) ?? 'quem está na frente' : undefined,
       attribute: str(r.i_attribute) || undefined,
       dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),
     }];

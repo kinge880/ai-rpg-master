@@ -32,7 +32,7 @@ function table(reply: (messages: AIMessage[], call: number) => Reply) {
     name: 'fake',
     async generate(req) {
       const usage = { inputTokens: 1, outputTokens: 1 };
-      if (req.toolChoice) return { ...usage, text: '', toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [] } }] };
+      if (req.toolChoice && req.toolChoice !== 'direct_scene') return { ...usage, text: '', toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [] } }] };
       if (/array JSON de 3 strings|RESUMIDOR/.test(req.messages[0]?.content)) return { ...usage, text: '[]', toolCalls: [] };
       prompts.push([...req.messages]);
       const r = reply(req.messages, prompts.length);
@@ -181,7 +181,7 @@ describe('Narração e ritmo', () => {
       progress.push(t.danger().progress);
     }
     expect(progress).toEqual([0, 1, 1, 2, 2, 2]);
-    const arrivals = t.prompts.filter((m) => !m[0].content.startsWith('Você é o NARRADOR')).map((m) => m.some((x) => x.content.includes('[O PERIGO CHEGOU]')));
+    const arrivals = t.prompts.filter((m) => !m[0].content.startsWith('Você é o NARRADOR') && !m.at(-1)!.content.startsWith('[ROTEIRO]')).map((m) => m.some((x) => x.content.includes('[O PERIGO CHEGOU]')));
     expect(arrivals).toEqual([false, false, false, false, true, false]);
     expect(t.danger().triggered).toBe(true);
   });

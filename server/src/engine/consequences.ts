@@ -27,8 +27,10 @@ export interface EffectsResult {
 /** O que uma coisa pode ser para a mesa. Só as duas primeiras cabem na mochila ou no corpo de alguém. */
 export const NATURES = ['coisa_que_se_guarda', 'estado_da_pessoa', 'numero_da_ficha', 'marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia'] as const;
 const NEEDS: Partial<Record<Stat, string>> = { item: NATURES[0], condition: NATURES[1] };
+/** Não estão em ficha nenhuma: quem só viu, ouviu ou achou algo não ganha nem perde vida por isso. */
+const OUTSIDE = new Set<string>(['marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia']);
 /** Quem descreveu a mudança disse que ela não é do tipo que a ficha guarda ali. Sem essa resposta, vale o pedido. */
-export const isMisfiled = (what: Stat, nature: unknown): boolean => Boolean(NEEDS[what]) && typeof nature === 'string' && nature !== '' && nature !== NEEDS[what];
+export const isMisfiled = (what: Stat, nature: unknown): boolean => typeof nature === 'string' && nature !== '' && (NEEDS[what] ? nature !== NEEDS[what] : OUTSIDE.has(nature));
 
 export const INTENSITIES: Intensity[] = ['minor', 'moderate', 'severe', 'deadly'];
 const HEAL_DICE: Record<Intensity, string> = { minor: '1d8+2', moderate: '2d8+2', severe: '3d8+3', deadly: '3d8+3' };
@@ -295,7 +297,7 @@ export function readEffects(raw: unknown): { effects: Effect[]; error?: string }
     // Comprar uma informação gasta o ouro, mas não põe nada na mochila.
     if (what === 'item' && (r.isObject === false || r.isObject === 'false')) continue;
     const change = LOSING.test(normalizeText(String(r.change ?? ''))) || String(r.change ?? '').trim() === '-' || (r.change === undefined && (amount ?? 0) < 0) ? 'lose' : 'gain';
-    if (change === 'gain' && isMisfiled(what, r.nature)) continue;
+    if ((change === 'gain' || what === 'hp') && isMisfiled(what, r.nature)) continue;
     const meters = num(r.fallMeters);
     const effect: Effect = {
       who,

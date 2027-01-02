@@ -102,10 +102,12 @@ export class ImageGenerator {
             768,
             448,
             cfg,
-            seedFrom(opts.seedKey)
+            seedFrom(opts.seedKey),
+            undefined,
+            opts.isCurrent
           );
         } catch {
-          return this.fetchPollinationsScene(prompt, opts);
+          return opts.isCurrent?.() === false ? undefined : this.fetchPollinationsScene(prompt, opts);
         }
       }
       return this.fetchPollinationsScene(prompt, opts);
@@ -186,13 +188,28 @@ export class ImageGenerator {
     }
   }
 
+  /** Sem isto, pedidos de cenas que já passaram continuam ocupando a placa de vídeo. */
+  private async cancelComfy(base: string, id: string): Promise<void> {
+    const post = (path: string, body: object) =>
+      fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
+    try {
+      await post('/queue', { delete: [id] });
+      const queue = (await (await fetch(`${base}/queue`, { signal: AbortSignal.timeout(3000) })).json()) as { queue_running?: unknown[][] };
+      // Só interrompe o desenho em curso se for o nosso: a pessoa pode estar usando o ComfyUI para outra coisa.
+      if (queue.queue_running?.some((job) => job.includes(id))) await post('/interrupt', { prompt_id: id });
+    } catch {
+      // Um ComfyUI que não responde não tem o que cancelar.
+    }
+  }
+
   private async runComfyTxt2Img(
     positivePrompt: string,
     width: number,
     height: number,
     cfg: ImageGenConfig,
     seed: number,
-    limitMs = 60_000
+    limitMs = 60_000,
+    isCurrent?: () => boolean
   ): Promise<string> {
     const base = cfg.comfyuiUrl.replace(/\/+$/, '');
     let ckpt = cfg.comfyuiCheckpoint;
@@ -267,7 +284,7 @@ export class ImageGenerator {
     let subfolder = '';
     let type = 'output';
 
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && isCurrent?.() !== false) {
       await new Promise((r) => setTimeout(r, 200));
       const histRes = await fetch(`${base}/history/${encodeURIComponent(prompt_id)}`, { signal: AbortSignal.timeout(COMFY_ANSWER_MS) });
       if (!histRes.ok) continue;
@@ -288,7 +305,8 @@ export class ImageGenerator {
     }
 
     if (!filename) {
-      throw new Error('ComfyUI timeout aguardando geração da imagem.');
+      await this.cancelComfy(base, prompt_id);
+      throw new Error('ComfyUI não entregou a imagem a tempo, ou a cena já passou.');
     }
 
     const viewUrl = `${base}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;

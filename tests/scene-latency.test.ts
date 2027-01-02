@@ -12,6 +12,9 @@ type Reply = { ms?: number; args?: Record<string, unknown>; text?: string; tools
 
 const SCRIPT = { beats: [{ cause: 'Kael', text: 'Kael empurra a porta.' }], hook: 'Algo se mexe.' };
 
+/** O pedido principal do Mestre também chama direct_scene; o de reserva só oferece essa ferramenta. */
+const stageOf = (req: AIGenerateParams) => (req.toolChoice === 'direct_scene' && req.tools!.length > 1 ? 'direcao' : req.toolChoice);
+
 let db: GameDatabase;
 beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
@@ -32,7 +35,7 @@ function table(reply: (stage: Stage, nth: number) => Reply = () => ({}), provide
     name: 'lenta',
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
       const all = req.messages[0].content;
-      const stage = (req.toolChoice ?? (/array JSON de 3 strings/.test(all) ? 'sugestoes' : all.startsWith('Você é o NARRADOR') ? 'narracao' : 'direcao')) as Stage;
+      const stage = (stageOf(req) ?? (/array JSON de 3 strings/.test(all) ? 'sugestoes' : all.startsWith('Você é o NARRADOR') ? 'narracao' : 'direcao')) as Stage;
       asked.push({ stage, req });
       const r = reply(stage, asked.filter((a) => a.stage === stage).length);
       if (r.ms) await new Promise((ok) => setTimeout(ok, r.ms));
@@ -229,6 +232,57 @@ describe('Ficha, dado e texto saem da mesma decisão', () => {
     expect(JSON.stringify(t.asked.find((a) => a.stage === 'direct_scene')!.req.messages)).toContain('HP -2');
   });
 
+  it('as ferramentas que vêm dentro do roteiro passam pelo servidor como qualquer outra', async () => {
+    const { t, told } = await play([], (s) => (s === 'judge_actions' ? { args: { actions: [] } } : {}));
+    expect(told).toContain('A grade se abre');
+    const inside = table((s) => (s === 'direcao' ? { args: { ...plan, a_rules: [{ tool: 'apply_consequences', args: { cause: 'corda', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] } }, { tool: 'request_roll', args: JSON.stringify(ROLL[1]) }, { tool: 'update_narrative_plan', args: { worldBible: 'outro' } }] } } : {}));
+    await inside.act('Puxo a corda');
+    await inside.ai.backstageDone(inside.id);
+    expect(inside.trace().tools.map((x) => [x.name, x.committed])).toEqual([['apply_consequences', true], ['request_roll', true]]);
+    expect(inside.asked.find((a) => a.stage === 'narracao')!.req.messages.at(-1)!.content).not.toContain('A grade se abre');
+    expect(t.asked.filter((a) => a.stage === 'direct_scene')).toHaveLength(0);
+  });
+
+  it('ver, ouvir ou achar algo não fere ninguém, e ferimento de verdade fere', async () => {
+    const text = 'Kael puxa a corda e escuta um arrasto na areia. Uma luz estranha flutua sobre o recife enquanto a maré sobe devagar.';
+    const hurt = (extra: object) => ({ changes: [{ a_status: 'concluido', b_nature: 'numero_da_ficha', kind: 'damage', character: 'Kael', amount: 4, evidence: 'escuta um arrasto na areia', ...extra }] });
+    const life = async (extra: object) => {
+      const { t } = await play([], (s) => (s === 'narracao' ? { text } : s === 'report_narrated_changes' ? { args: hurt(extra) } : {}));
+      const c = db.listCharacters(t.id)[0];
+      return c.hpMax - c.hpCurrent;
+    };
+    expect(await life({ c_wound: 'nenhum_ferimento' })).toBe(0);
+    expect(await life({ c_wound: 'dor_ou_ferida_antiga' })).toBe(0);
+    expect(await life({ b_nature: 'o_que_viu_ou_sabe' })).toBe(0);
+    const real = await life({ c_wound: 'ferimento_novo', amount: 30 });
+    expect(real).toBeGreaterThan(0);
+    // O texto não diz número algum: vale o sorteio do servidor, não os 30 da IA.
+    expect(real).toBeLessThanOrEqual(6);
+  });
+
+  it('atacar alguém fora de combate sempre abre um dado, mesmo que o Mestre só cobre outra coisa', async () => {
+    const attack = { a_character: 'Kael', b_kind: 'ataca', c_body: 'golpeia', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: 'Iracema' };
+    const coin: [string, Record<string, unknown>] = ['apply_consequences', { cause: 'moeda', effects: [{ who: 'Kael', what: 'gold', change: 'lose', amount: 1 }] }];
+    const { t, told } = await play([coin], (s) => (s === 'judge_actions' ? { args: { actions: [attack] } } : {}));
+    expect(db.listPendingDiceRequests(t.id).map((d) => d.reason)).toEqual(['Ataque contra Iracema']);
+    expect(told).not.toContain('A grade se abre');
+  });
+
+  it('o que o mundo já mostrou não volta no roteiro, e a frase repetida sai do texto', async () => {
+    const again = 'Uma luz fria pisca no recife e some atrás das pedras molhadas.';
+    const t = table((s, nth) =>
+      s === 'direcao' ? { args: { beats: [{ cause: 'Kael', text: `Kael avança ${nth}.` }, { cause: 'mundo', text: 'Uma luz fria pisca no recife.' }], hook: 'O que era?' } }
+        : s === 'narracao' ? { text: nth === 1 ? `Kael chega à praia deserta. ${again}` : `Kael sobe a duna e encontra pegadas frescas indo para o norte. ${again}` } : {}
+    );
+    await t.act('Ando até a praia');
+    const { narrationEvent } = await t.act('Subo a duna');
+    await t.ai.backstageDone(t.id);
+    const told = t.asked.filter((a) => a.stage === 'narracao').map((a) => a.req.messages.at(-1)!.content);
+    expect(told[0]).toContain('pisca no recife');
+    expect(told[1]).not.toContain('pisca no recife');
+    expect(narrationEvent!.content).toBe('Kael sobe a duna e encontra pegadas frescas indo para o norte.');
+  });
+
   it('a ficha mexida pelas regras chega ao narrador como resultado oficial', async () => {
     expect((await play([['apply_consequences', { cause: 'corda áspera', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]])).told).toMatch(/RESULTADO OFICIAL[\s\S]*-2/);
   });
@@ -242,7 +296,7 @@ describe('Ficha, dado e texto saem da mesma decisão', () => {
     expect((await t.act('Puxo a corda')).narrationEvent).toBeTruthy();
     expect(Date.now() - started).toBeLessThan(5500);
     await t.ai.backstageDone(t.id);
-    expect(hp()).toBe(full - 3);
+    expect(hp()).toBeLessThan(full);
   }, 10000);
 
   it('árbitro atrasado não segura a cena: ele só completa o que o Mestre deixou passar', async () => {
@@ -282,8 +336,8 @@ describe('Cena secreta com etapas correndo juntas', () => {
     const t = table((s) => (s === 'narracao' ? { text: 'A lâmina escondida no altar corta a mão de Kael, e ninguém percebe o gemido abafado.' } : s === 'report_narrated_changes' ? { ms: 5000, args: hurt } : {}));
     await t.act('Procuro no altar', true);
     await t.ai.backstageDone(t.id);
-    expect(db.listCharacters(t.id)[0].hpCurrent).toBe(db.listCharacters(t.id)[0].hpMax - 3);
-    expect(JSON.stringify(db.listStoryEvents(t.id, 50).filter((e) => e.visibility === 'public'))).not.toMatch(/HP -3|Kael/);
+    expect(db.listCharacters(t.id)[0].hpCurrent).toBeLessThan(db.listCharacters(t.id)[0].hpMax);
+    expect(JSON.stringify(db.listStoryEvents(t.id, 50).filter((e) => e.visibility === 'public'))).not.toMatch(/HP -|Kael/);
   }, 15000);
 });
 

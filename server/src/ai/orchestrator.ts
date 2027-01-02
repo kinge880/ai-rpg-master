@@ -12,7 +12,7 @@ import { ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, type
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
-import { BRIEF_TOOL, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
+import { BRIEF_TOOL, briefTool, dropStale, repeatedSentences, rulesIn, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentWords } from './lexicon.js';
 import { sentences, collectSecrets, findLeaks } from './secrets.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
@@ -81,8 +81,12 @@ const isClerical = (output: string) => /não é uma condição|não é item\. Co
 /** Ferramentas que já tratam do corpo, do bolso ou da mochila de alguém, ou deixam isso para um dado. */
 const SHEET_TOOLS = new Set(['apply_consequences', 'update_character', 'resolve_hazard', 'resolve_attack', 'trade', 'consume_item', 'request_roll', 'rest']);
 
+/** Houve dado, luta ou ferimento. */
+const settlesAttack = (t: ToolExecutionRecord) =>
+  ['request_roll', 'resolve_attack', 'start_combat', 'use_ability'].includes(t.toolName) || (Array.isArray(t.args?.effects) && (t.args.effects as Array<Record<string, unknown>>).some((e) => e?.what === 'hp' && e.change === 'lose'));
+
 /** Mudam o que o jogador vê na ficha ou no mapa: a cena precisa dar a razão. */
-const SHEET_CHANGES = new Set(['apply_consequences', 'update_character', 'resolve_hazard', 'trade', 'consume_item', 'start_combat']);
+const SHEET_CHANGES = new Set(['apply_consequences', 'update_character', 'resolve_hazard', 'trade', 'consume_item', 'resolve_attack', 'start_combat']);
 
 /** O que estas ferramentas escrevem aparece na tela dos jogadores sem passar pelo narrador. */
 const SHOWN_FIELDS: Record<string, string[]> = {
@@ -97,7 +101,7 @@ const SHOWN_FIELDS: Record<string, string[]> = {
 /** Identifica com que instruções uma resposta foi escrita. Muda sozinha quando o texto delas muda. */
 export const CONTEXT_VERSION = crypto
   .createHash('sha256')
-  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, BRIEF_TOOL, LEDGER_TOOL, backstageTool(false)]))
+  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, briefTool([]), LEDGER_TOOL, backstageTool(false)]))
   .digest('hex')
   .slice(0, 10);
 
@@ -564,6 +568,8 @@ export class AIOrchestrator {
     const dangerSeen = this.db.getCampaignSecrets(campaignId).narrativePlan.approachingDanger;
 
     const directed = direct;
+    const ruleNames = turnTools.map((t) => t.name);
+    const sceneTool = briefTool(ruleNames);
     if (directed) messages.push({ role: 'user', content: DIRECT_NOW });
 
     for (let step = 0; step < 4; step++) {
@@ -573,7 +579,8 @@ export class AIOrchestrator {
           {
             model,
             messages,
-            tools: direct ? [...turnTools, BRIEF_TOOL] : turnTools,
+            tools: directed ? [...turnTools, sceneTool] : turnTools,
+            ...(directed ? { toolChoice: BRIEF_TOOL.name } : {}),
             temperature: 0.85,
           },
           25000
@@ -589,18 +596,20 @@ export class AIOrchestrator {
           }
         }
 
+        const nested = res.toolCalls.filter((t) => t.name === BRIEF_TOOL.name).flatMap((t) => rulesIn(t, ruleNames));
         if (res.toolCalls.length > 0) {
+          const calls = [...res.toolCalls, ...nested];
           messages.push({
             role: 'assistant',
             content: res.text || '',
-            toolCalls: res.toolCalls,
-            raw: res.raw,
+            toolCalls: calls,
+            raw: nested.length > 0 ? undefined : res.raw,
           });
 
           if (res.text.trim()) draftNarration = res.text;
           const failedBefore = failedTools.length;
           // O roteiro fica por último: ele fala do que as outras ferramentas acabaram de resolver.
-          for (const tc of [...res.toolCalls].sort((a, b) => Number(a.name === BRIEF_TOOL.name) - Number(b.name === BRIEF_TOOL.name))) {
+          for (const tc of [...calls].sort((a, b) => Number(a.name === BRIEF_TOOL.name) - Number(b.name === BRIEF_TOOL.name))) {
             if (tc.name === BRIEF_TOOL.name) {
               brief = readBrief(tc.arguments) ?? brief;
               messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: brief ? 'Roteiro entregue.' : 'Roteiro vazio: preencha beats e hook.' });
@@ -822,15 +831,20 @@ export class AIOrchestrator {
         .listCharacters(campaignId)
         .filter((c) => toolExecutions.some((t) => !t.committed && SHEET_TOOLS.has(t.toolName) && !isClerical(t.output) && concerns(t, c.id)) && !toolExecutions.some((t) => t.committed && concerns(t, c.id)))
         .map((c) => c.name);
+      const shownBefore = this.db
+        .listStoryEvents(campaignId, 60)
+        .filter((e) => e.type === 'narration' || (audience.mode === 'private' && e.targetPlayerId === audience.targetPlayerId && e.metadata?.deliveryChannel === 'player_private'))
+        .slice(-3)
+        .map((e) => e.content);
       const drafted = brief ?? briefFromDraft(scripted || ([finalNarration, draftNarration].find((d) => d.trim().length >= (directed ? 80 : 1)) ?? ''), roundActions.map((e) => `${e.actorName || 'Alguém'} tenta: ${e.content}`));
-      const plan = sanitizeBrief(withholdOutcomes(drafted, [...waiting, ...refusedTo]), secrets, known);
+      const plan = sanitizeBrief(dropStale(withholdOutcomes(drafted, [...waiting, ...refusedTo]), shownBefore, characters.map((c) => c.name)), secrets, known);
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);
       brief = plan.brief;
       known.push(...brief.reveals);
       if (brief.place && audience.mode === 'public' && !findLeaks(brief.place, secrets, known).length) this.db.updateCampaignMeta(campaignId, { currentScene: brief.place.slice(0, 120) });
       trace.reveals = brief.reveals;
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
-      script = [{ role: 'user', content: briefLines(brief, [...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries) }];
+      script = [{ role: 'user', content: briefLines(brief, [...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0) }];
       // A imagem parte do que foi decidido: esperar o texto só a atrasaria.
       delivery.sketch([...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), ...tries, brief.hook].filter(Boolean).join('\n'));
       try {
@@ -839,6 +853,10 @@ export class AIOrchestrator {
       } catch {
         finalNarration = '';
       }
+      // Frase que voltou de uma cena anterior sai, desde que ninguém que agiu fique sem resposta.
+      const fresh = trimNarration(finalNarration, repeatedSentences(finalNarration, shownBefore));
+      const answered = (t: string) => roundActions.filter((e) => e.actorName && normalizeText(t).includes(normalizeText(e.actorName).split(' ')[0])).length;
+      if (fresh && answered(fresh) === answered(finalNarration)) finalNarration = fresh;
       // Sem narrador, o roteiro já limpo ainda conta a cena.
       if (!finalNarration.trim()) finalNarration = [...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), brief.hook].filter(Boolean).join('\n\n');
       trace.intents = brief.intents.map((i) => ({ ...i, action: i.action ?? '', modality: i.modality ?? 'done' }));
@@ -1295,14 +1313,14 @@ export class AIOrchestrator {
     const rolled = diceSinceLastScene(this.db, campaignId).length > 0;
     const out: ToolExecutionRecord[] = [];
     for (const r of rulings) {
-      // O Mestre já cuidou desta pessoa neste turno, ou ela ainda vai rolar: o julgamento dele vale mais.
-      if (turn.executions.some((t) => t.committed && SHEET_TOOLS.has(t.toolName) && this.mentionsHero(campaignId, t.args, r.character))) continue;
+      // O Mestre já cuidou desta pessoa neste turno, ou ela ainda vai rolar: o julgamento dele vale mais. Um ataque só está cuidado se houve dado, luta ou ferimento.
+      if (turn.executions.some((t) => t.committed && (r.attacks ? settlesAttack(t) : SHEET_TOOLS.has(t.toolName)) && this.mentionsHero(campaignId, t.args, r.character))) continue;
       if (this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && d.targetCharacterName === r.character)) continue;
       const effects = effectsOfRuling(r);
-      const contested = Boolean(r.opposed) && effects.length === 0 && !turn.storyMode && !inCombat && !rolled;
+      const contested = (Boolean(r.attacks) || (Boolean(r.opposed) && effects.length === 0)) && !turn.storyMode && !inCombat && !rolled;
       if (!contested && effects.length === 0) continue;
       const calls: Array<[string, Record<string, unknown>]> = contested
-        ? [['request_roll', { targetCharacterName: r.character, reason: `Resistência de ${r.opposed}`.slice(0, 80), attribute: r.attribute, dc: r.dc }]]
+        ? [['request_roll', { targetCharacterName: r.character, reason: (r.attacks ? `Ataque contra ${r.attacks}` : `Resistência de ${r.opposed}`).slice(0, 80), attribute: r.attribute, dc: r.dc }]]
         : effects.map((group) => ['apply_consequences', { cause: `Ação de ${r.character}`, effects: group }]);
       for (const [toolName, args] of calls) {
         const res = await executeGMTool(this.db, this.world, campaignId, toolName, args);

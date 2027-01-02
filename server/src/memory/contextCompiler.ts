@@ -1,3 +1,4 @@
+import { pathLines } from '../world/storyPath.js';
 import { autoPlayedLines } from '../play/autoTurn.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -270,6 +271,7 @@ export function compileGMContext(
     dangerLine,
     ...(plan.distantThreats?.length ? [`Ameaças longe do grupo: ${plan.distantThreats.map((t) => `${t.title} (${t.progress}/${t.maxProgress})`).join(' | ')}`] : []),
     `Consequências pendentes: ${plan.pendingConsequences.join(' | ') || 'Nenhuma'}`,
+    ...pathLines(plan, Boolean(combat?.active)),
     '',
     `=== NPCS RELEVANTES À CENA/CONSULTA (${relevantNpcs.length}/${allNpcs.length}) ===`,
     relevantNpcs.length

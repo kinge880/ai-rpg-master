@@ -17,6 +17,7 @@ import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt }
 import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
+import { applyPathAnswer, pathBrief, pathQuestion, pathSchema, sceneHappened } from '../world/storyPath.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
 import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
@@ -2473,12 +2474,17 @@ export class AIOrchestrator {
           for (const n of recalled.notes.filter((n) => !openDice().some((d) => heroOf(d.targetCharacterName) === heroOf(n.who)) && !unreal.has(n.who)))
             addWorldFact(this.db, campaignId, { kind: 'note', text: n.text, people: [n.who], playerId: factOwner });
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
+        // O caminho da história anda com o que o servidor sabe, mesmo que a IA dos bastidores não responda.
+        const mode = storyMode ? 'story' : 'rpg';
+        const onPath = audience.mode === 'public' && !isPrivateDelivery && this.db.getCampaignById(campaignId)?.phase === 'active';
+        if (onPath && stands()) sceneHappened(this.db, campaignId, { narration: cleanNarration, acted: roundActions.length > 0 });
+        const question = onPath ? pathQuestion(this.db, campaignId) : undefined;
         const res = await ask(
           'bastidores',
           {
             model,
-            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId) }),
-            tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6))],
+            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId), path: question && pathBrief(this.db, campaignId, question, mode) }),
+            tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6), question && pathSchema(question))],
             toolChoice: BACKSTAGE_TOOL_NAME,
             temperature: 0.7,
           },
@@ -2525,6 +2531,8 @@ export class AIOrchestrator {
           changed ||= !done.failed;
           toolExecutions.push({ toolName: name, args, authorized: !done.failed, executed: !spoiler, committed: !done.failed, output: done.output });
         }
+        const told_ = res.toolCalls.find((t) => t.name === BACKSTAGE_TOOL_NAME)?.arguments;
+        if (question && told_) changed = applyPathAnswer(this.db, this.world, campaignId, told_, { question, narration: cleanNarration, mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 }) || changed;
       };
       const { ms: spent } = trace;
       let changed = false;

@@ -28,6 +28,7 @@ const withSpeech = (text: string): React.ReactNode[] =>
 const CARDS: Record<string, { label: string; icon: typeof Flag }> = {
   recap: { label: 'Anteriormente', icon: BookOpen },
   quest_active: { label: 'Nova missão', icon: Flag },
+  chapter_done: { label: 'Fim de capítulo', icon: Trophy },
   quest_done: { label: 'Missão concluída', icon: Trophy },
   quest_failed: { label: 'Missão perdida', icon: Flag },
   fight: { label: 'Fim da luta', icon: Swords },
@@ -85,7 +86,7 @@ const MomentCard: React.FC<{ event: GameEvent; action?: React.ReactNode }> = ({ 
         <p className="font-display text-xl leading-tight font-semibold">{title}</p>
         {!levelUp && meta.detail && <p className="mt-1 text-sm text-slate-300">{meta.detail}</p>}
         {levelUp && <p className="mt-1 text-sm text-slate-300">{event.content}</p>}
-        {meta.reward && meta.card !== 'quest_failed' && <p className="mt-1.5 text-sm font-semibold text-lamp-soft">{meta.card === 'quest_done' ? 'Ganhou' : 'Recompensa'}: {meta.reward}</p>}
+        {meta.reward && meta.card !== 'quest_failed' && <p className="mt-1.5 text-sm font-semibold text-lamp-soft">{meta.card === 'quest_done' || meta.card === 'chapter_done' ? 'Ganhou' : 'Recompensa'}: {meta.reward}</p>}
         {action}
       </div>
     </div>

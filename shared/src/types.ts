@@ -199,10 +199,15 @@ export interface WorldFact {
   pinned?: boolean;
   /** O grupo corrigiu o texto. */
   edited?: boolean;
+  /** O que uma tentativa custou no modo história. Vale até alguém resolver. */
+  price?: boolean;
   /** Só este jogador sabe. */
   playerId?: string;
   createdAt: string;
 }
+
+/** O nome do que foi guardado, como a mesa e o Mestre leem. */
+export const factLabel = (f: Pick<WorldFact, 'kind' | 'price'>): string => (f.price ? 'Preço' : WORLD_FACT_LABELS[f.kind]);
 
 export interface PublicNPC {
   id: string;

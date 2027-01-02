@@ -176,7 +176,7 @@ export interface SceneBrief {
 }
 
 /** O preço da escolha entra no roteiro como acontecimento: avisar o narrador não basta. */
-export function withPrices(brief: SceneBrief, outcomes: StoryOutcome[]): SceneBrief {
+export function withPrices(brief: SceneBrief, outcomes: Array<Pick<StoryOutcome, 'who' | 'price'>>): SceneBrief {
   const fresh = outcomes.filter((o) => o.price && !wasShown(o.price, brief.beats.map(contentStems)));
   return { ...brief, beats: [...brief.beats, ...fresh.map((o) => o.price!)], causes: [...(brief.causes ?? brief.beats.map(() => '')), ...fresh.map((o) => o.who)] };
 }

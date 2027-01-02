@@ -333,6 +333,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 onDraft={setDraft}
                 onSend={actions.sendAction}
                 onFreeRoll={withDice ? roll : undefined}
+                heroes={state.characters}
                 canTell={!withDice && state.campaign.phase === 'active'}
                 onAsk={actions.askMaster}
                 onTalk={state.players.length > 1 ? actions.tableTalk : undefined}

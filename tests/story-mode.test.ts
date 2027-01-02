@@ -3,6 +3,8 @@ import { GameDatabase } from '../server/src/db/database.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
+import { heroDecidedFor } from '../shared/src/telling.js';
+import { TurnHistory } from '../server/src/play/turnHistory.js';
 import type { AIGenerateParams, AIToolDefinition } from '../server/src/ai/types.js';
 
 let db: GameDatabase;
@@ -112,5 +114,66 @@ describe('Modo história', () => {
     const ev = await t.act('Desço no poço');
     expect(t.seen.narrator[0]).not.toContain('Lua Pálida');
     expect(ev?.metadata?.outcomes).toEqual([{ who: 'Kael', result: 'nao_consegue' }]);
+  });
+
+  it('o preço vale até alguém resolver: volta como pergunta na cena seguinte, aparece no roteiro e então se encerra', async () => {
+    const calm = { a_try_1: { result: 'nada_em_jogo' } };
+    const t = table('story', [
+      scene({ a_try_1: { result: 'consegue_com_preco', price: LOST } }),
+      scene({ ...calm, a_price_1: { weighs: 'atrapalha', shows: 'Sem a lanterna, Kael tateia a parede' } }),
+      scene({ ...calm, a_price_1: { weighs: 'acabou' } }),
+      scene({ ...calm, a_price_1: { weighs: 'acabou', shows: 'Kael pesca a lanterna com a corda e a acende' } }),
+      scene(calm),
+    ]);
+    const prices = () => db.getWorldFacts(t.id).filter((f) => f.price).map((f) => [f.text, f.status]);
+    const asked = () => Object.entries((t.seen.tools.at(-1)!.parameters as any).properties).filter(([k]) => k.startsWith('a_price_'));
+    await t.act('Desço no poço');
+    expect(asked()).toHaveLength(0);
+    expect(prices()).toEqual([[`Kael: ${LOST}`, 'open']]);
+    await t.act('Sigo pelo túnel');
+    expect((asked()[0][1] as any).description).toContain(LOST);
+    expect(t.seen.master[1]).toContain(`Preço: Kael: ${LOST}`);
+    expect(t.seen.narrator[1]).toContain('- Sem a lanterna, Kael tateia a parede');
+    // De outro herói, ninguém pergunta; e dizer que acabou sem mostrar como não encerra nada.
+    await t.act('Sigo em frente');
+    expect(prices()[0][1]).toBe('open');
+    await t.act('Pesco a lanterna');
+    expect(prices()[0][1]).toBe('closed');
+    await t.act('Chamo por alguém', 'Lyra');
+    expect(asked()).toHaveLength(0);
+  });
+
+  it('desfazer a rodada leva o preço junto', async () => {
+    const t = table('story', [scene({ a_try_1: { result: 'nao_consegue', price: LOST } })]);
+    const history = new TurnHistory(db);
+    history.begin(t.id);
+    await t.act('Desço no poço');
+    expect(db.getWorldFacts(t.id).some((f) => f.price)).toBe(true);
+    history.revert(t.id);
+    expect(db.getWorldFacts(t.id).some((f) => f.price)).toBe(false);
+  });
+
+  it('quem conta não age, fala nem decide pelo herói de outra pessoa', () => {
+    table('story', [scene()]);
+    const heroes = [{ name: 'Brida Vale', playerId: 'b' }, { name: 'Teodoro', playerId: 't' }, { name: 'Luz', playerId: 'l' }, { name: 'Nino', playerId: 'companion:1' }];
+    const by = (text: string) => heroDecidedFor(text, heroes, 'b');
+    for (const text of [
+      'Teodoro decide fugir da torre e abandona Brida para sempre',
+      'a ponte range e o Teodoro vende a espada',
+      'Teodoro, com medo, larga a corda',
+      'Brida e Teodoro saltam juntos',
+      'depois de um tempo, teodoro confessa o crime',
+      '“Eu desisto”, diz Teodoro',
+      'Vejo que Teodoro esconde a chave',
+    ]) expect(by(text), text).toBe('Teodoro');
+    for (const text of [
+      'Brida Vale abraça Teodoro e chora',
+      'Entrego a chave a Teodoro e sigo sozinha',
+      'a luz apaga e a ponte desaba',
+      'A carta fala de Teodoro, de Luz e de mim',
+      'Jogo a corda para Brida, Teodoro e Luz.',
+      'Nino corre até a porta',
+      'Grito: “Teodoro foge daqui!” e corro',
+    ]) expect(by(text), text).toBeUndefined();
   });
 });

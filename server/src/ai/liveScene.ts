@@ -4,7 +4,7 @@ import { repeatedSentences, sheetTalk } from './sceneBrief.js';
 import { dropSentences, findLeaks, type Secret } from './secrets.js';
 
 /** Até onde o texto já tem frases inteiras: uma frase pela metade ainda não pode ser conferida. */
-function wholeSentences(text: string): string {
+export function wholeSentences(text: string): string {
   const ends = [...text.matchAll(/[.!?…]+["”»)*]*(?=\s)/g)];
   const last = ends.at(-1);
   return last ? text.slice(0, last.index + last[0].length) : '';

@@ -731,6 +731,7 @@ async function runGMTool(
     }
 
     case 'consume_item': {
+      if (world.wieldedNow(campaignId, String(args.characterName || ''), String(args.itemName || ''))) return { output: 'Nada mudou na ficha: atacar não gasta a arma.', stateChanged: false };
       const res = world.consumeCharacterItem({
         campaignId,
         characterName: String(args.characterName || ''),

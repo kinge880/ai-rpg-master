@@ -4,7 +4,7 @@ import { io, type Socket } from 'socket.io-client';
 import { ARCHETYPES, LEVEL_ABILITIES, abilityEffect, abilityOffers, type CampaignPublicState } from '@rpg/shared';
 import { createAppServer, type AppServerInstance } from '../server/src/index.js';
 import { compileGMContext } from '../server/src/memory/contextCompiler.js';
-import { addWorldFact, recordWorldNews, worldFactLines } from '../server/src/world/worldFacts.js';
+import { addWorldFact, dropRetold, factsAtStake, recordWorldNews, worldFactLines } from '../server/src/world/worldFacts.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 
@@ -126,6 +126,33 @@ describe('O que o mundo sabe', () => {
     t.say.report = [{ facts: [{ a_replaces: 1, kind: 'note', text: 'A chave está no porão.', people: [], witnesses: [], evidence: 'Ana esconde a chave no porão' }] }];
     await t.act('Escondo a chave no porão.');
     expect(t.facts().map((f) => [f.text, f.status])).toEqual([['A chave está no sótão.', 'closed'], ['A chave está no porão.', 'open']]);
+  });
+
+  it('número errado não apaga outro assunto, e uma novidade encerra todos os fatos que troca', async () => {
+    const t = await table();
+    const add = (text: string, people: string[] = ['Ana']) => addWorldFact(app.db, t.id, { kind: 'note', text, people })!.id;
+    const [knife, barrel, retold, ally] = [add('Ana enterrou a faca sob a figueira.'), add('Ana: Guardo a corda no barril'), add('A corda de Ana está dentro do barril.'), add('Ana e Borin são aliados.', ['Ana', 'Borin'])];
+    const news = (text: string, people: string[], replaces: string[]) => recordWorldNews(app.db, t.id, { settled: [], facts: [{ kind: 'note', text, people, witnesses: [], evidence: '', replaces }] });
+    news('Ana levou a corda para o moinho.', ['Ana'], [knife, barrel, retold]);
+    news('Borin rompeu com Ana.', ['Borin', 'Ana'], [ally]);
+    expect(t.facts().filter((f) => f.status === 'open').map((f) => f.text)).toEqual(['Ana enterrou a faca sob a figueira.', 'Ana levou a corda para o moinho.', 'Borin rompeu com Ana.']);
+  });
+
+  it('a fala guardada some quando o fato reescrito diz o mesmo, e fica quando ele perde o que importa', async () => {
+    const t = await table();
+    const said = addWorldFact(app.db, t.id, { kind: 'note', text: 'Ana: Confesso a Borin que tenho medo de sinos', people: ['Ana'] })!.id;
+    dropRetold(app.db, t.id, [said], [{ text: 'Ana fez uma confissão.', evidence: 'Confesso a Borin que tenho medo de sinos' }]);
+    expect(t.facts()).toHaveLength(1);
+    dropRetold(app.db, t.id, [said], [{ text: 'Ana tem medo de sinos.', evidence: 'tenho medo de sinos' }]);
+    expect(t.facts()).toHaveLength(0);
+  });
+
+  it('o fato antigo de que a cena trata chega à conferência, por mais fatos que haja depois dele', () => {
+    const facts = Array.from({ length: 40 }, (_, i) => ({ id: String(i), kind: 'note' as const, text: i === 0 ? 'A faca de prata está no barril de sal.' : `zunzum${i} naquela${i} esquina${i}`, people: [], status: 'open' as const, createdAt: '' }));
+    const stake = factsAtStake(facts, 'Ana tira a faca do barril e a enterra sob a figueira.');
+    expect(stake).toHaveLength(20);
+    expect(stake[0].id).toBe('0');
+    expect(stake.at(-1)!.id).toBe('39');
   });
 
   it('o plano secreto soma: mistério novo não apaga os outros, e só sai o que acabou', async () => {

@@ -1,3 +1,4 @@
+import type { Meant } from './meaning.js';
 import { chapterMemories, pathLines } from '../world/storyPath.js';
 import { autoPlayedLines } from '../play/autoTurn.js';
 import fs from 'node:fs';
@@ -23,6 +24,8 @@ export interface ContextCompilerOptions {
   audience?: MemoryAudience;
   /** O Mestre dirige a cena e outro contexto, sem segredos, escreve o texto. */
   direct?: boolean;
+  /** O que a busca por sentido achou para cada fala desta rodada. */
+  meant?: Map<string, Meant[]>;
 }
 
 function estimateTokens(text: string): number {
@@ -189,7 +192,7 @@ export function compileGMContext(
   const ftsSourceText = `${freshActions.length > 1 ? shared : ''} ${newest.join(' ')} ${campaign.currentScene}`.trim();
 
   // Nível 2: Recuperação FTS5 + 1-hop apenas sobre histórico relevante e autorizado para a audiência
-  const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience, spoken);
+  const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience, spoken, options?.meant);
   const asked = spoken.join(' ') || ftsSourceText;
   // Os três últimos resumos contam o presente. Dos mais antigos, entram os que falam do que foi dito agora.
   const chapters = chapterMemories(secrets.narrativePlan, asked);
@@ -197,7 +200,7 @@ export function compileGMContext(
   const summaries = [...allSummaries.slice(0, -3).filter((s) => older.includes(s)), ...allSummaries.slice(-3).filter((s) => !chapters.covers(s.createdAt))];
   // Na luta ninguém pergunta pelo passado, e o pedido fica menor.
   const recalls = spoken.length > 0 && !combat?.active && campaign.phase === 'active';
-  const close = recalls ? onSubject(retrieval.askedEvents, asked) : [];
+  const close = recalls ? [...new Set([...retrieval.meantEvents.slice(0, 2), ...onSubject(retrieval.askedEvents, asked)])].slice(0, 4) : [];
 
   // Nível 1: Filtrar NPCs relevantes (na cena/local atual, citados recentemente, ou recuperados via FTS5/1-hop)
   const partyNodeName = worldMap.nodes.find((n) => n.id === worldMap.partyNodeId)?.name.toLowerCase();

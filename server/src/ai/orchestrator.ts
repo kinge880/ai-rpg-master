@@ -147,7 +147,7 @@ const LATE_ARBITER_MS = 3000;
  * A NVIDIA conta pedidos por minuto: quando todas as chaves recusam, uma vaga abre em segundos. A cena espera por ela em vez de cair,
  * e o árbitro tenta de novo por conta própria, sem segurar a cena.
  */
-const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [700, 1500, 3000, 6000], arbitro: [1500, 5000], lembranca: [5000] };
+const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [700, 1500, 3000, 6000], arbitro: [1500, 5000], lembranca: [5000], bastidores: [12000, 25000] };
 /** Quanto a cena espera por quem lê as lembranças, depois de tudo o mais estar pronto. */
 const MEMORY_GRACE_MS = 400;
 /** Esperas entre as releituras da oferta: as chaves costumam voltar antes do minuto de descanso. */
@@ -630,9 +630,10 @@ export class AIOrchestrator {
         try {
           return await askOnce(stage, req, timeoutMs, attempts);
         } catch (err) {
-          if (i >= waits.length || !/\(429\)/.test(err instanceof Error ? err.message : String(err))) throw err;
+          // Com outra cena já publicada, os bastidores dela leem esta também.
+          if (i >= waits.length || !/\(429\)/.test(err instanceof Error ? err.message : String(err)) || (stage === 'bastidores' && !isLatest())) throw err;
         }
-        const scene = stage !== 'arbitro' && stage !== 'lembranca';
+        const scene = stage !== 'arbitro' && stage !== 'lembranca' && stage !== 'bastidores';
         if (scene) this.scenesWaiting += 1;
         await new Promise((r) => setTimeout(r, waits[i]));
         if (scene) this.scenesWaiting -= 1;
@@ -2595,8 +2596,8 @@ export class AIOrchestrator {
         // O caminho da história anda com o que o servidor sabe, mesmo que a IA dos bastidores não responda.
         const mode = storyMode ? 'story' : 'rpg';
         const onPath = audience.mode === 'public' && !isPrivateDelivery && this.db.getCampaignById(campaignId)?.phase === 'active';
-        if (onPath && stands()) sceneHappened(this.db, campaignId, { narration: cleanNarration, acted: roundActions.length > 0 });
-        const question = onPath ? pathQuestion(this.db, campaignId) : undefined;
+        if (onPath && stands()) sceneHappened(this.db, campaignId, { narration: cleanNarration, actions: roundActions.map((e) => e.content) });
+        const question = onPath ? pathQuestion(this.db, campaignId, cleanNarration) : undefined;
         const res = await ask(
           'bastidores',
           {
@@ -2658,7 +2659,7 @@ export class AIOrchestrator {
           toolExecutions.push({ toolName: name, args, authorized: !done.failed, executed: !spoiler, committed: !done.failed, output: done.output });
         }
         const told_ = res.toolCalls.find((t) => t.name === BACKSTAGE_TOOL_NAME)?.arguments;
-        const closing = Boolean(question && told_) && applyPathAnswer(this.db, this.world, campaignId, told_!, { question: question!, narration: cleanNarration, mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 });
+        const closing = Boolean(question && told_) && applyPathAnswer(this.db, this.world, campaignId, told_!, { question: question!, narration: cleanNarration, results: told(toolExecutions, true), mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 });
         if (closing) {
           changed = true;
           void this.summarizeChapter(campaignId).catch(() => {});

@@ -30,7 +30,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
             f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
             g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
-            h_opposed: { type: 'string', description: 'Em um ataque, o inimigo golpeado, com o nome igual ao da lista NA LUTA. No resto, quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
+            h_opposed: { type: 'string', description: 'Em um ataque, o inimigo golpeado, com o nome igual ao da lista NA LUTA; vazio se o jogador não disse quem. No resto, quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
             h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que resiste. Porta, parede, corda e fechadura são coisa.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },

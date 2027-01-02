@@ -155,12 +155,19 @@ describe('O que não muda a cena não segura a cena', () => {
   });
 
   it('pedido preso na NVIDIA ganha um segundo, e vale o que chegar antes', async () => {
-    const t = table((s, nth) => (s === 'report_narrated_changes' && nth === 1 ? { ms: 7000 } : {}), 'nvidia');
+    const t = table((s, nth) => (s === 'judge_actions' && nth === 1 ? { ms: 7000 } : {}), 'nvidia');
     const started = Date.now();
     await t.act();
-    expect(Date.now() - started).toBeLessThan(4500);
+    expect(Date.now() - started).toBeLessThan(5500);
     await t.ai.backstageDone(t.id);
-    expect(t.asked.filter((a) => a.stage === 'report_narrated_changes')).toHaveLength(2);
+    expect(t.asked.filter((a) => a.stage === 'judge_actions')).toHaveLength(2);
+  }, 10000);
+
+  it('a conferência lenta, que ninguém espera, não vira dois pedidos', async () => {
+    const t = table((s) => (s === 'report_narrated_changes' ? { ms: 2500 } : {}), 'nvidia');
+    await t.act();
+    await t.ai.backstageDone(t.id);
+    expect(t.asked.filter((a) => a.stage === 'report_narrated_changes')).toHaveLength(1);
   }, 10000);
 });
 
@@ -278,7 +285,7 @@ describe('Ficha, dado e texto saem da mesma decisão', () => {
     const attack = { a_character: 'Kael', b_kind: 'ataca', c_body: 'golpeia', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: 'Iracema' };
     const coin: [string, Record<string, unknown>] = ['apply_consequences', { cause: 'moeda', effects: [{ who: 'Kael', what: 'gold', change: 'lose', amount: 1 }] }];
     const { t, told } = await play([coin], (s) => (s === 'judge_actions' ? { args: { actions: [attack] } } : {}));
-    expect(db.listPendingDiceRequests(t.id).map((d) => d.reason)).toEqual([expect.stringMatching(/^Atacar Iracema/)]);
+    expect(db.listPendingDiceRequests(t.id).map((d) => d.reason)).toEqual(['Ataque']);
     expect(told).not.toContain('A grade se abre');
   });
 

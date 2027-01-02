@@ -686,6 +686,11 @@ export async function applyNarratedChanges(params: {
         if (!pending('gold', `${char.name} não ${spending ? 'gastou' : 'recebeu'} dinheiro.`)) break;
         // As moedas que um colega acabou de entregar a alguém do mundo não aparecem no bolso de outro.
         const first = (n: string) => normalizeText(n).split(' ')[0];
+        // O prêmio que o servidor acabou de dar, como 50 de experiência, não vira 50 moedas.
+        const otherPrize = !spending && params.executions.some((t) => t.committed && ((Array.isArray(t.args.effects) ? t.args.effects : []) as Effect[]).some((e) => e.what !== 'gold' && e.change === 'gain' && first(e.who) === first(char.name) && Number(e.amount) === change.amount));
+        // O mesmo vale para a missão que acabou de terminar: o servidor já entregou o prêmio inteiro, ouro incluído.
+        const questPrize = !spending && db.listStoryEvents(campaignId, 12).some((e) => e.metadata?.card === 'quest_done' && String(e.metadata.reward ?? '').split(/\D+/).includes(String(change.amount)));
+        if (otherPrize || questPrize) break;
         const fromMate = !spending && params.executions.some((t) => t.committed && ((Array.isArray(t.args.effects) ? t.args.effects : []) as Effect[]).some((e) => e.what === 'gold' && e.change === 'lose' && first(e.who) !== first(char.name) && Number(e.amount) === change.amount));
         if (fromMate && !normalizeText(change.evidence).split(' ').includes(first(char.name))) break;
         if (!change.amount) {

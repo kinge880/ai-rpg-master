@@ -618,9 +618,10 @@ export class WorldManager {
   private executeAttackRoll(req: DiceRollRequest, playerName: string): { result: DiceRollResult; event: GameEvent; summary: string } {
     const { campaignId, targetCharacterName: attackerName } = req;
     this.db.saveDiceRequest({ ...req, resolved: true });
-    const res = this.resolveCombatAttack({ campaignId, attackerName, targetName: req.attack!.targetName, abilityName: req.attack!.abilityName, quiet: true });
+    const targetName = this.standingTarget(campaignId, attackerName, req.attack!.targetName);
+    const res = this.resolveCombatAttack({ campaignId, attackerName, targetName, abilityName: req.attack!.abilityName, quiet: true });
     if (!res.ok || !res.roll) throw new Error(res.summary);
-    const attack = { targetName: req.attack!.targetName, hit: Boolean(res.hit), damage: res.damage ?? 0, defeated: Boolean(res.defeated) };
+    const attack = { targetName, hit: Boolean(res.hit), damage: res.damage ?? 0, defeated: Boolean(res.defeated) };
     const result: DiceRollResult = {
       requestId: req.id,
       playerId: req.targetPlayerId,
@@ -648,6 +649,16 @@ export class WorldManager {
       metadata: { ...result, detail, ...registered('resolve_attack', { attackerName, targetName: attack.targetName }, !attack.hit) } as unknown as Record<string, unknown>,
     });
     return { result, event, summary: res.summary };
+  }
+
+  /** Um colega derrubou o alvo antes deste dado: o golpe já lançado procura o inimigo de pé mais próximo. */
+  private standingTarget(campaignId: string, attackerName: string, targetName: string): string {
+    const tokens = this.db.getTacticalMap(campaignId)?.tokens ?? [];
+    const aimed = findByName(tokens, targetName);
+    if (aimed.status !== 'found' || aimed.entry.hpCurrent > 0 || aimed.entry.characterId) return targetName;
+    const me = tokens.find((t) => t.name === attackerName);
+    const far = (t: TacticalToken) => (me ? Math.max(Math.abs(t.x - me.x), Math.abs(t.y - me.y)) : 0);
+    return tokens.filter((t) => t.kind === 'enemy' && t.hpCurrent > 0).sort((a, b) => far(a) - far(b))[0]?.name ?? targetName;
   }
 
   /** O ataque desta vez já foi rolado e ainda não foi narrado. */

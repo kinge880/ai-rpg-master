@@ -1113,3 +1113,89 @@ describe('Décima medição na mesa de verdade', () => {
     expect(scene).not.toContain('O barco ain');
   });
 });
+
+describe('Décima primeira medição na mesa de verdade', () => {
+  const guards = (t: ReturnType<typeof table>, turn = 'Brida') => {
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda 1', hp: 14 }, { name: 'Guarda 2', hp: 14 }] });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === turn) });
+  };
+  const lose = (cause: string, effects: Row[]): Tool => ['apply_consequences', { cause, effects }];
+
+  it('"o segundo guarda" dito pelo jogador vale mais que o alvo escrito pelo Mestre', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda 1' })], rules: () => [['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda 1' }]] });
+    guards(t);
+    t.act('Brida', 'Ataco o segundo guarda!');
+    await t.turn();
+    expect(t.pending().map((d) => d.attack?.targetName)).toEqual(['Guarda 2']);
+  });
+
+  it('sem o árbitro, quem ataca ainda recebe o dado, dentro e fora da luta', async () => {
+    for (const inside of [true, false]) {
+      const t = table({});
+      if (inside) guards(t);
+      t.act('Brida', 'Ataco o guarda com a minha espada!');
+      await t.turn();
+      expect(t.pending().map((d) => d.targetCharacterName)).toEqual(['Brida']);
+      expect(Boolean(t.pending()[0].attack)).toBe(inside);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('um conhecido que o jogador não citou não vira inimigo', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'Tenente Brás Coutinho' })], rules: () => [['resolve_attack', { attackerName: 'Brida', targetName: 'Tenente Brás Coutinho' }]] });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Tenente Brás Coutinho' } as never);
+    t.act('Brida', 'Ataco a ameaça mais próxima!');
+    await t.turn();
+    expect(t.pending()).toHaveLength(1);
+    expect(JSON.stringify([t.pending(), db.getTacticalMap(t.id)?.tokens ?? []])).not.toContain('Coutinho');
+  });
+
+  it('sem o árbitro, a cobrança do Mestre espera o texto: recusa não cobra, e o resto cobra uma vez', async () => {
+    for (const [reply, paid] of [['recusada', 0], ['aceita', 5], [undefined, 5]] as const) {
+      const t = table({ reply, getsIs: 'informacao', rules: () => [lose('Pagamento', [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }])] });
+      const { gold } = t.hero('Brida');
+      t.act('Brida', 'Estendo cinco moedas a Iracema pela história');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(gold - t.hero('Brida').gold, String(reply)).toBe(paid);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('criatura não fere quem só fez uma oferta', async () => {
+    const t = table({ judge: () => [judged('Brida', 'so_fala')], rules: () => [lose('A criatura fere Brida ao ver a oferta', [{ who: 'Brida', what: 'hp', change: 'lose', amount: 2, by: 'criatura' }])] });
+    const { hpCurrent } = t.hero('Brida');
+    t.act('Brida', 'Peço que Iracema entregue o irmão');
+    await t.turn();
+    expect(t.hero('Brida').hpCurrent).toBe(hpCurrent);
+  });
+
+  it('cinquenta de experiência da missão não viram cinquenta moedas', async () => {
+    const line = 'Brida recebe o prêmio pela missão.';
+    const t = table({ story: () => line, read: () => ({ changes: [{ a_status: 'concluido', b_nature: 'numero_da_ficha', kind: 'gold_gain', character: 'Brida', amount: 50, evidence: line }] }) });
+    changeQuest(db, t.world, t.id, { action: 'start', title: 'Achar o selo', reward: { xp: 50 } });
+    changeQuest(db, t.world, t.id, { action: 'complete', title: 'Achar o selo' });
+    const { gold } = t.hero('Brida');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+
+  it('guarda inteiro não se rende porque alguém errou; ferido ou convencido, sim', async () => {
+    for (const [attacks, hurt, over] of [[true, false, false], [true, true, true], [false, false, true]] as const) {
+      const t = table({ judge: () => [judged('Brida', 'so_fala')], rules: () => [['end_combat', { how: 'rendicao' }]] });
+      guards(t);
+      if (hurt) t.world.updateTacticalMapToken(t.id, 'Guarda 1', { hpDelta: -5 });
+      // O golpe que errou chega à cena como registro; a conversa chega como ação do jogador.
+      if (attacks) db.addEvent({ campaignId: t.id, type: 'state_change', visibility: 'public', content: 'Brida atacou Guarda 1 (d20 5+3=8 vs Defesa 15): ERROU', metadata: { registered: { toolName: 'resolve_attack', args: { attackerName: 'Brida', targetName: 'Guarda 1' }, missed: true } } });
+      else t.act('Brida', 'Digo ao guarda que largue a arma e vá para casa');
+      await t.turn();
+      expect(!db.getCombat(t.id)?.active, `${attacks} ${hurt}`).toBe(over);
+      await t.ai.backstageDone(t.id);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+});

@@ -809,6 +809,8 @@ export class RoomManager {
             this.playedTurns.delete(campaignId);
           }
           this.broadcastStateSync(campaignId);
+          // O dado do colega já caiu e esperava só por este: a cena dele sai agora.
+          if (payload.requestId && this.heldRolls.has(campaignId) && this.groupRolls(campaignId).length === 0) await this.narrateHeldRolls(campaignId);
           return;
         }
         const { result, event, summary } = rollOutcome;

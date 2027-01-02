@@ -270,6 +270,36 @@ describe('Dados na mão do jogador', () => {
     expect(t.asked(1)).toContain('Ana não rolou a tempo');
   });
 
+  it('o dado contra quem o colega já derrubou passa ao próximo inimigo, ou sai da frente se não sobrou nenhum', async () => {
+    const t = await table(['Kael', 'Ana']);
+    const [kael, ana] = await t.connect();
+    const ask = (name: string) => {
+      const req = app.world.createRollRequest({ campaignId: t.id, targetCharacterName: name, reason: 'Atacar Guarda A', attribute: 'FOR', dc: 10 })!;
+      app.db.saveDiceRequest({ ...req, attack: { targetName: 'Guarda A' } });
+      return req.id;
+    };
+    const fell = (name: string) => app.world.updateTacticalMapToken(t.id, name, { hpDelta: -900 });
+    t.fight(['Kael', 'Ana', 'Guarda A', 'Guarda B'], [{ name: 'Guarda A', hp: 900, defense: 8 }, { name: 'Guarda B', hp: 900, defense: 8 }]);
+    const [a, b] = [ask('Kael'), ask('Ana')];
+    kael.emit('player:roll_dice', { requestId: a });
+    await t.until(() => t.pending().length === 1);
+    fell('Guarda A');
+    ana.emit('player:roll_dice', { requestId: b });
+    await t.until(() => t.events('narration').length >= 1);
+    expect(t.rolls.at(-1)!.attack?.targetName).toBe('Guarda B');
+
+    const [c, d] = [ask('Kael'), ask('Ana')];
+    const scenes = t.events('narration').length;
+    app.db.saveCombat(t.id, { ...app.db.getCombat(t.id)!, currentTurnIndex: 0 });
+    for (const id of [c, d]) app.db.saveDiceRequest({ ...app.db.listPendingDiceRequests(t.id).find((r) => r.id === id)!, attack: { targetName: 'Guarda B' } });
+    kael.emit('player:roll_dice', { requestId: c });
+    await t.until(() => t.pending().length === 1);
+    fell('Guarda B');
+    ana.emit('player:roll_dice', { requestId: d });
+    await t.until(() => t.events('narration').length > scenes);
+    expect(t.pending()).toHaveLength(0);
+  });
+
   it('inimigos em sequência agem na mesma narração', async () => {
     const t = await table(['Kael']);
     const [kael] = await t.connect();

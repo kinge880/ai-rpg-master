@@ -66,6 +66,8 @@ export interface Ruling {
   thing?: boolean;
   /** Alguém resiste: o resultado é do dado. */
   opposed?: string;
+  /** É um golpe, mesmo que contra uma coisa. */
+  strikes?: boolean;
   /** A ação tenta ferir alguém: nunca se resolve sem dado. */
   attacks?: string;
   attribute?: string;
@@ -211,6 +213,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       thing,
       canFail,
       opposed: opponent(r) ?? ((canFail && bodily && kindOf(r) === 'faz') || (thing && r.b_kind === 'ataca') ? 'obstáculo' : undefined),
+      strikes: r.b_kind === 'ataca',
       attacks: target,
       attribute: str(r.i_attribute) || undefined,
       dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),

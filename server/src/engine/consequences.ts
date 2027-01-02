@@ -276,6 +276,16 @@ const WORDS: Record<string, Stat> = {
 };
 const LOSING = /^(?:lose|loss|perde|perder|perda|gasta|gastar|sofre|remove|remover|dano|-)/;
 
+const GAINING = /^(?:gain|ganh|receb|recuper|obt|get|pega|compr|add|adicion|acrescent|\+)/;
+
+/** O sentido da mudança. undefined: a IA disse que o objeto ou o dinheiro continua como está ("keep"), e isso não é ganhar outro. */
+export function readChange(r: Record<string, unknown>): 'gain' | 'lose' | undefined {
+  const said = normalizeText(String(r.change ?? ''));
+  if (LOSING.test(said) || String(r.change ?? '').trim() === '-' || (r.change === undefined && Number(r.amount) < 0)) return 'lose';
+  const what = WORDS[normalizeText(String(r.what ?? ''))] ?? normalizeText(String(r.what ?? ''));
+  return said && (what === 'item' || what === 'gold') && !GAINING.test(said) && String(r.change).trim() !== '+' ? undefined : 'gain';
+}
+
 const RANGES: Record<string, string> = { arremesso: '1,5m / 9m', longe: '30m' };
 
 /** O que um item da história tem de próprio: alcance da arma e o que faz quando é usado. */
@@ -322,7 +332,8 @@ export function readEffects(raw: unknown, tolerant = false): { effects: Effect[]
     if (Number.isNaN(amount)) return { effects: [], error: `"${String(r.amount)}" não é um número.` };
     // Comprar uma informação gasta o ouro, mas não põe nada na mochila.
     if (what === 'item' && (r.isObject === false || r.isObject === 'false')) continue;
-    const change = LOSING.test(normalizeText(String(r.change ?? ''))) || String(r.change ?? '').trim() === '-' || (r.change === undefined && (amount ?? 0) < 0) ? 'lose' : 'gain';
+    const change = readChange(r);
+    if (!change) continue;
     if ((change === 'gain' || what === 'hp') && isMisfiled(what, r.nature)) continue;
     const meters = num(r.fallMeters);
     const effect: Effect = {

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
+import { readChange } from '../engine/consequences.js';
 import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
@@ -750,11 +751,14 @@ export class AIOrchestrator {
     const readAgainst = (calls: AIToolCall[]) => {
       const fits = calls.filter((c) => c.arguments && ['request_roll', 'resolve_attack', 'start_combat'].includes(c.name));
       const attackers = roundActions.map((e) => heroOf(e.actorName)).filter(Boolean);
-      // O pedido de cada um vale mais que o da luta inteira.
-      for (const c of fits.sort((a, b) => Number(a.name !== 'start_combat') - Number(b.name !== 'start_combat'))) {
+      // O pedido de cada um vale mais que o da luta inteira, e o do próprio golpe mais que o de outro teste.
+      const weight = (c: AIToolCall) => ['start_combat', 'request_roll', 'resolve_attack'].indexOf(c.name);
+      for (const c of fits.sort((a, b) => weight(a) - weight(b))) {
         const { against: said, ...rest } = c.arguments!;
         c.arguments = rest;
         if (said !== 'objeto_ou_construcao' && said !== 'ser_vivo_ou_criatura') continue;
+        // Um teste pode ser de outra coisa que a pessoa faz, como passar sem ser vista: alguém vivo ali não é quem ela golpeia.
+        if (c.name === 'request_roll' && said === 'ser_vivo_ou_criatura') continue;
         for (const id of c.name === 'start_combat' ? attackers : [heroOf(rest.targetCharacterName ?? rest.attackerName)]) if (id) against.set(id, said === 'objeto_ou_construcao');
       }
     };
@@ -1069,6 +1073,12 @@ export class AIOrchestrator {
         sure.push(...roundActions.filter((e) => e.actorName === who).map((e) => `${who} consegue, sem dificuldade: ${e.content}`));
         return undefined;
       }
+      if (name === 'apply_consequences' && Array.isArray(args.effects)) {
+        // O mesmo sentido para todas as regras daqui em diante. "Continua com as adagas" não muda nada.
+        const real = effectsOf(args).flatMap((e) => (e && readChange(e) ? [{ ...e, change: readChange(e) }] : []));
+        if (real.length === 0 && args.effects.length > 0) return undefined;
+        args = { ...args, effects: real };
+      }
       if (name !== 'apply_consequences' || !effectsOf(args).some((e) => isHarm(e) || isEffort(e) || isAfflict(e) || isLoss(e) || isGain(e) || isBoost(e))) return { name, args };
       // A cobrança da cena anterior pode estar a caminho: sem esperar por ela, o mesmo pagamento sairia duas vezes.
       if (effectsOf(args).some(isLoss) && this.payments.has(campaignId)) await Promise.race([this.payments.get(campaignId), new Promise<void>((r) => setTimeout(r, 3000).unref())]);
@@ -1115,7 +1125,7 @@ export class AIOrchestrator {
         return back.length > 0 ? settleRequest(name, { ...args, effects: back }, all) : undefined;
       }
       const kept = new Set<unknown>();
-      for (const e of effectsOf(args)) if (isLoss(e) && e.what === 'item' && !(e.to && cited(e.who, e.name)) && (await keepsGear(e.who, e.name))) kept.add(e);
+      for (const e of effectsOf(args)) if (isLoss(e) && e.what === 'item' && !((heroOf(e.to) || knownNpc(e.to)) && cited(e.who, e.name)) && (await keepsGear(e.who, e.name))) kept.add(e);
       const effects = effectsOf(args).filter((e) => !kept.has(e)).flatMap((given) => {
         // Moeda é dinheiro, mesmo anotada como objeto.
         // "Espada Longa (cravada no guarda)" é a mesma espada: o estado do objeto não faz parte do nome.
@@ -1126,6 +1136,13 @@ export class AIOrchestrator {
         if (isGain(e) && hero) {
           if (e.what === 'item' && claimed(e.who, e.name) && (inPack(e.who, e.name) || !everOwned(e.who, e.name))) return [];
           if (e.what === 'item' && !charged && matesOwn(rulings, e.who, e.name) && !moved.some((m) => isLoss(m) && m.what === 'item' && sameThing(m.name, e.name)) && !effectsOf(args).some((m) => isLoss(m) && m.what === 'item' && sameThing(m.name, e.name))) return [];
+          // Quem está golpeando não guarda nada: o que se quebra ou aparece na luta só vai para a mochila quando alguém o pega.
+          const striking = rulings ? rulingOf(rulings, e.who)?.strikes : hostile(heroName(String(e.who)));
+          const standing = Boolean(fight?.some((t) => !t.characterId)) && decided.feats.length === 0;
+          const given = effectsOf(args).some((m) => isLoss(m) && m.what === 'item' && sameThing(m.name, e.name));
+          if (e.what === 'item' && !charged && !given && !cited(e.who, e.name) && (striking || standing)) return [];
+          // A arma que o colega está usando não aparece também com quem não falou dela.
+          if (e.what === 'item' && !charged && !given && !cited(e.who, e.name) && this.db.listCharacters(campaignId).some((c) => c.id !== hero && cited(c.name, e.name) && c.inventory.some((i) => isGear(i) && sameThing(i.name, e.name)))) return [];
           // Recusou a troca: também não entrega o que venderia.
           if (turnedDown && charged) return [];
           // Devolver o que não chegou a sair do bolso seria dar dinheiro.
@@ -1179,6 +1196,8 @@ export class AIOrchestrator {
           const fell = Number(e.fallMeters) > 0;
           if (!fell && place(e) && trading(e.who)) return [];
           if (hero && byDice(hero)) return [];
+          // Bater em uma porta também é do dado: o golpe não cobra vida de quem o dá.
+          if (hero && !fell && !fought() && (rulings ? rulingOf(rulings, e.who)?.strikes : hostile(heroName(String(e.who))))) return [];
           if (hero && !fought()) {
             const r = rulingOf(rulings, e.who);
             // A ação não era perigosa: um susto do lugar custa pouco. Perigo de verdade passa por um dado.
@@ -2248,6 +2267,15 @@ export class AIOrchestrator {
       // A ficha não espera os bastidores das cenas anteriores, só o acerto delas: atrás daquela fila, ela chegava um minuto depois.
       const settling = (this.settlements.get(campaignId) ?? Promise.resolve(false))
         .then(() => paying)
+        // O árbitro que chegou depois da cena ainda diz o que a pessoa largou ou entregou.
+        .then(async () => {
+          if (rulings || !directed || audience.mode !== 'public') return;
+          const late = ((await judging) ?? []).filter((r) => r.itemLost && !r.offersItem && !r.attacks && inPack(r.character, r.itemLost) && !toolExecutions.some((t) => t.committed && movesItem(t, r.itemLost!)));
+          if (!stands()) return;
+          const done = await this.applyRulings(campaignId, late.map((r) => ({ character: r.character, goldSpent: 0, itemLost: r.itemLost, itemTo: r.itemTo, dc: r.dc })), { storyMode, secret: false, executions: toolExecutions, noDeal: false, aim });
+          toolExecutions.push(...done);
+          if (done.length > 0) this.onMediaReady?.(campaignId);
+        })
         .then(() => (ledger.status === 'unavailable' && audience.mode !== 'private' ? settleLate(cleanNarration, stands, inFight) : false))
         .then((done) => {
           if (done) this.onMediaReady?.(campaignId);
@@ -2362,14 +2390,17 @@ export class AIOrchestrator {
       // Uma condição, um ferimento ou a arma guardada não tira da ficha o que a pessoa largou: isso só está cuidado se algum pedido tirou o item.
       const dropped = done && r.itemLost && !r.attacks && !r.offersItem && !turn.executions.some((t) => t.committed && movesItem(t, r.itemLost!));
       if (done && !dropped) continue;
-      if (this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && d.targetCharacterName === r.character)) continue;
-      const effects = dropped ? effectsOfRuling({ character: r.character, goldSpent: 0, itemLost: r.itemLost, itemTo: r.itemTo, dc: r.dc }) : effectsOfRuling(turn.noDeal ? { ...r, goldSpent: 0, itemLost: r.offersItem ? undefined : r.itemLost } : r);
+      // O dado decide o que ela tenta, não o que já largou.
+      const discards = Boolean(r.itemLost) && !r.itemTo && !r.offersItem && !r.attacks && !turn.executions.some((t) => t.committed && movesItem(t, r.itemLost!));
+      const waiting = this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && d.targetCharacterName === r.character);
+      if (waiting && !discards) continue;
+      const effects = dropped || waiting ? effectsOfRuling({ character: r.character, goldSpent: 0, itemLost: r.itemLost, itemTo: r.itemTo, dc: r.dc }) : effectsOfRuling(turn.noDeal ? { ...r, goldSpent: 0, itemLost: r.offersItem ? undefined : r.itemLost } : r);
       // Em luta, o risco de quem enfrenta alguém é do combate, não do árbitro.
       if (r.attacks && !r.fallMeters) effects.splice(0);
       // O que ele larga no meio da luta vai embora mesmo assim.
       else if (inCombat && r.opposed && !r.fallMeters) effects.splice(0, effects.length, ...effects.filter((group) => group.every((e) => e.what !== 'hp')));
       const rolled = dice.some((d) => d.includes(r.character));
-      const contested = (Boolean(r.attacks) || (Boolean(r.opposed) && effects.length === 0 && !inCombat)) && !turn.storyMode && !rolled;
+      const contested = !waiting && (Boolean(r.attacks) || (Boolean(r.opposed) && effects.length === 0 && !inCombat)) && !turn.storyMode && !rolled;
       if (!contested && effects.length === 0) continue;
       const calls: Array<[string, Record<string, unknown>]> = contested
         ? r.attacks && !turn.secret && (r.attacks !== ANY_FOE || inCombat)

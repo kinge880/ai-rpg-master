@@ -2016,10 +2016,15 @@ describe('Décima nona medição na mesa de verdade', () => {
         db.close();
       }
     }
-    const t = table({ rules: () => [roll('ser_vivo_ou_criatura')], judge: () => [judged('Brida', 'ataca', nothing)] });
-    t.act('Brida', 'Ataco o guarda do armazém');
-    await t.turn();
-    expect(t.foes()).toHaveLength(1);
+    // No golpe, a palavra do Mestre basta. Em um teste, que pode ser de outra coisa, a pergunta separada confirma.
+    for (const [rules, target] of [[() => [['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda do armazém', against: 'ser_vivo_ou_criatura' }] as Tool], undefined], [() => [roll('ser_vivo_ou_criatura')], 'ser_vivo_ou_criatura']] as Array<[() => Tool[], string | undefined]>) {
+      const t = table({ rules, target, judge: () => [judged('Brida', 'ataca', nothing)] });
+      t.act('Brida', 'Ataco o guarda do armazém');
+      await t.turn();
+      expect(t.foes()).toHaveLength(1);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
   });
 
   it('com o árbitro recusado, a porta ainda não vira inimigo, e o guarda vira', async () => {
@@ -2125,4 +2130,98 @@ describe('Vigésima medição na mesa de verdade', () => {
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').inventory.map((i) => i.name)).toContain('Corda');
   });
+});
+
+describe('Vigésima primeira medição na mesa de verdade', () => {
+  const nothing = { h_opposed: '', h_opposed_is: 'nada' };
+  const item = (who: string, change: string, name: string, extra: Row = {}): Row => ({ who, what: 'item', change, name, itemType: 'weapon', nature: 'coisa_que_se_guarda', ...extra });
+  const give = (cause: string, ...effects: Row[]): Tool[] => [['apply_consequences', { cause, effects }]];
+  const count = (t: ReturnType<typeof table>, who: string, name: string) => t.hero(who).inventory.filter((i) => i.name === name).reduce((n, i) => n + i.quantity, 0);
+  const daggers = (t: ReturnType<typeof table>) => db.saveCharacter(withItem(t.hero('Teodoro'), { name: 'Adagas Gêmeas', type: 'weapon' }));
+  const play = async (t: ReturnType<typeof table>) => {
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+  };
+
+  it('um teste contra alguém vivo não transforma em inimigo a porta que a pessoa golpeia', async () => {
+    for (const target of ['objeto_ou_construcao', undefined]) {
+      const t = table({
+        target,
+        judge: () => [judged('Brida', 'ataca', nothing)],
+        rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Entrar no armazém sem ser vista', attribute: 'DES', dc: 13, against: 'ser_vivo_ou_criatura' }]],
+      });
+      t.act('Brida', 'Ataco a porta trancada do armazém');
+      await play(t);
+      expect(Boolean(db.getCombat(t.id)?.active)).toBe(false);
+      expect(t.pending()).toHaveLength(1);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('continuar com a arma não é ganhar outra', async () => {
+    const t = table({ rules: () => give('Teodoro segue armado', item('Teodoro', 'keep', 'Adagas Gêmeas')) });
+    daggers(t);
+    t.act('Brida', 'Olho o mar');
+    await play(t);
+    expect(count(t, 'Teodoro', 'Adagas Gêmeas')).toBe(1);
+  });
+
+  it('usar a arma não a gasta, mesmo que o Mestre diga para onde ela foi', async () => {
+    const t = table({
+      judge: () => [judged('Teodoro', 'ataca', { h_opposed: 'a porta', h_opposed_is: 'coisa' })],
+      rules: () => give('Teodoro ataca a porta', item('Teodoro', 'lose', 'Adaga Gêmea', { to: 'ninguém' })),
+    });
+    daggers(t);
+    t.act('Teodoro', 'Ataco a porta trancada da capela com as minhas adagas');
+    await play(t);
+    expect(count(t, 'Teodoro', 'Adagas Gêmeas')).toBe(1);
+  });
+
+  it('quem golpeia não guarda o que quebrou, não se fere sem dado, nem fica com a arma do colega', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'ataca', { h_opposed: 'a porta', h_opposed_is: 'coisa' })],
+      rules: () => give('A porta cede', item('Brida', 'gain', 'Fechadura partida'), { who: 'Brida', what: 'hp', change: 'lose', amount: 4, nature: 'numero_da_ficha', by: 'ambiente' }),
+    });
+    const hp = t.hero('Brida').hpCurrent;
+    t.act('Brida', 'Ataco a porta trancada do armazém');
+    await play(t);
+    expect([count(t, 'Brida', 'Fechadura partida'), t.hero('Brida').hpCurrent]).toEqual([0, hp]);
+    db.close();
+    const mate = table({ rules: () => give('Teodoro afia as adagas', item('Brida', 'gain', 'Adagas Gêmeas')) });
+    daggers(mate);
+    mate.act('Teodoro', 'Afio minhas adagas');
+    mate.act('Brida', 'Olho o mar');
+    await play(mate);
+    expect([count(mate, 'Brida', 'Adagas Gêmeas'), count(mate, 'Teodoro', 'Adagas Gêmeas')]).toEqual([0, 1]);
+  });
+
+  it('sem o árbitro, bater na porta também não tira vida fora do dado', async () => {
+    const t = table({ rules: () => give('A porta resiste', { who: 'Brida', what: 'hp', change: 'lose', amount: 4, nature: 'numero_da_ficha', by: 'ambiente' }) });
+    const hp = t.hero('Brida').hpCurrent;
+    t.act('Brida', 'Ataco a porta trancada do armazém');
+    await play(t);
+    expect(t.hero('Brida').hpCurrent).toBe(hp);
+  });
+
+  it('achar um objeto continua valendo', async () => {
+    const t = table({ judge: () => [judged('Brida', 'procura')], rules: () => give('Brida abre o baú', item('Brida', 'ganha', 'Mapa velho', { itemType: 'misc' })) });
+    t.act('Brida', 'Abro o baú');
+    await play(t);
+    expect(count(t, 'Brida', 'Mapa velho')).toBe(1);
+  });
+
+  it('o que se larga sai da ficha mesmo com um dado aberto ou com o árbitro atrasado', async () => {
+    const drop = () => [judged('Brida', 'faz', { g_item_lost: 'Espada Longa', g_item_to: 'chão do cais', g_item_to_is: 'lugar' })];
+    const t = table({ judge: drop, rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Seguir sem ser ouvida', attribute: 'DES', dc: 13, against: 'nada' }]] });
+    t.act('Brida', 'Largo minha Espada Longa no chão do cais e sigo sem fazer barulho');
+    await play(t);
+    expect(t.pending()).toHaveLength(1);
+    expect(count(t, 'Brida', 'Espada Longa')).toBe(0);
+    db.close();
+    const slow = table({ judge: drop, judgeMs: 6500 });
+    slow.act('Brida', 'Largo minha Espada Longa no chão do cais e sigo sem ela');
+    await play(slow);
+    expect(count(slow, 'Brida', 'Espada Longa')).toBe(0);
+  }, 20000);
 });

@@ -1747,6 +1747,56 @@ describe('Memória longa, terceira volta', () => {
     await t.turn();
     expect(t.told.at(-1)).not.toMatch(/não tem nem conhece/);
   });
+  /** Como na prova com a IA real: o Mestre anotou "sem registro" e, na mesma resposta, deu o anel. */
+  it.each<[string, Row | undefined]>([
+    ['a leitura das falas não chegou', undefined],
+    ['a leitura viu só uma lembrança', { c_kind: 'pergunta_ou_lembranca', b_thing_is: 'nada', b_thing_past: 'nao_diz' }],
+    ['a leitura quis guardar a fala', { c_kind: 'juramento_ou_acordo', c_to_remember: 'anel de prata que Iracema me deu' }],
+  ])('a lembrança inventada não entra no texto, na mochila nem nos fatos: %s', async (_n, read) => {
+    const t = table({
+      ...(read ? { recall: () => read } : {}),
+      rules: () => [['apply_consequences', { cause: 'Brida mostra o anel', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Anel de prata', nature: 'coisa_que_se_guarda' }] }]],
+      brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }], beats: [{ cause: 'Brida', text: 'Brida ergue o anel de prata diante da lanterna.' }] }),
+      after: () => ({ facts: [{ a_replaces: [], kind: 'note', text: 'Iracema deu a Brida um anel de prata.', people: ['Brida'], witnesses: [], evidence: 'o anel de prata que Iracema me deu' }] }),
+    });
+    // A prata de outra coisa não prova o anel.
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Um castiçal de prata brilha sobre a mesa do armazém.' });
+    t.act('Brida', 'Lembro bem. Mostro o anel de prata que Iracema me deu');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name))).toBe(false);
+    expect(t.told.at(-1)).not.toContain('ergue o anel');
+    expect(t.told.at(-1)).toMatch(/nunca apareceu na história/);
+    expect(db.getWorldFacts(t.id)).toEqual([]);
+  });
+  it('nem pela outra ferramenta que mexe na ficha', async () => {
+    const t = table({ rules: () => [['update_character', { characterName: 'Brida', addItem: 'Anel de prata' }]], brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }] }) });
+    t.act('Brida', 'Mostro o anel de prata que Iracema me deu');
+    await t.turn();
+    expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name))).toBe(false);
+  });
+  it('o que se acha procurando agora entra na mochila, mesmo sem registro antes', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'procura', { k_can_fail: false })],
+      rules: () => [['apply_consequences', { cause: 'Brida acha o anel', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Anel de prata', nature: 'coisa_que_se_guarda' }] }]],
+      brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }] }),
+    });
+    t.act('Brida', 'Procuro um anel de prata na gaveta');
+    await t.turn();
+    expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name))).toBe(true);
+  });
+  it.each([['a_historia_negou', 0], ['a_historia_aceitou', 1]])('o que o Mestre negou não fica guardado: %s', async (status, left) => {
+    const t = table({
+      recall: () => ({ c_kind: 'marca_ou_esconderijo', c_to_remember: 'Enterro minha faca sob a figueira' }),
+      story: () => 'Brida leva a mão ao cinto e não encontra faca nenhuma. A terra sob a figueira continua intacta.',
+      after: () => ({ a_spoken: [{ number: 1, status }], facts: status === 'a_historia_negou' ? [{ a_replaces: [], kind: 'note', text: 'Brida enterrou a faca sob a figueira.', people: ['Brida'], witnesses: [], evidence: 'Enterro minha faca sob a figueira' }] : [] }),
+    });
+    t.act('Brida', 'Enterro minha faca sob a figueira');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(db.getWorldFacts(t.id)).toHaveLength(left);
+  });
+
   it('pergunta não vira fato, e a leitura que demora não segura a cena mas ainda guarda', async () => {
     const t = table({ recall: () => ({ c_to_remember: 'Brida pergunta quem foi a última pessoa a subir no farol' }) });
     t.act('Brida', 'Quem foi a última pessoa a subir no farol?');

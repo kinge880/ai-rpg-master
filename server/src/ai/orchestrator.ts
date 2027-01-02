@@ -20,7 +20,7 @@ import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPh
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
 import { applyPathAnswer, rememberChapter, unwrittenChapter, pathBrief, pathQuestion, pathSchema, sceneHappened } from '../world/storyPath.js';
-import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
+import { deniedIn, BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
 import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { GeminiProvider } from './providers/gemini.js';
@@ -883,6 +883,15 @@ export class AIOrchestrator {
       (rulings!.some((r) => r.itemLost && heroOf(r.itemTo) !== undefined && heroOf(r.itemTo) === heroOf(who) && sameThing(r.itemLost, thing)) ||
         (characters.some((c) => c.id !== heroOf(who) && claimed(c.name, thing) && !rulings!.some((r) => heroOf(r.character) === c.id && r.itemLost)) &&
           characters.some((c) => inPack(c.name, thing))));
+    /** O Mestre disse que a fala trata de algo sem registro, e a história também nunca o mostrou: dizer que tem não faz aparecer. Achar agora, procurando, faz. */
+    const madeUp = (script: SceneBrief | undefined, who: unknown, thing: unknown) => {
+      const hero = heroName(String(who ?? ''));
+      const roots = contentStems(String(thing ?? ''));
+      const shares = (s: string | undefined) => [...contentStems(s ?? '')].some((w) => roots.has(w));
+      if (shares(unreal.get(hero))) return true;
+      if ((seekers?.includes(hero) && !recalled.recalls.has(hero)) || recalled.making.has(hero)) return false;
+      return Boolean(script?.answers?.some((a) => a.basis === 'nao_esta_registrado' && heroOf(a.who) === heroOf(who) && shares(a.about))) && !inPack(who, thing) && !everOwned(who, thing) && neverSeen(this.db, campaignId, String(thing), true);
+    };
     const boughtBefore = (who: unknown, thing: unknown) => !spenders.has(heroName(String(who ?? ''))) && gainedBefore.some((g) => heroOf(g.who) === heroOf(who) && sameThing(g.name, thing));
 
     /** Este objeto já foi desta pessoa em algum momento da história. */
@@ -1120,6 +1129,11 @@ export class AIOrchestrator {
         if (own.status === 'found' && toolExecutions.some((t) => t.committed && t.toolName === 'use_ability' && heroOf(t.args.characterName) === id && findByName([own.entry], String(t.args.abilityName ?? '')).status === 'found')) return undefined;
         if (own.status === 'found' && own.entry.damageDice && [...all.filter((c) => c.name === 'resolve_attack').map((c) => c.arguments ?? {}), ...toolExecutions.filter((t) => t.toolName === 'resolve_attack').map((t) => t.args)].some((x) => heroOf(x.attackerName) === id)) return undefined;
       }
+      const added = name === 'update_character' ? (args.addItem as { name?: string } | string | undefined) : undefined;
+      if (added && madeUp(readBrief(all.find((c) => c.name === BRIEF_TOOL.name)?.arguments), args.characterName, typeof added === 'string' ? added : added.name)) {
+        const { addItem: _made, ...rest } = args;
+        return Object.keys(rest).some((k) => k !== 'characterName' && k !== 'reason' && k !== 'cause') ? settleRequest(name, rest, all) : undefined;
+      }
       if (name === 'update_character' && Number(args.peDelta) < 0 && spellCost(args.characterName, String(args.reason ?? args.cause ?? ''))) {
         const { peDelta: _paid, ...rest } = args;
         return settleRequest(name, rest, all);
@@ -1261,6 +1275,7 @@ export class AIOrchestrator {
         const hero = heroOf(e?.who);
         if (isGain(e) && hero) {
           if (e.what === 'item' && claimed(e.who, e.name) && (inPack(e.who, e.name) || !everOwned(e.who, e.name))) return [];
+          if (e.what === 'item' && !charged && madeUp(readBrief(all.find((c) => c.name === BRIEF_TOOL.name)?.arguments), e.who, e.name)) return [];
           if (e.what === 'item' && !charged && matesOwn(rulings, e.who, e.name) && !moved.some((m) => isLoss(m) && m.what === 'item' && sameThing(m.name, e.name)) && !effectsOf(args).some((m) => isLoss(m) && m.what === 'item' && sameThing(m.name, e.name))) return [];
           // Quem está golpeando não guarda nada: o que se quebra ou aparece na luta só vai para a mochila quando alguém o pega.
           const striking = rulings ? rulingOf(rulings, e.who)?.strikes : hostile(heroName(String(e.who)));
@@ -1957,19 +1972,20 @@ export class AIOrchestrator {
       }
       await recall(MEMORY_GRACE_MS);
       // A lembrança inventada entra no roteiro como acontecimento: só como aviso, quem escreve a confirmava. O que o Mestre escreveu tratando-a como verdade sai.
-      const myths = imagined();
-      if (myths.length > 0) {
+      const deny = (myths: Array<{ of: string; line: string }>) => {
+        if (myths.length === 0) return;
         const folk = contentStems([...this.db.listNPCs(campaignId).map((n) => n.name), ...characters.map((c) => c.name)].join(' '));
         const roots = new Set(myths.flatMap((m) => [...contentStems(m.of)]).filter((w) => !folk.has(w)));
         const cites = (s = '') => [...contentStems(s)].some((w) => roots.has(w));
-        brief = { ...brief, beats: [...myths.map((m) => m.line), ...brief.beats.filter((b) => !cites(b))], npcs: brief.npcs.map((n) => ({ ...n, ...(cites(n.reaction) ? { reaction: 'estranha o que ouviu' } : {}), ...(cites(n.says) ? { says: '' } : {}) })), ...(cites(brief.hook) ? { hook: '' } : {}) };
-      }
+        brief = { ...brief!, beats: [...myths.map((m) => m.line), ...brief!.beats.filter((b) => !cites(b))], npcs: brief!.npcs.map((n) => ({ ...n, ...(cites(n.reaction) ? { reaction: 'estranha o que ouviu' } : {}), ...(cites(n.says) ? { says: '' } : {}) })), ...(cites(brief!.hook) ? { hook: '' } : {}) };
+      };
+      deny(imagined());
       // A resposta sobre o passado também entra como acontecimento, e o servidor confere se ela chegou ao texto.
       const past = settleAnswers({
         answers: (brief.answers ?? []).map((a) => ({ ...a, who: heroName(a.who) })),
         asks: recalled.asks,
         unread: !heardPast,
-        speeches: [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && !waiting.includes(n) && !unreal.has(n)).map((who) => ({ who, text: speechOf(who) })),
+        speeches: [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && !waiting.includes(n) && !unreal.has(n)).map((who) => ({ who, text: declared.filter((d) => d.actor === who).map((d) => d.text).join(' ') })).filter((s) => s.text),
         facts: factsFor(this.db.getWorldFacts(campaignId), factOwnerOf(audience)),
         known: [...known, ...compiled.record],
         characters,
@@ -1979,10 +1995,13 @@ export class AIOrchestrator {
       const planned = [...brief.beats, ...brief.npcs.map((n) => n.says ?? '')].join(' ');
       const lines = owedAnswers.filter((a) => !answersIn(planned, a.adds)).map((a) => a.line);
       for (const b of past.blank) {
-        const claims = !recalled.asks.has(b.who) && !/\?/.test(speechOf(b.who));
-        if (claims && (recalled.making.has(b.who) || !b.about || !neverSeen(this.db, campaignId, b.about))) continue;
+        // O que a pessoa afirma, fora das perguntas, é que pode ser uma lembrança inventada.
+        const stated = contentStems(speechOf(b.who).replace(/[^.!?…:;]*\?/g, ''));
+        const claims = [...contentStems(b.about)].some((w) => stated.has(w)) && !recalled.making.has(b.who) && !inPack(b.who, b.about) && neverSeen(this.db, campaignId, b.about, true);
+        if (!claims && !recalled.asks.has(b.who) && !/\?/.test(speechOf(b.who))) continue;
         if (claims) unreal.set(b.who, b.about);
-        lines.push(claims ? `${b.who} não tem nem conhece ${b.about} de verdade: isso nunca apareceu na história. ${stranger} estranha e diz que não sabe do que se trata` : `${b.who} procura na memória e não encontra: não sabe a resposta`);
+        if (claims) deny([{ of: b.about, line: `${b.who} não tem nem conhece ${b.about} de verdade: isso nunca apareceu na história. ${stranger} estranha e diz que não sabe do que se trata` }]);
+        else lines.push(`${b.who} procura na memória e não encontra: não sabe a resposta`);
       }
       if (lines.length > 0) brief = { ...brief, beats: [...lines, ...brief.beats] };
       if (past.told.length + past.blank.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [...past.told.map((a) => `Resposta do passado: ${a.line}`), ...past.blank.map((b) => `Sem registro para ${b.who}: ${b.about}`)] });
@@ -2156,7 +2175,7 @@ export class AIOrchestrator {
       unmet.has(hero) ||
       (paidBefore.some((k) => k.startsWith(`${heroOf(hero)}|gold|lose|${amount ?? ''}`)) && Boolean(seekers) && !spenders.has(hero));
     const inUse = (hero: string, item: string) => (cited(hero, item) || this.db.listCharacters(campaignId).some((c) => c.id === heroOf(hero) && c.inventory.some((i) => i.equipped && i.name === item))) && !(rulings ?? []).some((r) => heroOf(r.character) === heroOf(hero) && r.itemLost);
-    const notNew = (hero: string, item: string) => matesOwn(rulings, hero, item) || (claimed(hero, item) && (Boolean(inPack(hero, item)) || !everOwned(hero, item))) || (Boolean(seekers) && (boughtBefore(hero, item) || (Boolean(inPack(hero, item)) && ownedBefore(hero, item))));
+    const notNew = (hero: string, item: string) => madeUp(undefined, hero, item) || matesOwn(rulings, hero, item) || (claimed(hero, item) && (Boolean(inPack(hero, item)) || !everOwned(hero, item))) || (Boolean(seekers) && (boughtBefore(hero, item) || (Boolean(inPack(hero, item)) && ownedBefore(hero, item))));
     /** As opções para os celulares vêm com a conferência do texto mais recente. */
     let optionsRead: Promise<string[] | undefined> | undefined;
     const showOptions = (options: string[] | undefined): boolean => {
@@ -2590,7 +2609,7 @@ export class AIOrchestrator {
           {
             model,
             messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, spoken: justSaid.map((n) => n.text), where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId), path: question && pathBrief(this.db, campaignId, question, mode) }),
-            tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6), question && pathSchema(question))],
+            tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6), question && pathSchema(question), justSaid.length)],
             toolChoice: BACKSTAGE_TOOL_NAME,
             temperature: 0.7,
           },
@@ -2605,13 +2624,18 @@ export class AIOrchestrator {
         const settledNow = (f: { kind: string; text: string }) => f.kind === 'debt' && normalizeText(f.text).split(' ').some((w) => paid.includes(Number(w) || counted(w)));
         // O que o próprio jogador disse à mesa não é segredo para ela, mesmo que o plano já fale disso.
         const tableKnows = [...known, cleanNarration, ...roundActions.map((e) => e.content)];
-        const kept = news.facts.filter((f) => !settledNow(f) && findLeaks(f.text, hidden, tableKnows).length === 0);
+        // O que a história desmentiu não fica guardado, nem como fala nem reescrito como fato.
+        const denied = [...deniedIn(res)].flatMap((i) => justSaid[i] ?? []);
+        if (denied.length > 0) this.db.saveWorldFacts(campaignId, this.db.getWorldFacts(campaignId).filter((f) => !denied.some((d) => d.id === f.id)));
+        const untrue = (f: { text: string; evidence: string }) =>
+          denied.some((d) => alike(d.text, f.text, 0.6) || isGrounded(f.evidence, d.text)) || [...unreal.values()].some((thing) => contentStems(thing).size > 0 && [...contentStems(thing)].every((w) => contentStems(f.text).has(w)));
+        const kept = news.facts.filter((f) => !settledNow(f) && !untrue(f) && findLeaks(f.text, hidden, tableKnows).length === 0);
         // A quitação não vira dívida nova, mas a dívida que ela encerra acabou.
-        const quits = news.facts.filter(settledNow).flatMap((f) => [f.replaces ?? []].flat()).filter((id) => facts.some((f) => f.id === id && f.kind !== 'promise' && f.kind !== 'death' && !f.pinned && !f.edited));
+        const quits = news.facts.filter(settledNow).flatMap((f) => [f.replaces ?? []].flat()).filter((id) => facts.some((f) => f.id === id && (f.kind === 'debt' || normalizeText(f.text).split(' ').some((w) => paid.includes(Number(w) || counted(w)))) && f.kind !== 'promise' && f.kind !== 'death' && !f.pinned && !f.edited));
         recordWorldNews(this.db, campaignId, { settled: [...news.settled, ...quits], facts: kept }, factOwner);
         dropRetold(this.db, campaignId, justSaid.map((n) => n.id), kept);
         const numberOf = (id: string) => facts.findIndex((f) => f.id === id) + 1;
-        trace.steps.push({ stage: 'bastidores', ms: 0, notes: [...facts.map((f, i) => `${i + 1}. ${f.text}`), ...justSaid.map((n) => `Dito agora: ${n.text}`), ...news.facts.map((f) => `${kept.includes(f) ? 'Anotado' : 'Recusado'}, troca ${[f.replaces ?? []].flat().map(numberOf).join(', ') || 'nenhum'}: ${f.text}`), ...(news.settled.length + quits.length ? [`Encerrados: ${[...news.settled, ...quits].map(numberOf).join(', ')}`] : [])] });
+        trace.steps.push({ stage: 'bastidores', ms: 0, notes: [...facts.map((f, i) => `${i + 1}. ${f.text}`), ...justSaid.map((n) => `Dito agora${denied.includes(n) ? ', negado pela história e não guardado' : ''}: ${n.text}`), ...news.facts.map((f) => `${kept.includes(f) ? 'Anotado' : settledNow(f) ? 'Quitação, só encerra' : untrue(f) ? 'Recusado, a história negou' : 'Recusado'}, troca ${[f.replaces ?? []].flat().map(numberOf).join(', ') || 'nenhum'}: ${f.text}`), ...(news.settled.length + quits.length ? [`Encerrados: ${[...news.settled, ...quits].map(numberOf).join(', ')}`] : [])] });
         const secretWords = new Set(contentWords(hidden.map((h) => h.text).join(' ')));
         const searchTerms = parseSearchTerms(res, cleanNarration)?.split(' ').filter((w) => !secretWords.has(w)).join(' ');
         if (searchTerms) {

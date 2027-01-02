@@ -18,7 +18,7 @@ afterEach(async () => {
   open = false;
 });
 
-type Report = { facts?: unknown[]; settled?: number[]; leaks?: unknown[] };
+type Report = { facts?: unknown[]; settled?: unknown[]; leaks?: unknown[] };
 
 async function table(names = ['Ana']) {
   app = await createAppServer({ dbPath: ':memory:', serveStatic: false });
@@ -69,9 +69,17 @@ describe('O que o mundo sabe', () => {
     const t = await table();
     t.npc('Borin');
     t.say.narration = ['Borin entrega o martelo com um resmungo e volta para a forja.'];
-    t.say.report = [{ facts: [promise] }, { settled: [1] }];
+    const end = (outcome: string, evidence: string) => ({ settled: [{ number: 1, outcome, evidence }] });
+    t.say.report = [{ facts: [promise] }, end('so_citado', 'Borin pergunta pelo martelo'), end('cumprido', 'Borin acena de longe'), end('cumprido', 'Ana pôs o martelo na bancada'), end('cumprido', 'Ana devolve o martelo a Borin')];
     await t.act('Borin, prometo devolver o martelo amanhã.');
     expect(t.facts()).toMatchObject([{ kind: 'promise', status: 'open', knownBy: ['Borin'] }]);
+    // Citar a promessa, um trecho de outro assunto ou que nem está na cena não a encerra.
+    for (const scene of ['Borin pergunta pelo martelo e cospe no chão.', 'Borin acena de longe.', 'Borin acena outra vez.']) {
+      t.say.narration = [scene];
+      await t.act('Espero.');
+      expect(t.facts()).toMatchObject([{ status: 'open' }]);
+    }
+    t.say.narration = ['Ana devolve o martelo a Borin, que sorri.'];
     await t.act('Devolvo o martelo.');
     expect(t.asked.at(-1)).toContain('Promessa: Ana prometeu devolver o martelo a Borin. (sabem: Borin)');
     expect(t.ledger.at(-1)).toContain('1. Ana prometeu devolver o martelo');
@@ -132,10 +140,37 @@ describe('O que o mundo sabe', () => {
     addWorldFact(app.db, t.id, { kind: 'debt', text: 'Kael deve 30 moedas ao barqueiro.', people: [] });
     app.db.saveWorldFacts(t.id, t.facts().map((f) => ({ ...f, pinned: true })));
     for (let i = 0; i < 70; i++) addWorldFact(app.db, t.id, { kind: 'rumor', text: `zunzum${i} naquela${i} esquina${i} escura${i}`, people: [] });
-    expect(t.facts()).toHaveLength(60);
+    expect(t.facts()).toHaveLength(71);
+    for (let i = 70; i < 130; i++) addWorldFact(app.db, t.id, { kind: 'rumor', text: `zunzum${i} naquela${i} esquina${i} escura${i}`, people: [] });
+    expect(t.facts()).toHaveLength(120);
     const lines = worldFactLines(t.facts());
     expect(lines[1]).toContain('barqueiro');
     expect(lines.join('').length).toBeLessThan(1500);
+  });
+
+  it('o fato de que o jogador fala aparece mesmo antigo ou já encerrado', async () => {
+    const t = await table();
+    addWorldFact(app.db, t.id, { kind: 'note', text: 'A senha do portão do recife é maré-baixa.', people: [] });
+    addWorldFact(app.db, t.id, { kind: 'promise', text: 'Ana prometeu acender uma vela na capela.', people: ['Ana'], status: 'closed' });
+    for (let i = 0; i < 60; i++) addWorldFact(app.db, t.id, { kind: 'rumor', text: `zunzum${i} naquela${i} esquina${i} escura${i}`, people: [] });
+    expect(worldFactLines(t.facts()).join()).not.toMatch(/maré-baixa|vela/);
+    await t.act('Qual era a senha do portão? E a vela que prometi?');
+    expect(t.asked.at(-1)).toMatch(/Anotação: A senha do portão do recife é maré-baixa/);
+    expect(t.asked.at(-1)).toMatch(/Promessa encerrada: Ana prometeu acender uma vela/);
+  });
+
+  it('depois de 300 acontecimentos, a pergunta traz o que houve, e o nome inventado vem marcado', async () => {
+    const t = await table();
+    const add = (content: string, type = 'narration', actorName = 'Mestre') => app.db.addEvent({ campaignId: t.id, type: type as never, visibility: 'public', actorName, content });
+    add(`${'A chuva bate no telhado do armazém e ninguém fala. '.repeat(8)}Teodoro esconde a corda atrás do barril de sal do armazém.`);
+    for (let i = 0; i < 300; i++) add(`Dia ${i}. O recife brilha, a lanterna balança, o vento empurra a areia e Iracema olha o farol apagado no cais.`);
+    app.db.updateCampaignMeta(t.id, { currentScene: 'Recife do farol apagado, com vento, areia, lanterna e Iracema' });
+    add('Eu conheci o Capitão Ruz em outra viagem.', 'player_action', 'Ana');
+    add('O vento muda no recife.');
+    await t.act('Onde ficou a corda que escondemos? O Capitão Ruz nos viu, e Iracema também.');
+    const record = t.asked.find((a) => a.includes('[REGISTRO DA CAMPANHA'))!.split('[REGISTRO DA CAMPANHA')[1];
+    expect(record).toContain('esconde a corda atrás do barril de sal');
+    expect(record).toMatch(/sem registro na história: (?:Capitão, )?Ruz\./);
   });
 });
 

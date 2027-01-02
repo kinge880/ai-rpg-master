@@ -61,7 +61,7 @@ export function backstageMessages(context: AIMessage[], scene: { narration: stri
         '[BASTIDORES] A cena acima já foi publicada. Não escreva outra cena e não resolva ações novas.',
         ...(scene.results.length ? [`Resultados oficiais:\n${scene.results.map((r) => `- ${r}`).join('\n')}`] : []),
         ...(scene.facts.length ? [`FATOS CONHECIDOS:\n${scene.facts.map((f, i) => `${i + 1}. ${f.text}`).join('\n')}`] : []),
-        'Em facts, anote só promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret) e boato contado (rumor). Não anote intenção, pergunta, nem o que já está em FATOS CONHECIDOS.',
+        'Em facts, anote promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret), boato contado (rumor) e, em note, qualquer outra coisa exata que os jogadores podem perguntar ou usar muitas cenas depois: o que foi combinado, guardado, marcado, confiado ou confessado. Não anote intenção, pergunta, lembrança sem registro, nem o que já está em FATOS CONHECIDOS.',
         'scene e journal aparecem para os jogadores: não conte segredos neles.',
         `Chame ${BACKSTAGE_TOOL_NAME}.`,
       ].join('\n\n'),

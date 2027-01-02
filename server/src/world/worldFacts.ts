@@ -2,16 +2,19 @@ import crypto from 'node:crypto';
 import type { WorldFact, WorldFactKind } from '@rpg/shared';
 import { WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
+import { closeness } from '../ai/lexicon.js';
 import { normalizeText } from '../engine/transactions.js';
 
-const MAX_FACTS = 60;
+const MAX_FACTS = 120;
 const MAX_TEXT = 240;
+/** O Mestre lê a lista quase inteira: é ele quem liga "a palavra do portão" à senha anotada com outras palavras. */
+export const MASTER_FACT_CHARS = 4000;
 const CONTEXT_CHARS = 1100;
 
 /** O que a conferência da narração encontrou de novo sobre o mundo. */
 export interface WorldNews {
   facts: Array<{ kind: WorldFactKind; text: string; people: string[]; witnesses: string[]; evidence: string }>;
-  /** Ids dos fatos que a cena cumpriu ou encerrou. */
+  /** Ids dos fatos que a cena mostrou cumpridos ou desfeitos. */
   settled: string[];
 }
 
@@ -49,7 +52,7 @@ export function addWorldFact(
   const facts = db.getWorldFacts(campaignId);
   const samePeople = (f: WorldFact) => f.people.some((p) => fact.people.some((q) => normalizeText(p) === normalizeText(q)));
   const known = facts.find(
-    (f) => f.playerId === fact.playerId && f.kind === fact.kind && (alike(f.text, text) || (f.kind === 'death' && samePeople(f)))
+    (f) => f.playerId === fact.playerId && (f.kind === fact.kind || f.kind === 'note' || fact.kind === 'note') && (alike(f.text, text) || (f.kind === 'death' && samePeople(f)))
   );
   if (known) return undefined;
   const made: WorldFact = {
@@ -88,16 +91,21 @@ export function closeDeath(db: GameDatabase, campaignId: string, name: string): 
   if (facts.some(isIt)) db.saveWorldFacts(campaignId, facts.map((f) => (isIt(f) ? { ...f, status: 'closed' as const } : f)));
 }
 
-/** Linhas para o Mestre: primeiro o que o grupo fixou ou corrigiu, depois o que está em aberto, do mais novo ao mais antigo. */
-export function worldFactLines(facts: WorldFact[]): string[] {
-  const rank = (f: WorldFact) => (f.pinned ? 0 : f.edited ? 1 : 2);
-  const order = facts.filter((f) => f.status === 'open' || f.pinned).reverse().sort((a, b) => rank(a) - rank(b));
+/** Fatos que tratam do que foi dito agora, do mais próximo ao mais distante. Um fato encerrado também é lembrança. */
+export const factsAbout = (facts: WorldFact[], asked: string): WorldFact[] =>
+  facts.map((f) => ({ f, near: closeness(asked, `${WORLD_FACT_LABELS[f.kind]} ${f.text}`) })).filter((x) => x.near > 0).sort((a, b) => b.near - a.near).map((x) => x.f);
+
+/** Linhas para a IA: o que o grupo fixou ou corrigiu, o que responde ao que foi dito agora e o que está em aberto, do mais novo ao mais antigo. */
+export function worldFactLines(facts: WorldFact[], asked = '', limit = CONTEXT_CHARS): string[] {
+  const about = new Set(factsAbout(facts, asked).slice(0, 5));
+  const rank = (f: WorldFact) => (f.pinned ? 0 : f.edited ? 1 : about.has(f) ? 2 : 3);
+  const order = facts.filter((f) => f.status === 'open' || f.pinned || about.has(f)).reverse().sort((a, b) => rank(a) - rank(b));
   const lines: string[] = [];
   let used = 0;
   for (const f of order) {
     const known = f.knownBy ? (f.knownBy.length ? ` (sabem: ${f.knownBy.join(', ')})` : ' (nenhum NPC sabe)') : '';
     const line = `- ${WORLD_FACT_LABELS[f.kind]}${f.status === 'closed' ? ' encerrada' : ''}${f.playerId ? ' SECRETA' : ''}: ${f.text}${known}`;
-    if (used + line.length > CONTEXT_CHARS) break;
+    if (used + line.length > limit) break;
     used += line.length;
     lines.push(line);
   }

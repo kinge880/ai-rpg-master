@@ -286,6 +286,7 @@ describe('Dados na mão do jogador', () => {
     fell('Guarda A');
     ana.emit('player:roll_dice', { requestId: b });
     await t.until(() => t.events('narration').length >= 1);
+    await t.until(() => t.rolls.length >= 2);
     expect(t.rolls.at(-1)!.attack?.targetName).toBe('Guarda B');
 
     const [c, d] = [ask('Kael'), ask('Ana')];

@@ -126,6 +126,10 @@ const ARBITER_LIMIT_MS = 4500;
 const OFFER_GRACE_MS = 300;
 /** Espera antes de insistir com um provedor que acabou de recusar. */
 const BUSY_MS = 4000;
+/** As chaves descansam um minuto depois de recusar, mas costumam voltar antes. */
+const STILL_BUSY_MS = 15000;
+/** Cobrança do que o próprio jogador ofereceu, e não uma que o Mestre decidiu. */
+const offerCause = (hero: string) => `Pagamento de ${hero}`;
 /** Pedido da mesa para mudar de assunto: encerra até uma luta em andamento. */
 export const SCENE_CUT = '[CORTE DE CENA]';
 /** Não existem no modo história. */
@@ -337,7 +341,9 @@ export class AIOrchestrator {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
         const isTransient = /timeout|429|503|econnreset|fetch failed/i.test(msg);
-        if (!isTransient || attempt === attempts - 1) throw err;
+        // Na NVIDIA, todas as chaves já recusaram este pedido: insistir na hora só gasta a cota de quem vem depois.
+        const exhausted = provider.name === 'nvidia' && /\(429\)/.test(msg);
+        if (!isTransient || exhausted || attempt === attempts - 1) throw err;
       } finally {
         clearTimeout(timer);
         clearTimeout(hedge);
@@ -753,6 +759,23 @@ export class AIOrchestrator {
     const hostile = (who: string) => directives.some((d) => d.startsWith('[COMBATE HOSTIL') && d.includes(`(${who})`));
     /** O jogador falou dessa pessoa ou criatura. */
     const cited = (who: unknown, name: unknown) => [...contentStems(String(name ?? ''))].some((w) => contentStems(speechOf(who)).has(w));
+    const knownNpc = (name: unknown) => this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(name ?? '')));
+    /** A criatura que o próprio Mestre pôs agindo nesta cena: quem não é herói, conhecido nem o cenário. Sem alvo dito, quem só conversa não é a ameaça. */
+    const sceneFoe = (script: SceneBrief | undefined, like?: unknown): string | undefined => {
+      const wanted = contentStems(String(like ?? ''));
+      const acting = [...(script?.causes ?? []), ...(script?.npcs ?? []).map((n) => n.name)].filter((n) => n && !heroOf(n) && !knownNpc(n) && !/^(?:o )?(?:mundo|ambiente|grupo|dado)$/i.test(n.trim()));
+      const talking = contentStems((script?.npcs ?? []).filter((n) => n.says).map((n) => n.name).join(' '));
+      return acting.find((n) => (wanted.size > 0 ? [...contentStems(n)].some((w) => wanted.has(w)) : ![...contentStems(n)].some((w) => talking.has(w))));
+    };
+    /** Quem recebe o golpe. Fora de luta: quem o jogador citou ou, se ele não disse, a ameaça da cena. undefined quando não há ninguém a atacar. */
+    const prey = (target: unknown, attacker: unknown, script: SceneBrief | undefined): unknown => {
+      if (foesUp().length > 0) return aim(target, attacker);
+      const vague = contentStems(ANY_FOE);
+      const named = [...contentStems(String(target ?? ''))].filter((w) => !vague.has(w)).join(' ');
+      const said = contentStems(speechOf(attacker));
+      if (named && named.split(' ').some((w) => said.has(w))) return sceneFoe(script, target) ?? target;
+      return sceneFoe(script);
+    };
     const judgment = () => Promise.race([judging, new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.min(2500, Math.max(500, ARBITER_LIMIT_MS - (Date.now() - turnStarted)))).unref())]);
     /**
      * Acerta o pedido do Mestre com o que o servidor já sabe, antes de executar: golpe é do combate, pagamento é o que o
@@ -776,12 +799,21 @@ export class AIOrchestrator {
       // Cena em que ninguém declarou nada, no meio da luta: também não é hora de o herói agir.
       if ((name === 'resolve_attack' || (name === 'request_roll' && fight)) && roundActions.length === 0 && heroCalled && !played.includes(heroCalled)) return undefined;
       // Inimigo golpeia na vez dele. Fora dela, atacaria duas vezes seguidas.
-      if (name === 'resolve_attack' && !heroCalled && fightAtStart && !promptHint?.includes(ENEMY_TURN) && turnOf?.kind === 'player' && turnOf.name !== args.attackerName) return undefined;
+      if (name === 'resolve_attack' && !heroCalled && fight && !promptHint?.includes(ENEMY_TURN) && turnOf?.kind === 'player' && turnOf.name !== args.attackerName) return undefined;
       // Quem ataca anda com o próprio golpe, e quem não agiu fica onde está: o Mestre não gasta o movimento do herói.
       if (name === 'update_tactical_map' && fight && heroOf(args.tokenName) && !played.includes(heroOf(args.tokenName)!)) {
         const mover = heroOf(args.tokenName);
         const attacks = all.some((c) => c.name === 'resolve_attack' && heroOf(c.arguments?.attackerName) === mover) || (await judgment())?.some((r) => r.attacks && heroOf(r.character) === mover);
         if (attacks || !roundActions.some((e) => heroOf(e.actorName) === mover)) return args.advanceTurn ? { name, args: { advanceTurn: true } } : undefined;
+      }
+      const script = readBrief(all.find((c) => c.name === BRIEF_TOOL.name)?.arguments);
+      // Um conhecido que ninguém citou, e que nem está na cena, não entra na luta no lugar da ameaça.
+      if (name === 'start_combat' && Array.isArray(args.enemies) && roundActions.length > 0) {
+        const present = contentStems([...(script?.causes ?? []), ...(script?.beats ?? []), ...(script?.npcs ?? []).map((n) => n.name), ...roundActions.map((e) => e.content)].join(' '));
+        const foes = (args.enemies as Array<{ name?: string }>).filter((e) => e);
+        const real = foes.filter((e) => !knownNpc(e.name) || [...contentStems(String(e.name))].some((w) => present.has(w)));
+        const other = real.length === 0 ? sceneFoe(script) : undefined;
+        if (real.length < foes.length && (real.length > 0 || other)) return { name, args: { ...args, enemies: real.length > 0 ? real : [{ ...foes[0], name: other }] } };
       }
       if (name === 'resolve_attack' && idle(args.attackerName)) return undefined;
       if (name === 'request_roll' && idle(args.targetCharacterName) && (fight || !args.failHarm)) return undefined;
@@ -811,8 +843,12 @@ export class AIOrchestrator {
         const r = rulingOf(await judgment(), args.attackerName);
         // Arrombar não é lutar: coisa não tem vez nem vida.
         if (r?.thing && !this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(args.targetName)))) return { name: 'request_roll', args: { targetCharacterName: r.character, reason: `Vencer ${args.targetName || 'o obstáculo'}`.slice(0, 80), attribute: r.attribute, dc: r.dc } };
-        // Fora de luta, um conhecido que o jogador nem citou não vira inimigo: o dado decide, e a cena diz contra o quê.
-        if (!fight && speechOf(args.attackerName) && !cited(args.attackerName, args.targetName) && this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(args.targetName))) && !all.some((c) => c.name === 'start_combat')) return { name: 'request_roll', args: { targetCharacterName: heroName(String(args.attackerName)), reason: 'Ataque', dc: r?.dc ?? 13, attribute: r?.attribute } };
+        // Fora de luta, um conhecido que o jogador nem citou não vira inimigo: vale a ameaça da cena. Sem nenhuma, o dado decide.
+        if (!fight && speechOf(args.attackerName) && !cited(args.attackerName, args.targetName) && knownNpc(args.targetName)) {
+          const foe = prey(ANY_FOE, args.attackerName, script);
+          if (foe) return { name, args: { ...args, targetName: foe } };
+          return { name: 'request_roll', args: { targetCharacterName: heroName(String(args.attackerName)), reason: 'Ataque', dc: r?.dc ?? 13, attribute: r?.attribute } };
+        }
         const asked = nthFoe(speechOf(args.attackerName));
         if (asked) return { name, args: { ...args, targetName: asked } };
         // O nome que o Mestre escreveu não é de ninguém na luta: vale quem o jogador disse.
@@ -821,13 +857,15 @@ export class AIOrchestrator {
       }
       if (name === 'request_roll') {
         const r = rulingOf(await judgment(), args.targetCharacterName);
-        if (r?.attacks && audience.mode === 'public') return { name: 'resolve_attack', args: { attackerName: r.character, targetName: aim(r.attacks, r.character) } };
+        const struckFoe = r?.attacks && audience.mode === 'public' ? prey(r.attacks, r.character, script) : undefined;
+        if (struckFoe) return { name: 'resolve_attack', args: { attackerName: r!.character, targetName: struckFoe } };
         const who = heroName(String(args.targetCharacterName ?? ''));
         // Um ataque vai para o combate e nunca fere quem ataca.
         const attacking = !r && hostile(who);
         if (attacking) {
           this.world.markStriker(campaignId, who);
-          if (foesUp().length > 0 && audience.mode === 'public') return { name: 'resolve_attack', args: { attackerName: who, targetName: aim(ANY_FOE, who) } };
+          const foe = audience.mode === 'public' ? prey(foesUp().length > 0 ? speechOf(who) : ANY_FOE, who, script) : undefined;
+          if (foe) return { name: 'resolve_attack', args: { attackerName: who, targetName: foe } };
         }
         // Não achar ou não entender algo não machuca ninguém, e na luta só o golpe machuca. No resto, falhar custa pouco, a menos que a ação já fosse perigosa.
         const failHarm = !args.failHarm || attacking || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
@@ -848,7 +886,7 @@ export class AIOrchestrator {
       const charged = effectsOf(args).some((e) => e?.what === 'gold' && e.change === 'lose');
       // "Teodoro escorrega", com a vida saindo de Brida: a causa diz quem foi.
       const named = this.db.listCharacters(campaignId).filter((c) => normalizeText(String(args.cause ?? '')).split(' ').includes(normalizeText(c.name).split(' ')[0]));
-      const rulings = effectsOf(args).some((e) => isHarm(e) || isAfflict(e) || isLoss(e)) ? await judgment() : undefined;
+      const rulings = effectsOf(args).some((e) => isHarm(e) || isAfflict(e) || isLoss(e) || (isGain(e) && e.what === 'gold')) ? await judgment() : undefined;
       const strikes = (by: unknown) => all.some((c) => c.name === 'resolve_attack' && normalizeText(String(c.arguments?.attackerName ?? '')) === normalizeText(String(by))) || toolExecutions.some((t) => t.toolName === 'resolve_attack' && normalizeText(String(t.args.attackerName)) === normalizeText(String(by)));
       /** Está trocando golpes nesta cena: o que fere esta pessoa ou criatura é o dado do ataque, seja qual for a causa escrita. */
       const same = (a: unknown, b: unknown) => normalizeText(String(a ?? '')) === normalizeText(String(b ?? '')) || (heroOf(a) !== undefined && heroOf(a) === heroOf(b));
@@ -881,6 +919,9 @@ export class AIOrchestrator {
         if (isGain(e) && hero) {
           // Recusou a troca: também não entrega o que venderia.
           if (turnedDown && charged) return [];
+          // Devolver o que não chegou a sair do bolso seria dar dinheiro.
+          const offer = e.what === 'gold' ? rulingOf(rulings, e.who)?.goldSpent ?? 0 : 0;
+          if (offer > 0 && Number(e.amount) <= offer && !moved.some((m) => isLoss(m) && m.what === 'gold' && heroOf(m.who) === hero)) return [];
           // O outro lado de uma entrega que já valeu.
           if (moved.some((m) => isLoss(m) && m.what === e.what && heroOf(m.to) === hero && (e.what === 'gold' || sameThing(m.name, e.name)))) return [];
           // Moedas pagas a alguém do mundo não caem no bolso de um colega de quem ninguém falou.
@@ -956,7 +997,7 @@ export class AIOrchestrator {
       const payer = this.db.listCharacters(campaignId).find((c) => effects.some((e) => isLoss(e) && heroOf(e.who) === c.id && !heroOf(e.to)) && (waitsReply(rulingOf(rulings, c.name)) || (!rulings && speechOf(c.name) && affords(c))));
       if (payer) {
         const mine = (e: Record<string, unknown>) => (isLoss(e) && heroOf(e.who) === payer.id) || (charged && isGain(e));
-        held.push({ hero: payer.name, args: { cause: `Pagamento de ${payer.name}`, effects: effects.filter(mine) }, sure: !rulings });
+        held.push({ hero: payer.name, args: { cause: rulings ? offerCause(payer.name) : args.cause, effects: effects.filter(mine) }, sure: !rulings });
         const rest = effects.filter((e) => !mine(e));
         return rest.length > 0 ? { name, args: { ...args, effects: rest } } : undefined;
       }
@@ -966,6 +1007,7 @@ export class AIOrchestrator {
     };
 
     const hurried = directed && providerName === 'nvidia';
+    let retried = false;
     for (let step = 0; step < 4; step++) {
       try {
         const res = await ask(
@@ -1006,7 +1048,9 @@ export class AIOrchestrator {
           noDeal = calls.some((t) => t.name === BRIEF_TOOL.name && dealOff(t.arguments));
           deal = String(calls.find((t) => t.name === BRIEF_TOOL.name && t.arguments?.deal)?.arguments?.deal ?? '');
           // O roteiro fica por último: ele fala do que as outras ferramentas acabaram de resolver.
-          for (const asIs of [...calls].sort((a, b) => Number(a.name === BRIEF_TOOL.name) - Number(b.name === BRIEF_TOOL.name))) {
+          // E a luta abre primeiro: os golpes do mesmo pedido já encontram os inimigos na fila.
+          const place = (c: AIToolCall) => (c.name === BRIEF_TOOL.name ? 1 : c.name === 'start_combat' ? -1 : 0);
+          for (const asIs of [...calls].sort((a, b) => place(a) - place(b))) {
             const fit = await settleRequest(asIs.name, asIs.arguments ?? {}, calls);
             if (!fit) {
               messages.push({ role: 'tool', toolCallId: asIs.id, toolName: asIs.name, content: 'Nada mudou na ficha: isto já estava resolvido.' });
@@ -1094,6 +1138,11 @@ export class AIOrchestrator {
         break;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        // O provedor caiu de repente: vale pedir mais uma vez. Recusa por excesso de pedidos não melhora insistindo.
+        if (hurried && !retried && !/^Timeout da IA|\(4\d\d\)|Nenhuma chave/.test(message) && Date.now() - turnStarted < DIRECTION_LIMIT_MS) {
+          retried = true;
+          continue;
+        }
         // Demorar não é falhar: as ações, os dados e o árbitro ainda contam uma cena.
         if (hurried && /^Timeout da IA/.test(message)) break;
         closeTrace('failed');
@@ -1233,7 +1282,7 @@ export class AIOrchestrator {
       const id = heroOf(r.character);
       if (!waitsReply(r) || held.some((h) => h.hero === heroName(r.character))) continue;
       if (toolExecutions.some((t) => t.committed && effectsOf(t.args).some((e) => isLoss(e) && heroOf(e.who) === id)) || this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && heroOf(d.targetCharacterName) === id)) continue;
-      for (const effects of effectsOfRuling(r)) held.push({ hero: heroName(r.character), args: { cause: `Pagamento de ${heroName(r.character)}`, effects } });
+      for (const effects of effectsOfRuling(r)) held.push({ hero: heroName(r.character), args: { cause: offerCause(heroName(r.character)), effects } });
     }
     const offered = (rulings ?? []).filter(offers);
     if (offered.length > 0 && directed) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`Oferta de ${offered.map((r) => r.character).join(', ')}. Resposta no roteiro: ${deal || 'nenhuma'}.`] });
@@ -1243,10 +1292,10 @@ export class AIOrchestrator {
       ? rulings.map((r) => ({
           ...r,
           ...(held.some((h) => h.hero === heroName(r.character)) ? { goldSpent: 0, itemLost: undefined } : {}),
-          ...(r.attacks && !inFight && !cited(r.character, r.attacks) ? { attacks: ANY_FOE } : {}),
+          ...(r.attacks && !inFight ? { attacks: String(prey(r.attacks, r.character, brief) ?? ANY_FOE) } : {}),
         }))
       : directed && ledgerEnabled
-        ? [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && hostile(n)).map((n) => ({ character: n, goldSpent: 0, attacks: inFight ? speechOf(n) : ANY_FOE, dc: 13 }))
+        ? [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && hostile(n)).map((n) => ({ character: n, goldSpent: 0, attacks: inFight ? speechOf(n) : String(prey(ANY_FOE, n, brief) ?? ANY_FOE), dc: 13 }))
         : [];
     if (!rulings && !storyMode) for (const a of acts) this.world.markStriker(campaignId, a.character);
     const judged = acts.length ? await this.applyRulings(campaignId, acts, { storyMode, secret: audience.mode === 'private', executions: toolExecutions, noDeal, aim }) : [];
@@ -1308,7 +1357,10 @@ export class AIOrchestrator {
     const charge = async (answer: OfferReplies, since?: string) => {
       // Uma cena posterior já pode ter cobrado: a leitura atrasada não cobra de novo.
       const events = since ? this.db.listStoryEvents(campaignId, 60) : [];
-      const paidLater = events.slice(events.findIndex((e) => e.id === since) + 1).flatMap((e) => effectsOf((e.metadata?.registered as { args?: Record<string, unknown> } | undefined)?.args ?? {}));
+      // O que o jogador ofereceu de novo depois é outra compra, com a sua própria cobrança.
+      const paidLater = events
+        .slice(events.findIndex((e) => e.id === since) + 1)
+        .flatMap((e) => effectsOf((e.metadata?.registered as { args?: Record<string, unknown> } | undefined)?.args ?? {}).filter((x) => !e.content.startsWith(`${offerCause(heroName(String(x.who)))}:`)));
       for (const h of held.splice(0)) {
         if (answer.refused.includes(h.hero)) {
           unmet.add(h.hero);
@@ -1889,7 +1941,7 @@ export class AIOrchestrator {
           const hero = heroName(r.character);
           const paid = toolExecutions.some((t) => t.committed && effectsOf(t.args).some((e) => isLoss(e) && heroOf(e.who) === heroOf(hero)));
           if (paid || openDice().some((d) => heroOf(d.targetCharacterName) === heroOf(hero))) continue;
-          for (const effects of effectsOfRuling(r)) held.push({ hero, args: { cause: `Pagamento de ${hero}`, effects } });
+          for (const effects of effectsOfRuling(r)) held.push({ hero, args: { cause: offerCause(hero), effects } });
         }
         if (missed.length > 0 && held.length > 0) answer = await readOffers(cleanNarration);
         if (!answer || !stands()) return;
@@ -1898,15 +1950,19 @@ export class AIOrchestrator {
       })().catch(() => {});
       this.payments.set(campaignId, paying);
       void paying.then(() => this.payments.get(campaignId) === paying && this.payments.delete(campaignId));
+      const insist = async (wait: number) => {
+        if (held.length === 0 || providerName !== 'nvidia' || !stands()) return;
+        await new Promise((r) => setTimeout(r, wait));
+        const again = await readOffers(cleanNarration);
+        if (!again || !stands()) return;
+        await charge(again, scene.id);
+        this.onMediaReady?.(campaignId);
+      };
       const run = async () => {
         await paying;
         // O provedor recusou a leitura da oferta: mais uma tentativa, com calma.
-        if (held.length > 0 && providerName === 'nvidia') {
-          await new Promise((r) => setTimeout(r, BUSY_MS));
-          const again = await readOffers(cleanNarration);
-          if (again && stands()) await charge(again, scene.id);
-        }
-        if (stands()) await chargeSure(scene.id);
+        await insist(BUSY_MS);
+        if (held.length === 0 || providerName !== 'nvidia') await chargeSure(scene.id);
         if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands, inFight).catch(() => false);
         if (changed) this.onMediaReady?.(campaignId);
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
@@ -1958,6 +2014,11 @@ export class AIOrchestrator {
       const job: Promise<void> = before
         .then(run)
         .catch((err) => console.warn('[Mestre] Bastidores ficaram para a próxima cena:', err instanceof Error ? err.message : err))
+        // Última chance da oferta que ninguém conseguiu ler, mesmo que o resto dos bastidores tenha falhado.
+        .then(async () => {
+          await insist(STILL_BUSY_MS);
+          if (held.length > 0 && stands()) await chargeSure(scene.id);
+        })
         .then(() => {
           trace.ms = spent;
           trace.tools = toolExecutions.map((t) => ({ name: t.toolName, args: t.args, committed: t.committed, output: t.output }));

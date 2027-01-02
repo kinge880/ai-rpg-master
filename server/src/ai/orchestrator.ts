@@ -45,7 +45,7 @@ import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall } from './type
 import { factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
-import { LiveScene } from './liveScene.js';
+import { LiveScene, wholeSentences } from './liveScene.js';
 import { SceneDelivery } from './sceneDelivery.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 
@@ -110,9 +110,11 @@ export const CONTEXT_VERSION = crypto
   .slice(0, 10);
 
 /** Na NVIDIA a demora varia muito de um pedido para outro: se passar disto, um segundo sai por outra chave e vale o que chegar antes. */
-const HEDGE_MS: Partial<Record<TurnTraceStep['stage'], number>> = { arbitro: 2500, conferencia: 1500, narracao: 2500, direcao: 4500, roteiro: 3500 };
+const HEDGE_MS: Partial<Record<TurnTraceStep['stage'], number>> = { arbitro: 3000, conferencia: 1500, narracao: 2500, direcao: 4500, roteiro: 3500 };
 /** O Mestre que passa disto na NVIDIA não volta a tempo: a cena segue com o roteiro curto, ou só com as ações e os registros. */
-const DIRECTION_LIMIT_MS = 10000;
+const DIRECTION_LIMIT_MS = 8500;
+/** O narrador que passa disto parou no meio: vale o que ele já escreveu, ou o roteiro. */
+const WRITER_LIMIT_MS = 9000;
 /** Passado disto, a cena sai e a ficha é acertada logo depois. */
 const LEDGER_LIMIT_MS = 3500;
 /** Com o texto já na tela, esperar mais só adia os botões: a mesma conferência continua e acerta a ficha em seguida. */
@@ -681,10 +683,13 @@ export class AIOrchestrator {
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
     let paidBefore: string[] = [];
     let gainedBefore: Array<Record<string, unknown>> = [];
+    /** Quem se feriu há pouco: a mesma dor citada de novo não é outra ferida. */
+    let soreBefore: unknown[] = [];
     const readBefore = () => {
       const changed = directed ? lossesInLastScene(this.db, campaignId, factOwnerOf(audience)).flatMap((t) => effectsOf(t.args)) : [];
       paidBefore = changed.filter(isLoss).map(entryKey);
       gainedBefore = changed.filter(isGain);
+      soreBefore = changed.filter(isHarm).map((e) => heroOf(e.who));
     };
     readBefore();
 
@@ -753,6 +758,14 @@ export class AIOrchestrator {
       // O jogador decide o que o personagem faz. Quem não agiu só rola para resistir a algo que o machucaria.
       // Cena em que ninguém declarou nada, no meio da luta: também não é hora de o herói agir.
       if ((name === 'resolve_attack' || (name === 'request_roll' && fight)) && roundActions.length === 0 && heroCalled && !played.includes(heroCalled)) return undefined;
+      // Inimigo golpeia na vez dele. Fora dela, atacaria duas vezes seguidas.
+      if (name === 'resolve_attack' && !heroCalled && fightAtStart && !promptHint?.includes(ENEMY_TURN) && turnOf?.kind === 'player' && turnOf.name !== args.attackerName) return undefined;
+      // Quem ataca anda com o próprio golpe, e quem não agiu fica onde está: o Mestre não gasta o movimento do herói.
+      if (name === 'update_tactical_map' && fight && heroOf(args.tokenName) && !played.includes(heroOf(args.tokenName)!)) {
+        const mover = heroOf(args.tokenName);
+        const attacks = all.some((c) => c.name === 'resolve_attack' && heroOf(c.arguments?.attackerName) === mover) || (await judgment())?.some((r) => r.attacks && heroOf(r.character) === mover);
+        if (attacks || !roundActions.some((e) => heroOf(e.actorName) === mover)) return args.advanceTurn ? { name, args: { advanceTurn: true } } : undefined;
+      }
       if (name === 'resolve_attack' && idle(args.attackerName)) return undefined;
       if (name === 'request_roll' && idle(args.targetCharacterName) && (fight || !args.failHarm)) return undefined;
       // Com inimigo de pé, a missão ainda não acabou.
@@ -781,18 +794,23 @@ export class AIOrchestrator {
         const r = rulingOf(await judgment(), args.targetCharacterName);
         if (r?.attacks && audience.mode === 'public') return { name: 'resolve_attack', args: { attackerName: r.character, targetName: aim(r.attacks, r.character) } };
         const who = heroName(String(args.targetCharacterName ?? ''));
+        // Sem o árbitro, a leitura por palavras ainda reconhece um ataque: ele vai para o combate e nunca fere quem ataca.
+        const hostile = !r && directives.some((d) => d.startsWith('[COMBATE HOSTIL') && d.includes(`(${who})`));
+        if (hostile) {
+          this.world.markStriker(campaignId, who);
+          if (foesUp().length > 0 && audience.mode === 'public') return { name: 'resolve_attack', args: { attackerName: who, targetName: aim(ANY_FOE, who) } };
+        }
         // Não achar ou não entender algo não machuca ninguém, e na luta só o golpe machuca. No resto, falhar custa pouco, a menos que a ação já fosse perigosa.
-        const failHarm = !args.failHarm || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
+        const failHarm = !args.failHarm || hostile || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
         if (!certain.includes(who)) return { name, args: { ...args, failHarm } };
         sure.push(...roundActions.filter((e) => e.actorName === who).map((e) => `${who} consegue, sem dificuldade: ${e.content}`));
         return undefined;
       }
       if (name !== 'apply_consequences' || !effectsOf(args).some((e) => isHarm(e) || isEffort(e) || isAfflict(e) || isLoss(e) || isGain(e) || isBoost(e))) return { name, args };
       // A cobrança da cena anterior pode estar a caminho: sem esperar por ela, o mesmo pagamento sairia duas vezes.
-      if (effectsOf(args).some(isLoss) && this.payments.has(campaignId)) {
-        await Promise.race([this.payments.get(campaignId), new Promise<void>((r) => setTimeout(r, 3000).unref())]);
-        readBefore();
-      }
+      if (effectsOf(args).some(isLoss) && this.payments.has(campaignId)) await Promise.race([this.payments.get(campaignId), new Promise<void>((r) => setTimeout(r, 3000).unref())]);
+      // Ela também pode ter terminado depois que esta cena começou.
+      readBefore();
       const saidBy = (id: string | undefined) => contentStems(roundActions.filter((e) => heroOf(e.actorName) === id).map((e) => e.content).join(' '));
       const speaksOf = (id: string | undefined, thing: unknown) => [...contentStems(String(thing ?? ''))].some((w) => saidBy(id).has(w));
       const sameThing = (x: unknown, y: unknown) => findByName([{ name: String(x ?? '') }], String(y ?? '')).status === 'found' || findByName([{ name: String(y ?? '') }], String(x ?? '')).status === 'found';
@@ -853,6 +871,8 @@ export class AIOrchestrator {
         }
         // A experiência da luta é o servidor quem dá. E ninguém se cura sem que alguém tenha feito algo.
         if (isBoost(e) && fought() && (e.what === 'xp' || roundActions.length === 0)) return [];
+        // Experiência vem de um feito, não de uma compra ou conversa.
+        if (isBoost(e) && e.what === 'xp' && decided.winners.length === 0) return [];
         // Na luta, quem cobra a energia é a habilidade usada. Golpe comum não cansa.
         if (isEffort(e) && hero && fought()) return [];
         if (isAfflict(e) && hero) {
@@ -876,6 +896,7 @@ export class AIOrchestrator {
             const r = rulingOf(rulings, e.who);
             // A ação não era perigosa: um susto do lugar custa pouco. Perigo de verdade passa por um dado.
             const safe = r ? !r.harm && !r.fallMeters : Boolean(rulings) && roundActions.some((x) => heroOf(x.actorName) === hero);
+            if ((safe || !rulings) && soreBefore.includes(hero)) return [];
             if (safe) return [{ ...e, amount: Math.min(Number(e.amount) || 2, 2), intensity: undefined, fallMeters: undefined }];
           }
           if (place(e) || (!fight && !fought() && !trading(e.who))) return [e];
@@ -1218,7 +1239,7 @@ export class AIOrchestrator {
         tools: [OFFER_TOOL],
         toolChoice: OFFER_TOOL.name,
         temperature: 0,
-      }, 6000, 1).then((res) => parseOffers(res, characters, offered)).catch(() => undefined);
+      }, 6000, 2).then((res) => parseOffers(res, characters, offered)).catch(() => undefined);
     };
     /** O que já tinha acontecido quando o texto foi escrito. */
     let scriptedUpTo: Set<string> | undefined;
@@ -1334,12 +1355,23 @@ export class AIOrchestrator {
             }
           )
         : undefined;
+      let soFarWritten = '';
+      const write = () =>
+        ask('narracao', { model, messages: writer(), temperature: 0.85, ...(live ? { onText: (soFar: string) => live.push(stripInternalMetaTags((soFarWritten = soFar))) } : {}) }, hurried ? WRITER_LIMIT_MS : 25000, hurried ? 1 : 2);
       try {
-        const res = await ask('narracao', { model, messages: writer(), temperature: 0.85, ...(live ? { onText: (soFar: string) => live.push(stripInternalMetaTags(soFar)) } : {}) }, 25000);
+        const began = Date.now();
+        // Uma recusa rápida do provedor merece outra tentativa; uma demora, não.
+        const res = await write().catch((err) => {
+          if (!hurried || soFarWritten || Date.now() - began > 3000) throw err;
+          return write();
+        });
         finalNarration = stripInternalMetaTags(res.text);
         live?.finish(finalNarration);
       } catch {
-        finalNarration = '';
+        // O que a mesa já leu continua valendo, até a última frase inteira.
+        finalNarration = wholeSentences(stripInternalMetaTags(soFarWritten)).trim();
+        if (finalNarration.length < 80) finalNarration = '';
+        else live?.finish(finalNarration);
       }
       // Vale o que a mesa leu, não o que o roteiro previa.
       replies = held.length > 0 && finalNarration.trim() ? readOffers(finalNarration) : undefined;

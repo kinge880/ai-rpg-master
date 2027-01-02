@@ -440,6 +440,13 @@ export class WorldManager {
     if (hero) this.strikers.set(campaignId, (this.strikers.get(campaignId) ?? new Set()).add(hero.id));
   }
 
+  /** A arma de quem ataca nesta rodada: golpear com ela não a gasta. */
+  public wieldedNow(campaignId: string, who: string, itemName: string): boolean {
+    const hero = this.findCharacter(campaignId, who);
+    const item = hero && this.strikers.get(campaignId)?.has(hero.id) ? findByName(hero.inventory, itemName) : undefined;
+    return item?.status === 'found' && item.entry.type === 'weapon';
+  }
+
   /**
    * A única porta por onde uma ficha muda. Quem chama diz o que mudou e por quê, em texto livre; o motor valida,
    * sorteia o que faltar e grava tudo junto. Se uma parte é impossível, nada acontece.
@@ -468,6 +475,7 @@ export class WorldManager {
     // Atacar nunca fere quem ataca, venha o pedido de onde vier. Uma queda é outra coisa.
     const striking = params.fromAI ? this.strikers.get(campaignId) : undefined;
     const spared = (e: Effect) => {
+      if (params.fromAI && e.what === 'item' && e.change === 'lose' && !e.to && this.wieldedNow(campaignId, e.who, e.name ?? '')) return true;
       const hero = striking && e.what === 'hp' && e.change === 'lose' && !e.fallMeters ? findByName(party, e.who) : undefined;
       return hero?.status === 'found' && striking!.has(hero.entry.id);
     };

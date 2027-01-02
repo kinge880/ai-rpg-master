@@ -1026,3 +1026,90 @@ describe('Nona medição na mesa de verdade', () => {
     expect(t.told.at(-1)).not.toContain('Nenhum golpe toca Brida');
   });
 });
+
+describe('Décima medição na mesa de verdade', () => {
+  const fight = (t: ReturnType<typeof table>, turn: string) => {
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 14 }] });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === turn) });
+  };
+  const blows = (id: string) => db.listStoryEvents(id, 100).filter((e) => e.content.startsWith('Guarda atacou'));
+
+  it('a cobrança que termina enquanto o Mestre pensa também conta como paga', async () => {
+    const t = table({
+      rules: () => {
+        // A cobrança tardia da cena anterior chega aqui, com a cena nova já começada.
+        t.world.applyConsequences({ campaignId: t.id, cause: 'Pagamento de Brida', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }] });
+        return [['apply_consequences', { cause: 'Pagamento de moedas a Iracema', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }, { who: 'Brida', what: 'item', change: 'gain', name: 'Mapa do recife', nature: 'coisa_que_se_guarda' }] }]];
+      },
+    });
+    const { gold } = t.hero('Brida');
+    await t.turn();
+    expect(gold - t.hero('Brida').gold).toBe(5);
+  });
+
+  it('sem o árbitro, um ataque pedido como teste comum não machuca quem ataca', async () => {
+    const t = table({ rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Acertar quem chega perto', dc: 30, failHarm: 'severe' }]] });
+    const life = t.hero('Brida').hpCurrent;
+    t.act('Brida', 'Ataco o guarda com a minha espada!');
+    await t.turn();
+    expect(t.pending()).toHaveLength(1);
+    t.world.executePlayerRoll({ campaignId: t.id, playerId: t.players.Brida, requestId: t.pending()[0].id });
+    expect(t.hero('Brida').hpCurrent).toBe(life);
+  });
+
+  it('atacar não gasta a arma, mas entregá-la a alguém tira da mochila', async () => {
+    const line = 'A espada de Brida crava no guarda.';
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda' })], rules: () => [['apply_consequences', { cause: 'Golpe', effects: [{ who: 'Brida', what: 'item', change: 'lose', name: 'Espada Longa' }] }]], story: () => line, read: () => ({ changes: [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', kind: 'item_loss', character: 'Brida', item: 'Espada Longa', evidence: line }] }) });
+    const has = (n: string) => t.hero(n).inventory.filter((i) => i.name === 'Espada Longa').reduce((s, i) => s + i.quantity, 0);
+    const before = has('Brida');
+    fight(t, 'Brida');
+    t.act('Brida', 'Ataco o guarda com a espada longa');
+    await t.turn();
+    expect(before).toBeGreaterThan(0);
+    expect(has('Brida')).toBe(before);
+    t.world.applyConsequences({ campaignId: t.id, fromAI: true, effects: [{ who: 'Brida', what: 'item', change: 'lose', name: 'Espada Longa', to: 'Teodoro' }] });
+    expect(has('Brida')).toBe(before - 1);
+  });
+
+  it('na vez do herói o inimigo não golpeia, e o Mestre não tira o herói do lugar', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda' })], rules: () => [['update_tactical_map', { tokenName: 'Brida', x: 0, y: 0 }], ['resolve_attack', { attackerName: 'Guarda', targetName: 'Brida' }], ['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda' }]] });
+    fight(t, 'Brida');
+    t.act('Brida', 'Ataco o guarda');
+    await t.turn();
+    expect(blows(t.id)).toHaveLength(0);
+    expect(t.pending().map((d) => d.attack?.targetName)).toEqual(['Guarda']);
+  });
+
+  it('a dor de antes não fere de novo, e comprar não dá experiência', async () => {
+    const t = table({ judge: () => [judged('Brida', 'so_fala')], rules: () => [['apply_consequences', { cause: 'Escorregão', effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 2 }, { who: 'Brida', what: 'xp', change: 'gain', amount: 10 }] }]] });
+    t.world.applyConsequences({ campaignId: t.id, cause: 'Escorregão', effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 3 }] });
+    for (const content of ['Brida cai.', 'A porta range.']) db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content });
+    const { hpCurrent, xp } = t.hero('Brida');
+    t.act('Brida', 'Converso com Iracema');
+    await t.turn();
+    expect([t.hero('Brida').hpCurrent, t.hero('Brida').xp]).toEqual([hpCurrent, xp]);
+  });
+
+  it('o narrador que para no meio deixa na mesa o que já escreveu', async () => {
+    const t = table({});
+    const { customProviders: all } = t.ai as unknown as { customProviders: Map<string, { generate: (r: AIGenerateParams) => Promise<AIGenerateResult> }> };
+    const mine = all.get('teste')!;
+    let written = 0;
+    all.set('nvidia', {
+      name: 'nvidia',
+      generate: async (r: AIGenerateParams) => {
+        if (!r.onText) return mine.generate(r);
+        written++;
+        r.onText('A chuva aperta sobre o píer, e a lanterna de Iracema balança no gancho. Uma tábua estala perto da água. O barco ain');
+        throw new Error('parou');
+      },
+    } as never);
+    db.updateAIConfig({ defaultProvider: 'nvidia', liveText: true });
+    t.act('Brida', 'Olho para o píer');
+    await t.turn();
+    const scene = db.listStoryEvents(t.id, 20).filter((e) => e.type === 'narration').at(-1)!.content;
+    expect(written).toBe(1);
+    expect(scene).toContain('Uma tábua estala perto da água.');
+    expect(scene).not.toContain('O barco ain');
+  });
+});

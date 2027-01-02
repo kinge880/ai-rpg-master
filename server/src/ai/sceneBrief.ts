@@ -397,7 +397,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
 
 /** Ficha, dado e roteiro saem da mesma resposta: pedidos separados decidiam finais diferentes para a mesma ação. */
 export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só, em uma única chamada de ${SCENE_TOOL.name}. Em a_rules, as ferramentas que a situação exige. Em beats, a cena que elas produzem: nada ganho, perdido, pago ou ferido em um só dos dois. Dano só quando algo machuca o corpo nesta cena, nunca por ver, ouvir, achar ou temer.
-O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Se a ação de alguém pede um dado, não conte o resultado dela.
+O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Por dinheiro ninguém arrisca a vida, trai os seus nem entrega o que ama: a pessoa recusa do jeito dela. Se a ação de alguém pede um dado, não conte o resultado dela.
 A cena anda: cada acontecimento muda algo. Imagem, gesto, fala e ameaça que as últimas cenas já mostraram não voltam iguais: aproxime, transforme ou encerre.
 Seja breve: cada campo com o mínimo de palavras.`;
 export const SCRIPT_MISSING = `[ROTEIRO] Falta entregar a cena. Chame ${BRIEF_TOOL.name} agora, de acordo com os resultados acima.`;

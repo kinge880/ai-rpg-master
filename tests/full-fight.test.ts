@@ -1735,3 +1735,66 @@ describe('Memória longa, terceira volta', () => {
     expect(await play('Compro outra corda por duas moedas')).toEqual([4, 2]);
   });
 });
+
+describe('Décima sexta medição na mesa de verdade', () => {
+  it('atacar uma porta pede um teste, por qualquer caminho, e nunca abre luta', async () => {
+    const door = 'porta da capela';
+    const tools: Array<Tool | undefined> = [undefined, ['start_combat', { mapTitle: 'Capela', enemies: [{ name: 'Porta da Capela', hp: 14 }] }], ['resolve_attack', { attackerName: 'Brida', targetName: 'Porta da capela' }], ['request_roll', { targetCharacterName: 'Brida', reason: 'Arrombar', dc: 13 }]];
+    for (const tool of tools)
+      for (const h_opposed of ['', 'coisa', door]) {
+        const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed, h_opposed_is: 'coisa' })], rules: () => (tool ? [tool] : []) });
+        t.act('Brida', `Ataco a ${door}`);
+        await t.turn();
+        expect(Boolean(db.getCombat(t.id)?.active), `${tool?.[0]} ${h_opposed}`).toBe(false);
+        expect(t.pending().map((d) => Boolean(d.attack))).toEqual([false]);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a luta aberta por engano contra um objeto se desfaz quando o árbitro volta; contra gente, não', async () => {
+    for (const foe of ['Porta', 'Guarda']) {
+      const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'coisa', h_opposed_is: 'coisa' })] });
+      t.world.startCombat({ campaignId: t.id, mapTitle: 'Capela', enemies: [{ name: foe, hp: 14 }] });
+      t.act('Brida', 'Ataco a porta de novo');
+      await t.turn();
+      expect(Boolean(db.getCombat(t.id)?.active), foe).toBe(foe === 'Guarda');
+      expect(db.listStoryEvents(t.id, 50).some((e) => e.metadata?.card === 'fight')).toBe(false);
+      if (foe === 'Porta') expect(t.pending().map((d) => Boolean(d.attack))).toEqual([false]);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('o golpe atrasado não reabre a luta que acabou', async () => {
+    for (const judge of [() => [judged('Brida', 'ataca', { h_opposed: 'Guarda da Ponte 2' })], undefined])
+      for (const tool of [undefined, ['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda da Ponte 2' }]] as Array<Tool | undefined>) {
+        const t = table({ judge, rules: () => (tool ? [tool] : []), brief: () => ({ beats: [{ cause: 'Guarda da Ponte 1', text: 'O guarda cai.' }] }) });
+        t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda da Ponte 1', hp: 1 }, { name: 'Guarda da Ponte 2', hp: 1 }] });
+        const map = db.getTacticalMap(t.id)!;
+        db.saveTacticalMap(t.id, { ...map, tokens: map.tokens.map((x) => (x.characterId ? x : { ...x, hpCurrent: 0 })) });
+        t.act('Brida', 'Ataco Guarda da Ponte 2 com a minha arma!');
+        t.world.closeWonFight(t.id);
+        await t.turn();
+        expect(Boolean(db.getCombat(t.id)?.active)).toBe(false);
+        expect(t.foes().map((f) => f.name)).toEqual(['Guarda da Ponte 1', 'Guarda da Ponte 2']);
+        expect(t.pending()).toEqual([]);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('convencer alguém não abre um dado que fere; escalar, sim', async () => {
+    for (const [attribute, hurts] of [['CAR', false], ['FOR', true]] as const) {
+      const t = table({
+        judge: () => [judged('Brida', 'faz', { h_opposed: 'Iracema', h_opposed_is: 'pessoa_ou_criatura', d_harm: hurts ? 'moderate' : 'none' })],
+        rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Tentar', dc: 13, attribute, failHarm: 'moderate', onFailure: [{ who: 'Brida', what: 'hp', change: 'lose', intensity: 'moderate' }] }]],
+      });
+      t.act('Brida', 'Tento de novo com Iracema');
+      await t.turn();
+      expect((t.pending()[0].stakes?.failure ?? []).length > 0, attribute).toBe(hurts);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+});

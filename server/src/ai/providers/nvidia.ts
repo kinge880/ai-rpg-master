@@ -91,11 +91,11 @@ export class RotatingNvidiaProvider implements AIProvider {
               new Date(a.cooldownUntil || 0).getTime() - new Date(b.cooldownUntil || 0).getTime()
           );
 
-    // Revezamento entre as chaves livres. Com todas de castigo, só as duas que esperam há mais tempo: bater em todas de novo gera mais recusas.
-    const startIdx = healthy.length > 0 ? this.cursor % pool.length : 0;
+    // Round-robin start offset
+    const startIdx = this.cursor % pool.length;
     this.cursor = (this.cursor + 1) % pool.length;
     const ordered = [...pool.slice(startIdx), ...pool.slice(0, startIdx)];
-    const maxAttempts = Math.min(ordered.length, healthy.length > 0 ? 6 : 2);
+    const maxAttempts = Math.min(ordered.length, 6);
 
     const model = normalizeNvidiaModelId(params.model || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     const configuredBase = this.db.getInternalAIConfig().nvidiaBaseUrl || this.baseUrl;

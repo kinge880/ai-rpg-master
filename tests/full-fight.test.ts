@@ -2342,3 +2342,40 @@ describe('Onde cada um está', () => {
     expect(t.told.at(-1)).not.toContain('Você desce');
   });
 });
+
+describe('Magia e sussurro', () => {
+  const mage = (t: ReturnType<typeof table>) => {
+    const made = createCharacterFromInput({ campaignId: t.id, playerId: t.players.Brida, name: 'Brida', archetypeId: 'mystic', race: 'Humano' });
+    db.saveCharacter({ ...t.hero('Brida'), abilities: made.abilities, peMax: 10, peCurrent: 10 });
+  };
+  const use = (abilityName: string): Tool => ['use_ability', { characterName: 'Brida', abilityName }];
+  it('só gasta energia a magia que o jogador chamou, e a de antes não é cobrada de novo', async () => {
+    let rules: Tool[] = [use('Escudo Mágico'), use('Premonição & Telepatia')];
+    const t = table({ rules: () => rules });
+    mage(t);
+    t.act('Brida', 'Uso Escudo Mágico');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    rules = [...rules, ['apply_consequences', { cause: 'Brida mantém o Escudo Mágico', effects: [{ who: 'Brida', what: 'pe', change: 'lose', intensity: 'minor' }] }]];
+    rules = [rules[0], rules[2]];
+    t.act('Brida', 'Descer a escada');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    rules = [use('Mísseis Mágicos'), use('Escudo Mágico')];
+    t.act('Brida', 'lanço misseis magicos na pareded');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(6);
+  });
+  it('o sussurro não conta segredo que o Mestre não liberou', async () => {
+    let brief: Row = {};
+    const t = table({ rules: () => [['send_whisper', { targetCharacterName: 'Brida', message: 'O faroleiro Anselmo afundou o navio por ordem da guilda.' }]], brief: () => brief });
+    const heard = () => db.listStoryEvents(t.id, 30).filter((e) => e.type === 'whisper').length;
+    t.act('Brida', 'escuto as vozes');
+    await t.turn();
+    expect(heard()).toBe(0);
+    brief = { reveals: [{ earnedBy: 'Brida', how: 'Leu o diário do faroleiro', secret: 'O faroleiro Anselmo afundou o navio por ordem da guilda.' }] };
+    t.act('Brida', 'leio o diário do faroleiro');
+    await t.turn();
+    expect(heard()).toBe(1);
+  });
+});

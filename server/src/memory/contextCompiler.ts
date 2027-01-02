@@ -1,4 +1,4 @@
-import { pathLines } from '../world/storyPath.js';
+import { chapterMemories, pathLines } from '../world/storyPath.js';
 import { autoPlayedLines } from '../play/autoTurn.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -192,8 +192,9 @@ export function compileGMContext(
   const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience, spoken);
   const asked = spoken.join(' ') || ftsSourceText;
   // Os três últimos resumos contam o presente. Dos mais antigos, entram os que falam do que foi dito agora.
+  const chapters = chapterMemories(secrets.narrativePlan, asked);
   const older = allSummaries.slice(0, -3).map((s) => ({ s, near: closeness(asked, s.summary) })).filter((x) => x.near > 0).sort((a, b) => b.near - a.near).slice(0, 2).map((x) => x.s);
-  const summaries = [...allSummaries.slice(0, -3).filter((s) => older.includes(s)), ...allSummaries.slice(-3)];
+  const summaries = [...allSummaries.slice(0, -3).filter((s) => older.includes(s)), ...allSummaries.slice(-3).filter((s) => !chapters.covers(s.createdAt))];
   // Na luta ninguém pergunta pelo passado, e o pedido fica menor.
   const recalls = spoken.length > 0 && !combat?.active && campaign.phase === 'active';
   const close = recalls ? onSubject(retrieval.askedEvents, asked) : [];
@@ -326,6 +327,7 @@ export function compileGMContext(
     }
   }
 
+  if (chapters.lines.length > 0) tier2Lines.push('=== CAPÍTULOS JÁ VIVIDOS ===', ...chapters.lines);
   if (summaries.length > 0) {
     tier2Lines.push('=== RESUMOS COMPACTADOS ===');
     for (const s of summaries) tier2Lines.push(`- ${s.summary}`);
@@ -485,7 +487,8 @@ export function compileGMContext(
       ...retrieval.askedEvents.filter((e) => e.visibility !== 'gm_only').slice(0, 4).map((e) => `${e.actorName ?? 'Mestre'}: ${excerpt(e.content, asked, 260)}`),
       ...retrieval.memories.filter((m) => !m.validTo && m.visibility !== 'gm_only').map((m) => `${m.status === 'confirmed' ? '' : 'Não confirmado: '}${m.content}`),
       ...retrieval.historicalEvents.filter((e) => e.visibility !== 'gm_only' && !retrieval.askedEvents.slice(0, 4).includes(e)).map((e) => `${e.actorName ?? 'Mestre'}: ${excerpt(e.content, asked, 260)}`),
-      ...summaries.slice(-1).map((s) => s.summary),
+      ...chapters.near,
+      ...allSummaries.slice(-1).map((s) => s.summary),
     ].slice(0, 10),
     recent: recentEvents
       .map((ev, i) => ({ ev, message: formattedRecent[i] }))

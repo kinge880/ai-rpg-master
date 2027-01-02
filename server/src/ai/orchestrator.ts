@@ -13,12 +13,12 @@ import { readChange } from '../engine/consequences.js';
 import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
-import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
+import { CHAPTER_SYSTEM_PROMPT, NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
 import { isTold, readTries, storyTries, toldLines, tryFields, type StoryOutcome } from './storyWeight.js';
 import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, DIRECT_STORY, withPrices, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
-import { applyPathAnswer, pathBrief, pathQuestion, pathSchema, sceneHappened } from '../world/storyPath.js';
+import { applyPathAnswer, rememberChapter, unwrittenChapter, pathBrief, pathQuestion, pathSchema, sceneHappened } from '../world/storyPath.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
 import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
@@ -2545,7 +2545,11 @@ export class AIOrchestrator {
           toolExecutions.push({ toolName: name, args, authorized: !done.failed, executed: !spoiler, committed: !done.failed, output: done.output });
         }
         const told_ = res.toolCalls.find((t) => t.name === BACKSTAGE_TOOL_NAME)?.arguments;
-        if (question && told_) changed = applyPathAnswer(this.db, this.world, campaignId, told_, { question, narration: cleanNarration, mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 }) || changed;
+        const closing = Boolean(question && told_) && applyPathAnswer(this.db, this.world, campaignId, told_!, { question: question!, narration: cleanNarration, mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 });
+        if (closing) {
+          changed = true;
+          void this.summarizeChapter(campaignId).catch(() => {});
+        }
       };
       const { ms: spent } = trace;
       let changed = false;
@@ -2578,7 +2582,8 @@ export class AIOrchestrator {
 
     // Resume em segundo plano quando 12 ou mais eventos públicos ainda não foram resumidos
     if (!isPrivateDelivery && this.db.countPublicEventsSinceSummary(campaignId) >= 12) {
-      this.summarizeRecentEvents(campaignId).catch(() => {});
+      // Um capítulo que o provedor não deixou resumir na hora tenta de novo aqui, no lugar do resumo comum.
+      (unwrittenChapter(this.db, campaignId) ? this.summarizeChapter(campaignId).then((done) => (done ? undefined : this.summarizeRecentEvents(campaignId))) : this.summarizeRecentEvents(campaignId)).catch(() => {});
     }
 
     return { narrationEvent, toolsExecuted };
@@ -2656,49 +2661,53 @@ export class AIOrchestrator {
   }
 
   public async summarizeRecentEvents(campaignId: string): Promise<void> {
+    // Tudo o que veio depois do último resumo: com muitos dados e avisos no meio, uma janela fixa deixava cenas sem resumo nenhum.
+    const { last, recent } = this.unsummarized(campaignId);
+    if (recent.length < 4) return;
+    const summary = await this.writeSummary(
+      campaignId,
+      SUMMARIZER_SYSTEM_PROMPT,
+      `${last ? `ATÉ AQUI, só para você entender quem é quem. Não repita:\n${last.summary}\n\nEVENTOS A RESUMIR:\n` : ''}${eventLines(recent)}`
+    );
+    const upTo = recent[recent.length - 1].id;
+    // A mesa pode ter trocado de história ou voltado a rodada enquanto o resumo era escrito.
+    if (summary && this.db.listStoryEvents(campaignId, 200).some((e) => e.id === upTo)) this.db.addMemorySummary(campaignId, summary, upTo);
+  }
+
+  /** O capítulo encerrado vira uma lembrança só, feita dos resumos dele e das cenas que ainda não tinham resumo. */
+  public async summarizeChapter(campaignId: string): Promise<boolean> {
+    const chapter = unwrittenChapter(this.db, campaignId);
+    if (!chapter) return false;
+    const parts = this.db.listMemorySummaries(campaignId, 200).filter((s) => s.createdAt >= chapter.since && s.createdAt <= chapter.endedAt);
+    const scenes = this.unsummarized(campaignId).recent.filter((e) => e.createdAt >= chapter.since && e.createdAt <= chapter.endedAt);
+    const text = [...parts.map((s) => s.summary), eventLines(scenes)].filter(Boolean).join('\n');
+    if (!text) return false;
+    const summary = await this.writeSummary(campaignId, CHAPTER_SYSTEM_PROMPT, `CAPÍTULO: ${chapter.title}\n\n${text}`);
+    return Boolean(summary) && rememberChapter(this.db, campaignId, chapter.endedAt, summary!);
+  }
+
+  /** Os eventos públicos que o último resumo não leu. O que aconteceu enquanto ele era escrito não está nele. */
+  private unsummarized(campaignId: string) {
+    const last = this.db.listMemorySummaries(campaignId, 1)[0];
+    const story = this.db.listStoryEvents(campaignId, 200);
+    const read = story.findIndex((e) => e.id === last?.upToEventId);
+    return { last, recent: story.slice(read + 1).filter((e) => e.visibility === 'public' && (read >= 0 || !last || e.createdAt > last.createdAt)).slice(-60) };
+  }
+
+  /** Sem resposta do provedor, fica para a próxima. */
+  private async writeSummary(campaignId: string, system: string, content: string): Promise<string | undefined> {
     const cfg = this.db.getInternalAIConfig();
     const { provider, providerName } = this.resolveProvider();
     const model = cfg.fastModel || cfg.masterModel || 'gemini-3.5-flash-lite';
-    // Tudo o que veio depois do último resumo: com muitos dados e avisos no meio, uma janela fixa deixava cenas sem resumo nenhum.
-    const last = this.db.listMemorySummaries(campaignId, 1)[0];
-    const story = this.db.listStoryEvents(campaignId, 200);
-    // O que aconteceu enquanto o último resumo era escrito não está nele: a conta parte do último evento que ele leu.
-    const read = story.findIndex((e) => e.id === last?.upToEventId);
-    const recent = story.slice(read + 1).filter((e) => e.visibility === 'public' && (read >= 0 || !last || e.createdAt > last.createdAt)).slice(-60);
-    if (recent.length < 4) return;
-
     const started = Date.now();
     try {
-      const res = await provider.generate({
-        model,
-        messages: [
-          { role: 'system', content: SUMMARIZER_SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: `${last ? `ATÉ AQUI, só para você entender quem é quem. Não repita:\n${last.summary}\n\nEVENTOS A RESUMIR:\n` : ''}${recent.map((e) => `[${e.actorName || e.type}]: ${e.content}`).join('\n')}`,
-          },
-        ],
-        temperature: 0.3,
-        signal: AbortSignal.timeout(60_000),
-      });
-
-      this.db.logAIUsage({
-        campaignId,
-        provider: providerName,
-        model,
-        role: 'fast',
-        inputTokens: res.inputTokens,
-        outputTokens: res.outputTokens,
-        latencyMs: Date.now() - started,
-      });
-
-      // A mesa pode ter trocado de história ou voltado a rodada enquanto o resumo era escrito.
-      const still = this.db.listStoryEvents(campaignId, 200).some((e) => e.id === recent[recent.length - 1].id);
-      if (res.text.trim() && still) {
-        this.db.addMemorySummary(campaignId, res.text.trim(), recent[recent.length - 1]?.id);
-      }
+      const res = await provider.generate({ model, messages: [{ role: 'system', content: system }, { role: 'user', content }], temperature: 0.3, signal: AbortSignal.timeout(60_000) });
+      this.db.logAIUsage({ campaignId, provider: providerName, model, role: 'fast', inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: Date.now() - started });
+      return res.text.trim() || undefined;
     } catch {
-      // Non-critical background task
+      return undefined;
     }
   }
 }
+
+const eventLines = (events: GameEvent[]): string => events.map((e) => `[${e.actorName || e.type}]: ${e.content}`).join('\n');

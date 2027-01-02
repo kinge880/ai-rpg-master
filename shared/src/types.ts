@@ -262,7 +262,7 @@ export interface StoryChapter {
 /** O caminho da história, escrito pela IA e conferido pelo servidor. */
 export interface StoryPath {
   chapter?: StoryChapter;
-  past: Array<{ number: number; title: string; changes: string[]; since: string; endedAt: string }>;
+  past: Array<{ number: number; title: string; changes: string[]; since: string; endedAt: string; /** O que a mesa viveu nele. A primeira frase vale sozinha. */ summary?: string }>;
   /** Cenas jogadas fora de luta, e em qual delas o último passo foi dado. */
   scenes: number;
   lastStep: number;

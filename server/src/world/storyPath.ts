@@ -1,6 +1,7 @@
 import type { NarrativePlan, PlayMode, StoryChapter, StoryMilestone, StoryPath, StoryStep, StoryStepKind } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
-import { closeness, contentStems, contentWords } from '../ai/lexicon.js';
+import { closeness, contentStems, contentWords, excerpt } from '../ai/lexicon.js';
+import { isTold } from '../ai/storyWeight.js';
 import { isGrounded } from '../ai/sceneFacts.js';
 import { findByName, normalizeText } from '../engine/transactions.js';
 import { nodeAt, placesKnown, readWhereabouts, samePlace } from './whereabouts.js';
@@ -258,8 +259,9 @@ export function applyPathAnswer(
   const chapter = path.chapter;
   let closed = false;
   if (chapter) {
+    // No modo história, o trecho que o jogador conta também já aconteceu.
     const story = [
-      ...db.listStoryEvents(campaignId, 200).filter((e) => e.type === 'narration' && e.visibility === 'public' && e.createdAt >= chapter.since).map((e) => e.content),
+      ...db.listStoryEvents(campaignId, 200).filter((e) => (e.type === 'narration' || (scene.mode === 'story' && e.type === 'player_action' && isTold(e.content))) && e.visibility === 'public' && e.createdAt >= chapter.since).map((e) => e.content),
       scene.narration,
     ].join('\n');
     for (const a of (Array.isArray(answer.b_steps) ? answer.b_steps : []) as Array<Record<string, unknown> | null>) {
@@ -320,4 +322,43 @@ export function pathLines(plan: NarrativePlan, fighting: boolean): string[] {
     if (age >= FORGOTTEN_AFTER && age % FORGOTTEN_AFTER < 2) lines.push(`Esquecido há ${age} cenas: "${text}". Se couber nesta cena, o assunto volta por alguém ou algum sinal.`);
   }
   return lines;
+}
+
+const MAX_PAST_SHOWN = 12;
+
+/** O capítulo encerrado que ainda não virou memória. */
+export const unwrittenChapter = (db: GameDatabase, campaignId: string) => {
+  const last = read(db, campaignId).past.at(-1);
+  return last && !last.summary ? last : undefined;
+};
+
+/** Guarda o resumo do capítulo, se a mesa não voltou a rodada enquanto ele era escrito. */
+export function rememberChapter(db: GameDatabase, campaignId: string, endedAt: string, summary: string): boolean {
+  const path = read(db, campaignId);
+  const chapter = path.past.find((p) => p.endedAt === endedAt);
+  if (!chapter) return false;
+  chapter.summary = summary.replace(/\s+/g, ' ').trim().slice(0, 1600);
+  save(db, campaignId, path);
+  return true;
+}
+
+/**
+ * O que já se viveu, do mais antigo ao mais novo. O último capítulo vai inteiro, e um antigo também quando se fala dele;
+ * dos outros, uma frase. Assim a memória cobre a história toda sem crescer com ela.
+ */
+export function chapterMemories(plan: NarrativePlan, asked: string): { lines: string[]; near: string[]; covers: (createdAt: string) => boolean } {
+  const written = (plan.path?.past ?? []).flatMap((p) => (p.summary ? [{ ...p, summary: p.summary }] : []));
+  const near = written
+    .slice(0, -1)
+    .map((p) => ({ p, hits: closeness(asked, p.summary) }))
+    .filter((x) => x.hits > 0)
+    .sort((a, b) => b.hits - a.hits)
+    .slice(0, 2)
+    .map((x) => x.p);
+  return {
+    lines: written.slice(-MAX_PAST_SHOWN).concat(near.filter((p) => !written.slice(-MAX_PAST_SHOWN).includes(p))).sort((a, b) => a.number - b.number)
+      .map((p) => `- Capítulo ${p.number}, "${p.title}": ${p === written.at(-1) || near.includes(p) ? p.summary : p.summary.match(/^.+?[.!?](?=\s|$)/)?.[0].slice(0, 260) ?? p.summary.slice(0, 260)}`),
+    near: near.map((p) => excerpt(p.summary, asked, 260)),
+    covers: (createdAt) => written.some((p) => createdAt >= p.since && createdAt <= p.endedAt),
+  };
 }

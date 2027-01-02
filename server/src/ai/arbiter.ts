@@ -66,6 +66,8 @@ export interface Ruling {
   thing?: boolean;
   /** Alguém resiste: o resultado é do dado. */
   opposed?: string;
+  /** Só examina ou procura. */
+  seeks?: boolean;
   /** Vai a outro lugar. */
   goes?: boolean;
   /** É um golpe, mesmo que contra uma coisa. */
@@ -215,6 +217,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       thing,
       canFail,
       opposed: opponent(r) ?? ((canFail && bodily && kindOf(r) === 'faz') || (thing && r.b_kind === 'ataca') ? 'obstáculo' : undefined),
+      seeks: r.b_kind === 'procura',
       goes: r.b_kind === 'vai',
       strikes: r.b_kind === 'ataca',
       attacks: target,

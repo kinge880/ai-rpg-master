@@ -2454,6 +2454,27 @@ describe('Onde cada um está', () => {
     expect(t.told.at(-1)).toContain('em ordem:\n- Brida: lanço a espada na parede');
   });
 
+  it('o título do capítulo não faz outro lugar: a volta ao cais reencontra quem ficou', async () => {
+    let brief: Row = { a_place: 'Farol de Sal-Gema', npcs: [{ name: 'Iracema', cause: 'mundo', reaction: 'Iracema fica olhando do cais.', says: '' }] };
+    let judge = [judged('Brida', 'vai', { k_can_fail: false })];
+    const t = table({ brief: () => brief, judge: () => judge, story: () => 'Iracema segura a lanterna ao lado de Brida.' });
+    db.updateCampaignMeta(t.id, { currentScene: 'Capítulo I · O Cais de Sal-Gema' });
+    npc(t, 'Iracema', 'Cais');
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Iracema segura a lanterna no cais.' });
+    t.act('Brida', 'Sigo sozinha até a porta do farol');
+    await t.turn();
+    expect(db.getWhereabouts(t.id)).toMatchObject({ place: 'Farol de Sal-Gema', away: { Iracema: 'O Cais de Sal-Gema' } });
+    brief = { a_place: 'LUGAR NOVO', a_new_place: 'Cais de Sal-Gema' };
+    t.act('Brida', 'Volto ao cais');
+    await t.turn();
+    expect(db.getWhereabouts(t.id)).toMatchObject({ place: 'O Cais de Sal-Gema', here: ['Iracema'], away: {} });
+    brief = { a_place: 'Farol de Sal-Gema' };
+    judge = [judged('Brida', 'procura')];
+    t.act('Brida', 'examino as marcas na madeira');
+    await t.turn();
+    expect(db.getWhereabouts(t.id)!.place).toBe('O Cais de Sal-Gema');
+  });
+
   it('o dado segura o passo, e o caminho que se abriu não se perde', async () => {
     let brief: Row = { a_place: 'Portaria de Tuco' };
     let rules: Tool[] = [['request_roll', { targetCharacterName: 'Brida', reason: 'Passar pelo vão', attribute: 'DES', dc: 12 }]];
@@ -2514,6 +2535,58 @@ describe('Magia e sussurro', () => {
     t.act('Brida', 'Para que serve o Escudo Mágico?');
     await t.turn();
     expect(t.hero('Brida').peCurrent).toBe(8);
+  });
+  const pe = (amount?: number): Row => ({ who: 'Brida', what: 'pe', change: 'lose', ...(amount ? { amount } : { intensity: 'minor' }) });
+  const wall = judged('Brida', 'ataca', { h_opposed: 'parede', h_opposed_is: 'coisa' });
+  const cases: Array<[string, string, Row[] | undefined, Tool[]]> = [
+    ['o Mestre cobra à parte', 'Uso Escudo Mágico', [judged('Brida', 'faz', { k_can_fail: false })], [['apply_consequences', { cause: 'Brida conjura', effects: [pe(2)] }]]],
+    ['o Mestre cobra à parte e usa', 'Uso Escudo Mágico', [judged('Brida', 'faz', { k_can_fail: false })], [['apply_consequences', { cause: 'Brida conjura', effects: [pe(2)] }], use('Escudo Mágico'), use('Escudo Mágico')]],
+    ['o Mestre cobra sem dizer quanto', 'lanço misseis magicos na pareded', [wall], [['apply_consequences', { cause: 'Mísseis', effects: [pe()] }]]],
+    ['sem o árbitro', 'Uso Escudo Mágico', undefined, [['apply_consequences', { cause: 'Brida conjura', effects: [pe(3)] }]]],
+    ['pela ficha', 'Uso Escudo Mágico', [judged('Brida', 'faz', { k_can_fail: false })], [['update_character', { characterName: 'Brida', peDelta: -3 }]]],
+    ['só um pedaço do nome', 'ergo meu escudo brilhante', [judged('Brida', 'faz', { k_can_fail: false })], [['apply_consequences', { cause: 'Brida conjura', effects: [pe(1)] }]]],
+  ];
+  it.each(cases)('a magia custa o preço da ficha, uma vez só: %s', async (_name, said, judge, rules) => {
+    const t = table({ rules: () => rules, judge: judge && (() => judge) });
+    mage(t);
+    t.act('Brida', said);
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').peCurrent).toBe(8);
+  });
+  it('a magia que espera o dado é cobrada ao ser lançada, e a cena do resultado não cobra de novo', async () => {
+    let rules: Tool[] = [['request_roll', { targetCharacterName: 'Brida', reason: 'Romper a parede', attribute: 'INT', dc: 10 }]];
+    const t = table({ rules: () => rules, judge: () => [wall] });
+    mage(t);
+    t.act('Brida', 'lanço misseis magicos na pareded');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    t.world.executePlayerRoll({ campaignId: t.id, playerId: t.players.Brida, requestId: t.pending()[0].id });
+    rules = [['apply_consequences', { cause: 'A parede racha', effects: [pe(2)] }]];
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+  });
+  it('esforço que não é magia, e energia que outro arranca, continuam valendo', async () => {
+    let rules: Tool[] = [['apply_consequences', { cause: 'Corrida longa', effects: [pe(1)] }]];
+    const t = table({ rules: () => rules, judge: () => [judged('Brida', 'faz', { k_can_fail: false })] });
+    mage(t);
+    t.act('Brida', 'corro até a praia');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(9);
+    rules = [['apply_consequences', { cause: 'A névoa suga as forças', effects: [{ ...pe(2), by: 'Névoa' }] }]];
+    t.act('Brida', 'olho a névoa');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(7);
+  });
+  it('queda que pode não acontecer abre o dado, e só fere se ele falhar', async () => {
+    const t = table({ judge: () => [judged('Brida', 'vai', { e_fall_meters: 3, i_attribute: 'DES', j_difficulty: 13 })], rules: () => [['apply_consequences', { cause: 'Brida escorrega', effects: [{ who: 'Brida', what: 'hp', change: 'lose', fallMeters: 3 }] }]] });
+    const before = t.hero('Brida').hpCurrent;
+    t.act('Brida', 'Desço a escada escura');
+    await t.turn();
+    expect(t.hero('Brida').hpCurrent).toBe(before);
+    expect(t.hero('Brida').conditions).toEqual([]);
+    expect(t.pending()).toHaveLength(1);
+    expect(JSON.stringify(t.pending()[0].stakes?.failure)).toContain('fallMeters');
   });
   it('promessa: cada uma é perguntada, e só fecha com quem prometeu fazendo', () => {
     db = new GameDatabase(':memory:');

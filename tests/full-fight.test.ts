@@ -2178,6 +2178,34 @@ describe('Vigésima primeira medição na mesa de verdade', () => {
     expect(count(t, 'Teodoro', 'Adagas Gêmeas')).toBe(1);
   });
 
+  it('cada adaga do par, com o lado entre parênteses, também é a arma em uso', async () => {
+    const t = table({
+      judge: () => [judged('Teodoro', 'ataca', { h_opposed: 'a porta', h_opposed_is: 'coisa' })],
+      rules: () => give('Teodoro ataca a porta', item('Teodoro', 'lose', 'Adaga Gêmea (esquerda)'), item('Teodoro', 'lose', 'Adaga Gêmea (direita)')),
+    });
+    daggers(t);
+    daggers(t);
+    t.act('Teodoro', 'Ataco a porta trancada da capela com as minhas adagas');
+    await play(t);
+    expect(count(t, 'Teodoro', 'Adagas Gêmeas')).toBe(2);
+  });
+
+  it('o árbitro que chega logo depois do Mestre, ou só depois da cena, não deixa a espada largada virar oferta', async () => {
+    for (const judgeMs of [3200, 6500]) {
+      const t = table({
+        judgeMs,
+        reply: 'recusada',
+        judge: () => [judged('Brida', 'faz', { g_item_lost: 'Espada Longa', g_item_to: 'chão do cais', g_item_to_is: 'lugar' })],
+        rules: () => give('Brida larga a espada no píer', item('Brida', 'lose', 'Espada Longa')),
+      });
+      t.act('Brida', 'Largo minha Espada Longa no chão do cais e sigo sem ela');
+      await play(t);
+      expect(count(t, 'Brida', 'Espada Longa'), String(judgeMs)).toBe(0);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  }, 30000);
+
   it('quem golpeia não guarda o que quebrou, não se fere sem dado, nem fica com a arma do colega', async () => {
     const t = table({
       judge: () => [judged('Brida', 'ataca', { h_opposed: 'a porta', h_opposed_is: 'coisa' })],

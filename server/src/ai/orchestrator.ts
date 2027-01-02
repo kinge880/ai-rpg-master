@@ -1075,7 +1075,9 @@ export class AIOrchestrator {
       }
       if (name === 'apply_consequences' && Array.isArray(args.effects)) {
         // O mesmo sentido para todas as regras daqui em diante. "Continua com as adagas" não muda nada.
-        const real = effectsOf(args).flatMap((e) => (e && readChange(e) ? [{ ...e, change: readChange(e) }] : []));
+        // "Espada Longa (cravada no guarda)" é a mesma espada: o estado do objeto não faz parte do nome.
+        const plain = (e: Record<string, unknown>) => (e.what === 'item' && /\S\s*\(.*\)\s*$/.test(String(e.name ?? '')) ? { name: String(e.name).replace(/\s*\(.*\)\s*$/, '') } : {});
+        const real = effectsOf(args).flatMap((e) => (e && readChange(e) ? [{ ...e, change: readChange(e), ...plain(e) }] : []));
         if (real.length === 0 && args.effects.length > 0) return undefined;
         args = { ...args, effects: real };
       }
@@ -1128,8 +1130,6 @@ export class AIOrchestrator {
       for (const e of effectsOf(args)) if (isLoss(e) && e.what === 'item' && !((heroOf(e.to) || knownNpc(e.to)) && cited(e.who, e.name)) && (await keepsGear(e.who, e.name))) kept.add(e);
       const effects = effectsOf(args).filter((e) => !kept.has(e)).flatMap((given) => {
         // Moeda é dinheiro, mesmo anotada como objeto.
-        // "Espada Longa (cravada no guarda)" é a mesma espada: o estado do objeto não faz parte do nome.
-        if (given?.what === 'item' && /\S\s*\(.*\)\s*$/.test(String(given.name ?? ''))) given = { ...given, name: String(given.name).replace(/\s*\(.*\)\s*$/, '') };
         let e = given?.what === 'item' && isMoney(String(given.name ?? '')) ? { ...given, what: 'gold', amount: Number(given.amount ?? given.quantity) || 1 } : given;
         if (isHarm(e) && !fought() && named.length === 1 && heroOf(e.who) && named[0].id !== heroOf(e.who) && heroOf(e.by) !== named[0].id) e = { ...e, who: named[0].name };
         const hero = heroOf(e?.who);
@@ -1528,6 +1528,11 @@ export class AIOrchestrator {
       if (!waitsReply(r) || held.some((h) => h.hero === heroName(r.character))) continue;
       if (toolExecutions.some((t) => t.committed && effectsOf(t.args).some((e) => isLoss(e) && heroOf(e.who) === id)) || this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && heroOf(d.targetCharacterName) === id)) continue;
       for (const effects of effectsOfRuling(r)) held.push({ hero: heroName(r.character), args: { cause: offerCause(heroName(r.character)), effects } });
+    }
+    // Sem o árbitro, a perda esperava uma resposta. Ele chegou e diz que ninguém recebeu oferta: a pessoa largou o objeto, e pronto.
+    for (const r of rulings ?? []) {
+      if (!r.itemLost || offers(r)) continue;
+      held.splice(0, held.length, ...held.filter((h) => h.hero !== heroName(r.character) || !effectsOf(h.args).some((e) => e.what === 'item' && isLoss(e))));
     }
     const offered = (rulings ?? []).filter(offers);
     if (offered.length > 0 && directed) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`Oferta de ${offered.map((r) => r.character).join(', ')}. Resposta no roteiro: ${deal || 'nenhuma'}.`] });

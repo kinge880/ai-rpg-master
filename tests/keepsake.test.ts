@@ -285,3 +285,32 @@ describe('Jogar de fora de casa', () => {
     for (const url of ['/api/admin/campaigns', '/api/%61dmin/campaigns']) expect((await app.fastify.inject({ url })).statusCode).toBe(401);
   });
 });
+
+describe('Galeria', () => {
+  it('mostra cada imagem com a cena e quem agiu, sem repetir, sem segredo, e o desfeito some', async () => {
+    const t = await table(['Ana', 'Beto']);
+    const say = (type: 'player_action' | 'narration' | 'whisper', content: string, actorName: string, secret = false) =>
+      app.db.addEvent({ campaignId: t.id, type, actorName, content, visibility: secret ? 'private' : 'public', targetPlayerId: secret ? t.seats[1].player.id : undefined });
+    const paint = (url: string) => app.db.updateCampaignMeta(t.id, { sceneImageUrl: url });
+    say('player_action', 'Abro a porta', 'Ana');
+    say('player_action', 'Roubo a chave', 'Beto', true);
+    say('narration', 'A porta cede.', 'Mestre');
+    paint('/media/porta.png');
+    say('player_action', 'Entro', 'Beto');
+    say('narration', 'O salão está vazio.', 'Mestre');
+    paint('/media/porta.png');
+    const last = say('narration', 'O teto desaba.', 'Mestre');
+    paint('/media/teto.png');
+
+    const load = async (code = t.code) => fetch(`${t.base}/api/rooms/${code}/galeria`);
+    const list = await (await load()).json();
+    expect(list).toMatchObject([
+      { image: '/media/porta.png', text: 'A porta cede.', heroes: ['Ana'] },
+      { image: '/media/teto.png', text: 'O teto desaba.', heroes: [] },
+    ]);
+    expect(JSON.stringify(list)).not.toContain('chave');
+    app.db.db.prepare('DELETE FROM events WHERE id = ?').run(last.id);
+    expect(await (await load()).json()).toHaveLength(1);
+    expect((await load('NADA')).status).toBe(404);
+  });
+});

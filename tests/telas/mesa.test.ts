@@ -240,3 +240,23 @@ it('no modo RPG ninguém conta trechos', async () => {
   await page.getByRole('button', { name: 'Falar', exact: true }).waitFor();
   expect(await page.getByRole('button', { name: 'Contar', exact: true }).count()).toBe(0);
 });
+
+it('a galeria guarda as imagens, abre a cena e passa de uma para outra', async () => {
+  const t = table();
+  for (const [name, color, text] of [['a', '#7c2d12', 'Ana acende a fogueira.'], ['b', '#1e3a8a', 'O rio sobe de repente.']]) {
+    app.db.addEvent({ campaignId: t.c.id, type: 'player_action', visibility: 'public', actorName: 'Ana', content: 'Olho em volta' });
+    app.db.addEvent({ campaignId: t.c.id, type: 'narration', visibility: 'public', actorName: 'Mestre', content: text });
+    app.db.updateCampaignMeta(t.c.id, { sceneImageUrl: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 3" width="800" height="600"><title>${name}</title><rect width="4" height="3" fill="${color}"/></svg>`)}` });
+  }
+  await play(t);
+  await page.getByRole('button', { name: /Códice/ }).click();
+  await page.getByRole('tab', { name: 'Imagens' }).click();
+  await page.getByRole('img', { name: 'O rio sobe de repente.' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('O rio sobe de repente.').waitFor();
+  await dialog.getByRole('button', { name: 'Antes' }).click();
+  await dialog.getByText('Ana acende a fogueira.').waitFor();
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await dialog.getByRole('button', { name: 'Fechar' }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

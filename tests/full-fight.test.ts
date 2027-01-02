@@ -2554,6 +2554,53 @@ describe('Magia e sussurro', () => {
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').peCurrent).toBe(8);
   });
+  /** Uma luta aberta, na vez de Brida. */
+  const battle = (t: ReturnType<typeof table>) => {
+    mage(t);
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 30, defense: 12 }] });
+    const c = db.getCombat(t.id)!;
+    db.saveCombat(t.id, { ...c, currentTurnIndex: c.initiativeOrder.findIndex((e) => e.name === 'Brida') });
+  };
+  const inFight: Array<[string, Row[] | undefined, Tool[]]> = [
+    ['o Mestre só cobra', [judged('Brida', 'faz', { k_can_fail: false })], [['apply_consequences', { cause: 'Escudo Mágico', effects: [pe(2)] }]]],
+    ['o Mestre usa', [judged('Brida', 'faz', { k_can_fail: false })], [use('Escudo Mágico')]],
+    ['o Mestre cobra, usa e junta outra magia', [judged('Brida', 'faz', { k_can_fail: false })], [['apply_consequences', { cause: 'Escudo Mágico', effects: [pe(2)] }], use('Escudo Mágico'), use('Premonição & Telepatia')]],
+    ['o Mestre esquece', [judged('Brida', 'faz', { k_can_fail: false })], []],
+    ['sem o árbitro', undefined, [['apply_consequences', { cause: 'Escudo Mágico', effects: [pe(2)] }]]],
+  ];
+  it.each(inFight)('na luta vale a mesma regra, com custo e efeito: %s', async (_name, judge, rules) => {
+    const t = table({ rules: () => rules, judge: judge && (() => judge) });
+    battle(t);
+    t.act('Brida', 'Uso Escudo Mágico');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    expect(t.hero('Brida').effects).toMatchObject([{ name: 'Escudo Mágico', reflexos: 4 }]);
+  });
+  it('na luta, magia que o jogador não pediu não sai, nem na vez do inimigo nem junto de um golpe', async () => {
+    let rules: Tool[] = [use('Escudo Mágico'), use('Premonição & Telepatia')];
+    const t = table({ rules: () => rules, judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda', h_opposed_is: 'pessoa_ou_criatura' })] });
+    battle(t);
+    await t.ai.runGMTurn(t.id, `${ENEMY_TURN} Turno do inimigo "Guarda".`);
+    expect(t.hero('Brida').peCurrent).toBe(10);
+    rules = [...rules, ['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda', abilityName: 'Mísseis Mágicos' }]];
+    t.act('Brida', 'Ataco o guarda com a espada');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(10);
+    expect(t.hero('Brida').effects ?? []).toEqual([]);
+    expect(t.pending()).toHaveLength(1);
+    expect(JSON.stringify(t.pending()[0].attack)).not.toContain('Mísseis');
+  });
+  it('proteção e golpe na mesma fala: cada magia é cobrada uma vez', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda', h_opposed_is: 'pessoa_ou_criatura' })] });
+    battle(t);
+    t.act('Brida', 'Uso Escudo Mágico e lanço Mísseis Mágicos no guarda');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    expect(JSON.stringify(t.pending()[0].attack)).toContain('Mísseis');
+    t.world.executePlayerRoll({ campaignId: t.id, playerId: t.players.Brida, requestId: t.pending()[0].id });
+    expect(t.hero('Brida').peCurrent).toBe(6);
+  });
   it('a magia que espera o dado é cobrada ao ser lançada, e a cena do resultado não cobra de novo', async () => {
     let rules: Tool[] = [['request_roll', { targetCharacterName: 'Brida', reason: 'Romper a parede', attribute: 'INT', dc: 10 }]];
     const t = table({ rules: () => rules, judge: () => [wall] });

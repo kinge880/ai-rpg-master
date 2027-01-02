@@ -2449,6 +2449,9 @@ describe('Onde cada um está', () => {
     await t.turn();
     expect(db.getCampaignById(t.id)!.currentScene).toBe('Portaria de Tuco');
     expect(t.told.at(-1)).not.toContain('volta ao topo');
+    // Sem isto, o caminho de volta ficava anotado e o grupo subia assim que o dado saísse.
+    expect(db.getWhereabouts(t.id)!.heading).toBeUndefined();
+    expect(t.told.at(-1)).toContain('em ordem:\n- Brida: lanço a espada na parede');
   });
 
   it('o dado segura o passo, e o caminho que se abriu não se perde', async () => {

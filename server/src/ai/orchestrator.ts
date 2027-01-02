@@ -1,5 +1,5 @@
 import { autoPlayed } from '../play/autoTurn.js';
-import type { AIProviderName, GameEvent, SceneDraft } from '@rpg/shared';
+import type { AIProviderName, GameEvent, SceneDraft, WorldFact } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import type { MeaningIndex } from '../memory/meaning.js';
@@ -50,8 +50,8 @@ import {
   sinceScene,
 } from './stateLedger.js';
 import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall } from './types.js';
-import { neverSeen } from '../memory/record.js';
-import { addWorldFact, alike, factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
+import { ANSWER_FIELD, answers as answersIn, neverSeen, settleAnswers } from '../memory/record.js';
+import { addWorldFact, alike, dropRetold, factsAtStake, factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import { LiveScene, wholeSentences } from './liveScene.js';
@@ -748,7 +748,9 @@ export class AIOrchestrator {
     /** Objetos que só existem na lembrança de cada um. */
     const unreal = new Map<string, string>();
     /** O que cada um disse que já tinha, e o que as falas desta rodada deixam para ser lembrado. */
-    let recalled: Memories = { had: new Map(), recalls: new Set(), making: new Set(), notes: [] };
+    let recalled: Memories = { had: new Map(), recalls: new Set(), making: new Set(), asks: new Set(), notes: [] };
+    /** O que a cena deve a quem perguntou sobre o passado. */
+    let owedAnswers: Array<{ who: string; line: string; adds: string[] }> = [];
     /** Quem, nesta rodada, disse que paga. */
     const spenders = new Set<string>();
     /** Inimigos que ainda lutam. */
@@ -843,7 +845,7 @@ export class AIOrchestrator {
     const heroWords = contentStems(this.db.listCharacters(campaignId).map((c) => c.name).join(' '));
     const called_ = Object.keys(where.away).filter((n) => [...contentStems(n)].some((w) => spokenNow.has(w) && !heroWords.has(w)));
     const ruleNames = turnTools.map((t) => t.name);
-    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), tryFields(tries));
+    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...tryFields(tries) });
     const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
     if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
@@ -1920,6 +1922,27 @@ export class AIOrchestrator {
         const cites = (s = '') => [...contentStems(s)].some((w) => roots.has(w));
         brief = { ...brief, beats: [...myths.map((m) => m.line), ...brief.beats.filter((b) => !cites(b))], npcs: brief.npcs.map((n) => ({ ...n, ...(cites(n.reaction) ? { reaction: 'estranha o que ouviu' } : {}), ...(cites(n.says) ? { says: '' } : {}) })), ...(cites(brief.hook) ? { hook: '' } : {}) };
       }
+      // A resposta sobre o passado também entra como acontecimento, e o servidor confere se ela chegou ao texto.
+      const past = settleAnswers({
+        answers: (brief.answers ?? []).map((a) => ({ ...a, who: heroName(a.who) })),
+        asks: recalled.asks,
+        speeches: [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n) && !waiting.includes(n) && !unreal.has(n)).map((who) => ({ who, text: speechOf(who) })),
+        facts: factsFor(this.db.getWorldFacts(campaignId), factOwnerOf(audience)),
+        known: [...known, ...compiled.record],
+        characters,
+        people: [...characters.map((c) => c.name), ...this.db.listNPCs(campaignId).map((n) => n.name)],
+      });
+      owedAnswers = past.told.filter((a) => findLeaks(a.line, secrets, known).length === 0);
+      const planned = [...brief.beats, ...brief.npcs.map((n) => n.says ?? '')].join(' ');
+      const lines = owedAnswers.filter((a) => !answersIn(planned, a.adds)).map((a) => a.line);
+      for (const b of past.blank) {
+        const claims = !recalled.asks.has(b.who) && !/\?/.test(speechOf(b.who));
+        if (claims && (recalled.making.has(b.who) || !b.about || !neverSeen(this.db, campaignId, b.about))) continue;
+        if (claims) unreal.set(b.who, b.about);
+        lines.push(claims ? `${b.who} não tem nem conhece ${b.about} de verdade: isso nunca apareceu na história. ${stranger} estranha e diz que não sabe do que se trata` : `${b.who} procura na memória e não encontra: não sabe a resposta`);
+      }
+      if (lines.length > 0) brief = { ...brief, beats: [...lines, ...brief.beats] };
+      if (past.told.length + past.blank.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [...past.told.map((a) => `Resposta do passado: ${a.line}`), ...past.blank.map((b) => `Sem registro para ${b.who}: ${b.about}`)] });
       known.push(...brief.reveals);
       trace.reveals = brief.reveals;
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
@@ -1983,6 +2006,9 @@ export class AIOrchestrator {
       if (fresh && answered(fresh) === answered(finalNarration)) finalNarration = fresh;
       // Número de ficha é da ficha.
       finalNarration = trimNarration(finalNarration, sheetTalk(finalNarration)) ?? finalNarration;
+      // Quem perguntou sai da cena com a resposta, mesmo que o narrador a tenha esquecido.
+      const missing = finalNarration.trim() ? owedAnswers.filter((a) => !answersIn(finalNarration, a.adds)) : [];
+      if (missing.length > 0) finalNarration = `${finalNarration.trimEnd()}\n\n${missing.map((a) => a.line).join(' ')}`;
       // Sem narrador, o roteiro já limpo ainda conta a cena.
       if (!finalNarration.trim()) finalNarration = [...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), brief.hook].filter(Boolean).join('\n\n');
       trace.intents = brief.intents.map((i) => ({ ...i, action: i.action ?? '', modality: i.modality ?? 'done' }));
@@ -2504,10 +2530,11 @@ export class AIOrchestrator {
           const late = await ask('lembranca', memoryRequest, 15000).then((res) => parseMemories(res, declared, this.db.listCharacters(campaignId))).catch(() => undefined);
           if (late) recalled = { ...recalled, notes: late.notes };
         }
+        const justSaid: WorldFact[] = [];
         if (stands())
           for (const n of recalled.notes.filter((n) => !openDice().some((d) => heroOf(d.targetCharacterName) === heroOf(n.who)) && !unreal.has(n.who)))
-            addWorldFact(this.db, campaignId, { kind: 'note', text: n.text, people: [n.who], playerId: factOwner });
-        const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
+            justSaid.push(...[addWorldFact(this.db, campaignId, { kind: 'note', text: n.text, people: [n.who], playerId: factOwner }) ?? []].flat());
+        const facts = factsAtStake(factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => !justSaid.some((n) => n.id === f.id)), [cleanNarration, ...roundActions.map((e) => e.content)].join(' '));
         // O caminho da história anda com o que o servidor sabe, mesmo que a IA dos bastidores não responda.
         const mode = storyMode ? 'story' : 'rpg';
         const onPath = audience.mode === 'public' && !isPrivateDelivery && this.db.getCampaignById(campaignId)?.phase === 'active';
@@ -2517,7 +2544,7 @@ export class AIOrchestrator {
           'bastidores',
           {
             model,
-            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId), path: question && pathBrief(this.db, campaignId, question, mode) }),
+            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, spoken: justSaid.map((n) => n.text), where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId), path: question && pathBrief(this.db, campaignId, question, mode) }),
             tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6), question && pathSchema(question))],
             toolChoice: BACKSTAGE_TOOL_NAME,
             temperature: 0.7,
@@ -2531,7 +2558,15 @@ export class AIOrchestrator {
         // O que foi pago nesta cena não é dívida, mesmo que o texto ainda fale no preço.
         const paid = toolExecutions.filter((t) => t.committed).flatMap((t) => effectsOf(t.args)).filter((e) => isLoss(e) && e.what === 'gold').map((e) => Number(e.amount));
         const settledNow = (f: { kind: string; text: string }) => f.kind === 'debt' && normalizeText(f.text).split(' ').some((w) => paid.includes(Number(w) || counted(w)));
-        recordWorldNews(this.db, campaignId, { ...news, facts: news.facts.filter((f) => !settledNow(f) && findLeaks(f.text, hidden, [...known, cleanNarration]).length === 0) }, factOwner);
+        // O que o próprio jogador disse à mesa não é segredo para ela, mesmo que o plano já fale disso.
+        const tableKnows = [...known, cleanNarration, ...roundActions.map((e) => e.content)];
+        const kept = news.facts.filter((f) => !settledNow(f) && findLeaks(f.text, hidden, tableKnows).length === 0);
+        // A quitação não vira dívida nova, mas a dívida que ela encerra acabou.
+        const quits = news.facts.filter(settledNow).flatMap((f) => [f.replaces ?? []].flat()).filter((id) => facts.some((f) => f.id === id && f.kind !== 'promise' && f.kind !== 'death' && !f.pinned && !f.edited));
+        recordWorldNews(this.db, campaignId, { settled: [...news.settled, ...quits], facts: kept }, factOwner);
+        dropRetold(this.db, campaignId, justSaid.map((n) => n.id), kept);
+        const numberOf = (id: string) => facts.findIndex((f) => f.id === id) + 1;
+        trace.steps.push({ stage: 'bastidores', ms: 0, notes: [...facts.map((f, i) => `${i + 1}. ${f.text}`), ...justSaid.map((n) => `Dito agora: ${n.text}`), ...news.facts.map((f) => `${kept.includes(f) ? 'Anotado' : 'Recusado'}, troca ${[f.replaces ?? []].flat().map(numberOf).join(', ') || 'nenhum'}: ${f.text}`), ...(news.settled.length + quits.length ? [`Encerrados: ${[...news.settled, ...quits].map(numberOf).join(', ')}`] : [])] });
         const secretWords = new Set(contentWords(hidden.map((h) => h.text).join(' ')));
         const searchTerms = parseSearchTerms(res, cleanNarration)?.split(' ').filter((w) => !secretWords.has(w)).join(' ');
         if (searchTerms) {

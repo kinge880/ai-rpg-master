@@ -3,6 +3,7 @@ import type { AIGenerateResult, AIToolCall, AIToolDefinition } from './types.js'
 import { normalizeText } from '../engine/transactions.js';
 import { STORY_DIRECTION, type StoryOutcome } from './storyWeight.js';
 import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
+import type { PastAnswer } from '../memory/record.js';
 import { MOVES, NEW_PLACE, mentions, type Move } from '../world/whereabouts.js';
 
 /** Liga cada acontecimento a quem o provocou: se essa pessoa ainda vai rolar um dado, ele não aconteceu. */
@@ -164,6 +165,8 @@ export interface SceneBrief {
   newPlace?: string;
   /** Quem do mundo mudou de lugar. */
   moves?: Move[];
+  /** O que o Mestre respondeu a quem perguntou sobre o passado. */
+  answers?: PastAnswer[];
   /** Heróis que estão em outro lugar. */
   apart?: Array<{ who: string; where: string }>;
   pace: 'rapido' | 'normal' | 'lento';
@@ -207,12 +210,13 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     place: text(args.a_place) || text(args.place) || undefined,
     newPlace: text(args.a_new_place) || undefined,
     moves: objects(args.a_moves).map((m) => ({ name: text(m.name), does: text(m.does), proof: text(m.proof) })).filter((m) => m.name && m.does),
+    answers: objects(args.a_answers).map((a) => ({ who: text(a.a_who), about: text(a.b_about), basis: text(a.c_basis), text: text(a.d_answer) })).filter((a) => a.who),
     ...(Array.isArray(args.a_apart) ? { apart: objects(args.a_apart).map((a) => ({ who: text(a.who), where: text(a.where) })).filter((a) => a.who && a.where) } : {}),
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
   };
   // Com um dado pedido, a cena pode não ter mais nada a contar: ela para antes dele.
   const rolls = typeof args.a_rules === 'string' ? /request_roll|resolve_attack/.test(args.a_rules) : objects(args.a_rules).some((r) => r.tool === 'request_roll' || r.tool === 'resolve_attack');
-  return brief.beats.length > 0 || brief.npcs.length > 0 || rolls ? brief : undefined;
+  return brief.beats.length > 0 || brief.npcs.length > 0 || brief.answers!.length > 0 || rolls ? brief : undefined;
 }
 
 /** Trechos { ... } completos de um texto, mesmo com chaves dentro de aspas. Um bloco cortado no meio vai até o fim. */

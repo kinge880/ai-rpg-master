@@ -20,7 +20,7 @@ export const LEDGER_NOTES_SCHEMA = {
     items: {
       type: 'object',
       properties: {
-        a_replaces: { type: 'number', description: 'Número do fato em FATOS CONHECIDOS que este corrige, atualiza ou repete, porque os dois não valem ao mesmo tempo. 0 se é outro assunto.' },
+        a_replaces: { type: 'array', items: { type: 'number' }, description: 'Números de todos os fatos em FATOS CONHECIDOS que deixam de valer com este, ou que ele repete. Vazio se é outro assunto.' },
         kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
         text: { type: 'string', description: 'Uma frase completa: quem fez, com o nome, e a palavra, o número ou o lugar exato.' },
         people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
@@ -255,7 +255,7 @@ export function parseLedgerNews(
       people: names(f.people),
       witnesses: names(f.witnesses),
       evidence: String(f.evidence ?? ''),
-      replaces: scene.facts[Number(f.a_replaces) - 1]?.id,
+      replaces: (Array.isArray(f.a_replaces) ? f.a_replaces : String(f.a_replaces ?? '').split(/\D+/)).flatMap((n) => scene.facts[Number(n) - 1]?.id ?? []),
     }))
     .filter((f) => f.kind in WORLD_FACT_LABELS && f.text && isGrounded(f.evidence, told))
     .slice(0, 3);

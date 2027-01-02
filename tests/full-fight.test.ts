@@ -23,7 +23,7 @@ beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
 
 /** Uma mesa com IA roteirizada: cada etapa responde o que o teste mandar, inclusive os erros vistos com a IA de verdade. */
-function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => Row; recallMs?: number; read?: () => Row; story?: () => string; brief?: () => Row; target?: string; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
+function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => Row; recallMs?: number; read?: () => Row; story?: () => string; brief?: () => Row; after?: () => Row; target?: string; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
   db = new GameDatabase(':memory:');
   const world = new WorldManager(db);
   const ai = new AIOrchestrator(db, world);
@@ -57,7 +57,7 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => 
       // A conferência lenta: falha dentro do prazo da cena e responde depois dela.
       if (ai_.late && req.toolChoice === 'report_narrated_changes' && reads++ % 2 === 0) throw new Error('prazo');
       if (req.toolChoice === 'report_narrated_changes') return call({ changes: [], actors: [], rolls: [], early: [], untold: [], ...ai_.read?.() });
-      if (req.toolChoice) return call({});
+      if (req.toolChoice) return call(req.toolChoice === 'update_backstage' ? ai_.after?.() ?? {} : {});
       if (!req.messages[0].content.startsWith('Você é o NARRADOR')) return { ...base, text: '[]' };
       told.push(req.messages.at(-1)!.content);
       return { ...base, text: ai_.story?.() ?? 'A areia range sob as botas de Brida e Teodoro, e o vento apaga a lanterna.' };
@@ -1682,6 +1682,54 @@ describe('Memória longa, terceira volta', () => {
     db = new GameDatabase(':memory:');
   });
 
+  const asking = { c_kind: 'pergunta_ou_lembranca', b_thing_is: 'nada', b_thing_past: 'nao_diz' };
+  it.each([
+    ['o Mestre responde e o narrador esquece', [{ a_who: 'Brida', b_about: 'senha', c_basis: 'esta_registrado', d_answer: 'A senha do portão é maré baixa' }], 'maré baixa'],
+    ['o Mestre só repete a pergunta', [{ a_who: 'Brida', b_about: 'senha', c_basis: 'esta_registrado', d_answer: 'Brida lembra a senha do portão' }], 'maré baixa'],
+    ['o Mestre inventa', [{ a_who: 'Brida', b_about: 'senha', c_basis: 'esta_registrado', d_answer: 'A senha é coruja dourada' }], 'maré baixa'],
+    ['o Mestre dá voltas', [{ a_who: 'Brida', b_about: 'senha', c_basis: 'esta_registrado', d_answer: 'Brida repassa a palavra combinada com Teodoro' }], 'maré baixa'],
+    ['o Mestre não preenche', [], 'maré baixa'],
+  ])('quem pergunta sobre o passado sai da cena com a resposta: %s', async (_n, a_answers, want) => {
+    const t = table({ recall: () => asking, brief: () => ({ a_answers, beats: [{ cause: 'Brida', text: 'Brida repassa a senha do portão em silêncio.' }] }) });
+    db.saveWorldFacts(t.id, [{ id: 'f', kind: 'note', text: 'A senha do portão do recife é maré baixa.', people: [], status: 'open', createdAt: new Date().toISOString() }]);
+    t.act('Brida', 'Qual era mesmo a senha do portão do recife?');
+    await t.turn();
+    const text = db.listStoryEvents(t.id, 20).filter((e) => e.type === 'narration').at(-1)!.content;
+    expect(t.told.at(-1)).toContain(want);
+    expect(text).toContain(want);
+    expect(text).not.toContain('coruja');
+  });
+  it('pagar encerra a dívida, sem anotar outra no lugar', async () => {
+    const t = table({
+      reply: 'aceita',
+      judge: () => [judged('Brida', 'faz', { f_gold_spent: 3 })],
+      rules: () => [['apply_consequences', { cause: 'Pagamento a Iracema', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 3 }] }]],
+      story: () => 'Brida põe três moedas na mão de Iracema, e a conta da corda acaba ali.',
+      after: () => ({ facts: [{ a_replaces: [1], kind: 'debt', text: 'Brida quitou a dívida de 3 moedas com Iracema.', people: ['Brida', 'Iracema'], witnesses: [], evidence: 'Brida põe três moedas na mão de Iracema' }] }),
+    });
+    db.saveWorldFacts(t.id, [{ id: 'f', kind: 'debt', text: 'Brida deve 3 moedas a Iracema pela corda.', people: ['Brida', 'Iracema'], status: 'open', createdAt: new Date().toISOString() }]);
+    t.act('Brida', 'Pago as três moedas que devo a Iracema');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(db.getWorldFacts(t.id)).toMatchObject([{ id: 'f', status: 'closed' }]);
+    expect(JSON.stringify(db.listTurnTraces(t.id, 1)[0].steps)).toContain('1. Brida deve 3 moedas a Iracema pela corda.');
+  });
+  it('sem registro, o herói não sabe; e o que só existe na lembrança dele não vira verdade', async () => {
+    let a_answers = [{ a_who: 'Brida', b_about: 'rei do norte', c_basis: 'nao_esta_registrado', d_answer: '' }];
+    const t = table({ recall: () => asking, brief: () => ({ a_answers }) });
+    t.act('Brida', 'Como se chamava o rei do norte?');
+    await t.turn();
+    expect(t.told.at(-1)).toContain('Brida procura na memória e não encontra');
+    a_answers = [{ a_who: 'Brida', b_about: 'anel', c_basis: 'nao_esta_registrado', d_answer: '' }];
+    t.act('Brida', 'Mostro o anel que Iracema me deu');
+    await t.turn();
+    expect(t.told.at(-1)).toMatch(/Brida não tem nem conhece anel de verdade|não encontra/);
+    // O que está registrado não é negado, mesmo que o Mestre diga que não sabe.
+    db.saveWorldFacts(t.id, [{ id: 'f', kind: 'note', text: 'Iracema deu um anel de prata a Brida no cais velho.', people: ['Brida'], status: 'open', createdAt: new Date().toISOString() }]);
+    t.act('Brida', 'Mostro o anel que Iracema me deu');
+    await t.turn();
+    expect(t.told.at(-1)).not.toMatch(/não tem nem conhece/);
+  });
   it('pergunta não vira fato, e a leitura que demora não segura a cena mas ainda guarda', async () => {
     const t = table({ recall: () => ({ c_to_remember: 'Brida pergunta quem foi a última pessoa a subir no farol' }) });
     t.act('Brida', 'Quem foi a última pessoa a subir no farol?');

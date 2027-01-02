@@ -57,7 +57,7 @@ export const backstageTool = (isPrivate: boolean, promises: number[] = [], path:
   },
 });
 
-export function backstageMessages(context: AIMessage[], scene: { narration: string; results: string[]; facts: WorldFact[]; where?: Whereabouts; path?: string[] }): AIMessage[] {
+export function backstageMessages(context: AIMessage[], scene: { narration: string; results: string[]; facts: WorldFact[]; /** O que os jogadores acabaram de contar, palavra por palavra. */ spoken?: string[]; where?: Whereabouts; path?: string[] }): AIMessage[] {
   return [
     ...context,
     { role: 'assistant', content: scene.narration },
@@ -68,6 +68,7 @@ export function backstageMessages(context: AIMessage[], scene: { narration: stri
         ...(scene.where?.place ? [`ONDE CADA UM ESTÁ AGORA, depois da cena: os heróis em ${scene.where.place}${Object.entries(scene.where.away).map(([who, at]) => `; ${who} em ${at}`).join('')}. O mapa, o clima e o lugar de cada pessoa seguem isto, e não o começo da conversa.`] : []),
         ...(scene.results.length ? [`Resultados oficiais:\n${scene.results.map((r) => `- ${r}`).join('\n')}`] : []),
         ...(scene.facts.length ? [`FATOS CONHECIDOS:\n${scene.facts.map((f, i) => `${i + 1}. ${f.text}`).join('\n')}`] : []),
+        ...(scene.spoken?.length ? [`DITO AGORA PELOS JOGADORES, para anotar em facts com a_replaces do que isto muda:\n${scene.spoken.map((s) => `- ${s}`).join('\n')}`] : []),
         ...(scene.path ?? []),
         'Em facts, anote promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret), boato contado (rumor) e, em note, qualquer outra coisa exata que os jogadores podem perguntar ou usar muitas cenas depois: o que foi combinado, guardado, marcado, confiado ou confessado. Não anote intenção, pergunta, lembrança sem registro, nem o que já está em FATOS CONHECIDOS.',
         'scene e journal aparecem para os jogadores: não conte segredos neles.',

@@ -83,7 +83,7 @@ try {
     await gen.warmUpComfy({ ...cfg, comfyuiCheckpoint: model });
     for (const s of scenes) {
       const swap = (r) => ({ ...r, url: portraits[model][portraits[models[0]].indexOf(r.url)] });
-      const r = await timed(() => gen.generateSceneImage(s.prompt, { ...cfg, comfyuiCheckpoint: model }, { style, references: (s.references ?? []).map(swap) }));
+      const r = await timed(() => gen.generateSceneImage(s.prompt, { ...cfg, comfyuiCheckpoint: model }, { style, brief: s.brief, references: (s.references ?? []).map(swap) }));
       s.imagens.push({ model, url: r.value, ms: r.ms });
       console.log(`Cena ${s.cena} · ${model} · leitura ${s.leituraMs} ms · desenho ${r.ms} ms`);
     }
@@ -97,7 +97,7 @@ try {
     path.join(out, 'index.html'),
     `<!doctype html><meta charset="utf-8"><title>Imagens</title><body style="font-family:sans-serif;max-width:1500px;margin:auto">` +
       heroes.map((h, i) => row(h.name, h.appearance, asked[i], report.retratos.filter((r) => r.heroi === h.name))).join('') +
-      scenes.map((s) => row(`Cena ${s.cena}`, s.texto, s.prompt, s.imagens)).join('')
+      scenes.map((s) => row(`Cena ${s.cena}`, s.texto, `${s.prompt} ··· curto: ${s.brief}`, s.imagens)).join('')
   );
   console.log(`Pronto: ${path.join(out, 'index.html')}`);
 } finally {

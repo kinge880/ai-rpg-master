@@ -1,4 +1,5 @@
 import type { AIOrchestrator } from '../ai/orchestrator.js';
+import type { AIProvider } from '../ai/types.js';
 import type { InternalAIConfig } from '../db/database.js';
 
 export interface PortraitPromptInput {
@@ -97,65 +98,75 @@ export function fallbackTranslatePortraitPrompt(input: PortraitPromptInput, with
   return parts.join(', ').replace(/\s+/g, ' ').trim();
 }
 
+/** O que acompanha a pessoa em toda cena. Só campos do corpo e da roupa: lugar, luz, pose e objeto na mão são de cada cena. */
+const LOOK_FIELDS = {
+  who: 'age, race and gender, 3 to 5 words',
+  marks: 'visible marks of a non-human race, such as the ears or horns; empty for a human',
+  body: 'height and build, only if given',
+  hair: 'color, length and style',
+  face: 'skin, beard, scars, glasses; eyes only if given',
+  clothes: 'main garment with its color and wear',
+  worn: 'things attached to the body or belt and where, only if given',
+} as const;
+
+const LOOK_SYSTEM = `You describe a character for an image model. The text may be in Portuguese, with typos. Answer in ENGLISH, ONLY with JSON:
+${JSON.stringify(LOOK_FIELDS)}
+RULES:
+- Every trait that was given must be there, unchanged. Never contradict one.
+- Not given: decide only hair, skin and the color of the main garment, fitting race, class and theme. Leave every other field empty. Invent no jewelry, no footwear, no objects.
+- Permanent appearance only: no place, no ground, no light, no weather, no pose, no action, nothing held in the hands.
+- No names. Each value is a short noun phrase.`;
+
+type LookModel = { provider: AIProvider; model: string };
+
 /**
- * Regras de qualquer descrição de personagem. O que a ficha não diz é decidido uma vez e guardado:
- * deixado em aberto, o modelo de imagem inventa outro cabelo e outra roupa a cada cena.
+ * A aparência por inteiro, em inglês, decidida uma vez. O que a ficha não diz ficaria em aberto, e o modelo de imagem
+ * inventaria outro cabelo e outra roupa a cada cena. O ponto e vírgula separa o que vai preso ao corpo, que só os
+ * modelos que leem frases longas sabem colocar no lugar certo.
  */
-export const LOOK_RULES =
-  'Begin with age, race and gender in 2 to 5 words, then a comma. Keep every trait that was given (height, build, hair, skin, eyes, face, clothes with their colors and wear, things worn and where they are worn) and never contradict or replace any. ' +
-  'A non-human race also needs its visible marks. Then complete what was not said, with concrete choices that fit the race, the class and the theme: hair color and style, skin, and the color of the main clothes.';
+export async function describeLook(input: PortraitPromptInput, llm: LookModel): Promise<string | undefined> {
+  const res = await llm.provider.generate({
+    model: llm.model,
+    temperature: 0.2,
+    signal: AbortSignal.timeout(20_000),
+    messages: [
+      { role: 'system', content: LOOK_SYSTEM },
+      {
+        role: 'user',
+        content: `Appearance: "${input.appearance?.trim() || 'not given'}"\nRace: "${input.race?.trim() || 'not given'}"\nClass or role: "${input.archetype?.trim() || 'not given'}"\nTheme: "${input.theme || 'fantasy'}"`,
+      },
+    ],
+  });
+  try {
+    const data = JSON.parse((res.text || '').match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
+    const part = (k: keyof typeof LOOK_FIELDS) => {
+      const v = typeof data[k] === 'string' ? (data[k] as string).replace(/;/g, ',').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim() : '';
+      return /^(?:none|empty|not given|n\/a)$/i.test(v) ? '' : v.slice(0, 120);
+    };
+    if (!part('who')) return undefined;
+    const body = [part('who').replace(/,/g, ''), part('marks'), part('body'), part('hair'), part('face'), part('clothes')].filter(Boolean).join(', ');
+    return [body, part('worn')].filter(Boolean).join('; ');
+  } catch {
+    return undefined;
+  }
+}
+
+/** A mesma pessoa sem o que vai preso ao corpo: nos modelos de pedido curto, a vela do cinto acaba na mão. */
+export const briefLook = (look: string): string => look.split(';')[0];
 
 /** A descrição que vale para as cenas: o pedido do retrato sem o enquadramento. */
 export const lookIn = (portraitPrompt: string): string => portraitPrompt.replace(/^[^,]*\bportrait,\s*/i, '');
 
-/**
- * Converte a descrição do personagem (mesmo em português com erros de digitação)
- * em um prompt visual curto e fiel em inglês, priorizando altura, biotipo e cor de cabelo.
- */
-export async function buildFaithfulPortraitPrompt(
-  input: PortraitPromptInput,
-  ai?: AIOrchestrator,
-  cfg?: InternalAIConfig
-): Promise<string> {
-  const fallback = fallbackTranslatePortraitPrompt(input);
-  if (!ai || !cfg || cfg.defaultProvider === 'mock') {
-    return fallback;
-  }
-
-  try {
-    const { provider, providerName } = ai.resolveProvider();
-    if (providerName === 'mock') return fallback;
-
-    const res = await provider.generate({
-      model: cfg.fastModel || cfg.masterModel,
-      temperature: 0.2,
-      signal: AbortSignal.timeout(20_000),
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You convert RPG character descriptions (often in Portuguese with typos) into a single concise English look for an image model (35-55 words).\n' +
-            `${LOOK_RULES}\n` +
-            'Return ONLY the English look on one line: no quotes, no names, no art style, no explanation.',
-        },
-        {
-          role: 'user',
-          content: `Appearance description: "${input.appearance || 'viajante comum'}"\nRace: "${input.race || 'Humano'}"\nClass/Archetype: "${input.archetype || 'Aventureiro'}"\nCampaign theme: "${input.theme || 'Fantasia'}"`,
-        },
-      ],
-    });
-
-    const cleaned = (res.text || '')
-      .replace(/^["'`]+|["'`]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (cleaned.length >= 15) {
-      return `three-quarter body RPG character portrait, ${cleaned.slice(0, 420)}`;
+/** O pedido do retrato: enquadramento e a mesma descrição usada nas cenas. */
+export async function buildFaithfulPortraitPrompt(input: PortraitPromptInput, ai?: AIOrchestrator, cfg?: InternalAIConfig): Promise<string> {
+  if (ai && cfg && cfg.defaultProvider !== 'mock') {
+    try {
+      const { provider, providerName } = ai.resolveProvider();
+      const look = providerName === 'mock' ? undefined : await describeLook(input, { provider, model: cfg.fastModel || cfg.masterModel });
+      if (look) return `three-quarter body RPG character portrait, ${look}`;
+    } catch (err) {
+      console.warn('[PortraitPrompt] Falha na tradução via IA, usando fallback determinístico:', err);
     }
-  } catch (err) {
-    console.warn('[PortraitPrompt] Falha na tradução via IA, usando fallback determinístico:', err);
   }
-
-  return fallback;
+  return fallbackTranslatePortraitPrompt(input);
 }

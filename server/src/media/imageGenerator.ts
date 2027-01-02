@@ -24,6 +24,8 @@ export interface PortraitOrigin {
 
 export interface SceneImageOptions {
   style?: string;
+  /** O mesmo pedido em poucas palavras, para os checkpoints que leem em blocos de 75 fichas. */
+  brief?: string;
   /** Retratos de quem está na cena. Só os modelos que aceitam imagem de referência usam. */
   references?: SceneReference[];
   /** Conferido quando chega a vez na fila, para não gastar GPU com cena que já passou. */
@@ -133,7 +135,7 @@ export class ImageGenerator {
       if (cfg.imageProvider === 'comfyui') {
         try {
           return await this.runComfyTxt2Img(
-            `${prompt}. ${opts.style ?? DEFAULT_STYLE}, detailed environment, modest clothing`,
+            `${isKlein(cfg.comfyuiCheckpoint) ? prompt : opts.brief ?? prompt}. ${opts.style ?? DEFAULT_STYLE}, modest clothing`,
             768,
             448,
             cfg,

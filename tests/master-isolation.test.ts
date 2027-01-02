@@ -38,7 +38,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
     async generate(req: AIGenerateParams) {
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
-      if (req.toolChoice === 'judge_actions') return base;
+      if (req.toolChoice === 'read_memories' || req.toolChoice === 'judge_actions') return base;
       // Só é pedido quando o Mestre esqueceu o roteiro.
       if (req.toolChoice === BRIEF_TOOL.name && req.tools!.length === 1) {
         seen.script.push(all);

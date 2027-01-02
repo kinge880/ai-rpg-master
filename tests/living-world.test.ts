@@ -40,7 +40,7 @@ async function table(names = ['Ana']) {
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
       const base = { inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
-      if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
+      if (req.toolChoice === 'read_memories' || req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
       if (req.toolChoice && req.toolChoice !== 'direct_scene') {
         ledger.push(all);
         // Os bastidores leem a mesma cena que a conferência acabou de ler.

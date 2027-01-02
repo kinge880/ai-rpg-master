@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import type { AttributeKey, CampaignPublicState, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
+import type { AttributeKey, CampaignPublicState, DiceRollResult, DieType, GameEvent, SceneDraft } from '@rpg/shared';
 import { getHostPin } from '../lib/api';
 import { audioManager } from '../audio/audioManager';
 
@@ -16,6 +16,8 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   const [state, setState] = useState<CampaignPublicState | null>(null);
   const [connected, setConnected] = useState(false);
   const [gmTyping, setGmTyping] = useState(false);
+  /** A cena que o Mestre está escrevendo agora. */
+  const [draft, setDraft] = useState<SceneDraft | null>(null);
   const [lastRoll, setLastRoll] = useState<DiceRollResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   /** A mesa foi apagada enquanto este aparelho estava nela. */
@@ -23,11 +25,13 @@ export function useGameSocket(opts: UseGameSocketOptions) {
   /** O servidor não reconhece a chave deste aparelho nesta mesa. */
   const [lost, setLost] = useState(false);
   const errorTimer = useRef<ReturnType<typeof setTimeout>>();
+  const draftTimer = useRef<ReturnType<typeof setTimeout>>();
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
     setState(null);
     setGmTyping(false);
+    setDraft(null);
     setLastRoll(null);
     setErrorMsg(null);
     setClosed('');
@@ -73,7 +77,14 @@ export function useGameSocket(opts: UseGameSocketOptions) {
         return { ...prev, events: [...prev.events, ev] };
       });
     });
-    socket.on('gm:typing', (typing: boolean) => setGmTyping(typing));
+    socket.on('gm:typing', (typing: boolean) => {
+      setGmTyping(typing);
+      clearTimeout(draftTimer.current);
+      if (typing) setDraft(null);
+      // O texto final ainda pode estar carregando a imagem; depois disso o rascunho não serve mais.
+      else draftTimer.current = setTimeout(() => setDraft(null), 5000);
+    });
+    socket.on('scene:draft', (next: SceneDraft | null) => setDraft(next));
     socket.on('roll:resolved', (res: DiceRollResult) => setLastRoll(res));
     socket.on('error:message', (msg: string) => {
       setErrorMsg(msg);
@@ -89,6 +100,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     return () => {
       stopWatchingAudio();
       clearTimeout(errorTimer.current);
+      clearTimeout(draftTimer.current);
       socket.disconnect();
       socketRef.current = null;
     };
@@ -216,6 +228,7 @@ export function useGameSocket(opts: UseGameSocketOptions) {
     state,
     connected,
     gmTyping,
+    draft,
     lastRoll,
     errorMsg,
     closed,

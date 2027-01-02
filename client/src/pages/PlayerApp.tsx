@@ -116,6 +116,7 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
       cover={cover}
       connected={game.connected}
       gmTyping={game.gmTyping}
+      draft={game.draft}
       lastRoll={game.lastRoll}
       errorMsg={game.errorMsg}
       actions={game}

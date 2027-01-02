@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CoverScene, DiceRollResult, GameEvent, RollDegree } from '@rpg/shared';
+import type { CoverScene, DiceRollResult, GameEvent, RollDegree, SceneDraft } from '@rpg/shared';
 import { BookOpen, Coins, Dices, EyeOff, Feather, Flag, Heart, Package, Pause, Play, RefreshCw, Sparkles, Star, Swords, Trophy, Undo2, Volume2 } from 'lucide-react';
 import { isImageLoaded } from '../lib/images';
 import { CoverArt } from '../story/CoverArt';
@@ -115,12 +115,35 @@ const SceneImage: React.FC<{ title: string; imageUrl?: string; cover: CoverScene
   );
 };
 
+const DRAFT_ID = 'rascunho';
+
+/** Texto do rascunho, se ele ainda continua a cena que está na tela. */
+export function draftFor(draft: SceneDraft | null | undefined, events: GameEvent[]): string | undefined {
+  if (!draft?.text) return undefined;
+  const last = [...events].reverse().find((e) => e.type === 'narration');
+  return last?.id === draft.after ? draft.text : undefined;
+}
+
+/** O rascunho e o texto final da mesma cena têm a mesma chave, e a tela não os troca por outro bloco. */
+function sceneKeys(events: GameEvent[]): Map<string, string> {
+  const keys = new Map<string, string>();
+  let before = 'inicio';
+  for (const e of events) {
+    if (e.type !== 'narration' && e.type !== 'npc_dialogue') continue;
+    keys.set(e.id, `depois-${before}`);
+    before = e.id;
+  }
+  return keys;
+}
+
 interface ChronicleProps {
   events: GameEvent[];
   sceneTitle: string;
   sceneImageUrl?: string;
   cover: CoverScene;
   gmTyping?: boolean;
+  /** A cena que ainda está sendo escrita. */
+  draft?: SceneDraft | null;
   speakingId?: string | null;
   paused?: boolean;
   onListen?: (event: GameEvent) => void;
@@ -135,11 +158,22 @@ interface ChronicleProps {
   children?: React.ReactNode;
 }
 
-export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, speakingId, paused, onListen, onUndo, onRetry, levelAction, failed, children }) => {
+export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, draft, speakingId, paused, onListen, onUndo, onRetry, levelAction, failed, children }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
   const firstPaint = useRef(true);
-  const visible = useMemo(() => events.filter((e) => e.type !== 'journal'), [events]);
+  const touch = () => void (handled.current = true);
+  const readDraft = useRef(false);
+  /** O leitor mexeu na tela desde que o rascunho apareceu. */
+  const handled = useRef(false);
+  const told = useMemo(() => events.filter((e) => e.type !== 'journal'), [events]);
+  const writing = draftFor(draft, told);
+  // O rascunho entra como a última narração: quando o texto final chega, ocupa o mesmo lugar, sem pular.
+  const visible = useMemo(
+    () => (writing ? [...told, { id: DRAFT_ID, campaignId: '', type: 'narration', visibility: 'public', content: writing, createdAt: '' } as GameEvent] : told),
+    [told, writing]
+  );
+  const keys = useMemo(() => sceneKeys(visible), [visible]);
   const lastNarration = [...visible].reverse().find((e) => e.type === 'narration');
   const firstNarration = visible.find((e) => e.type === 'narration');
   const last = visible[visible.length - 1];
@@ -148,6 +182,17 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
   useLayoutEffect(() => {
     const box = scroller.current;
     if (!box) return;
+    const isDraft = last?.id === DRAFT_ID;
+    if (isDraft && !readDraft.current) {
+      readDraft.current = true;
+      handled.current = false;
+    } else if (readDraft.current) {
+      // Quem rolou a tela enquanto o texto crescia fica onde está, também quando o texto final chega.
+      const after = visible.slice(visible.findIndex((e) => e.id === lastNarration?.id) + 1);
+      const stay = handled.current && !after.some((e) => ['player_action', 'roll_result', 'table_talk', 'whisper'].includes(e.type));
+      if (!isDraft && !gmTyping) readDraft.current = false;
+      if (stay) return;
+    }
     // Conversa do grupo não tira ninguém do meio da leitura.
     if (last?.type === 'table_talk' && !firstPaint.current && box.scrollHeight - box.scrollTop - box.clientHeight > 240) return;
     const behavior = firstPaint.current ? 'instant' : 'smooth';
@@ -155,17 +200,17 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
     // Avisos da mesa e mudanças na ficha depois da narração não tiram o leitor do começo dela.
     const since = visible.slice(visible.findIndex((e) => e.id === lastNarration?.id) + 1);
     const moved = since.some((e) => ['player_action', 'roll_result', 'table_talk', 'whisper'].includes(e.type));
-    if (latestRef.current && last?.type !== 'player_action' && !gmTyping) {
+    if (latestRef.current && last?.type !== 'player_action' && (!gmTyping || isDraft)) {
       const top = latestRef.current.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
       const end = box.scrollHeight - box.clientHeight;
       box.scrollTo({ top: moved ? end : Math.min(top, end), behavior });
     } else {
       box.scrollTo({ top: box.scrollHeight, behavior });
     }
-  }, [last?.id, gmTyping, failed]);
+  }, [last?.id, gmTyping, failed, writing]);
 
   return (
-    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" role="log" aria-label="História">
+    <div ref={scroller} onWheel={touch} onTouchMove={touch} onPointerDown={touch} onKeyDown={touch} className="min-h-0 flex-1 overflow-y-auto" role="log" aria-label="História">
       <div className="mx-auto w-full max-w-[44rem] space-y-6 px-5 py-6 sm:px-8 short:py-3">
         {visible.length === 0 && (
           <>
@@ -177,17 +222,17 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
           if (ev.type === 'narration' || ev.type === 'npc_dialogue') {
             const isLatest = ev.id === lastNarration?.id;
             return (
-              <div key={ev.id} ref={isLatest ? latestRef : undefined}>
+              <div key={keys.get(ev.id)} ref={isLatest ? latestRef : undefined}>
                 {isLatest && <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />}
                 <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
                 <div className="mt-2 -ml-2 flex flex-wrap" style={{ color: 'var(--story-muted)' }}>
-                  {onListen && (
+                  {onListen && ev.id !== DRAFT_ID && (
                     <button type="button" onClick={() => onListen(ev)} className="story-tool">
                         {speakingId !== ev.id ? <><Volume2 className="size-4" /> Ouvir</> : paused ? <><Play className="size-4" /> Continuar</> : <><Pause className="size-4" /> Pausar</>}
                       </button>
                   )}
-                  {isLatest && onUndo && <button type="button" onClick={onUndo} className="story-tool"><Undo2 className="size-4" /> Desfazer</button>}
-                  {isLatest && onRetry && <button type="button" onClick={onRetry} className="story-tool"><RefreshCw className="size-4" /> Outra versão</button>}
+                  {isLatest && ev.id !== DRAFT_ID && onUndo && <button type="button" onClick={onUndo} className="story-tool"><Undo2 className="size-4" /> Desfazer</button>}
+                  {isLatest && ev.id !== DRAFT_ID && onRetry && <button type="button" onClick={onRetry} className="story-tool"><RefreshCw className="size-4" /> Outra versão</button>}
                 </div>
               </div>
             );

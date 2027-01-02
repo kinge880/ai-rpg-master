@@ -129,6 +129,7 @@ export const AdminPanel: React.FC = () => {
     attempt(async () =>
       setConfig(await api<AIConfigPublic>('/api/admin/config', { method: 'PUT', body: { showSuggestedActions: aiConfig?.showSuggestedActions === false } }))
     );
+  const toggleLiveText = () => attempt(async () => setConfig(await api<AIConfigPublic>('/api/admin/config', { method: 'PUT', body: { liveText: aiConfig?.liveText === false } })));
   const coverOf = (c: CampaignSummaryInfo) => ({
     scene: host.data?.links[c.id]?.coverScene ?? sceneForTheme(c.theme),
     imageUrl: c.sceneImageUrl ?? host.data?.links[c.id]?.coverImageUrl,
@@ -269,7 +270,7 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               <div className="reading mt-5 flex h-[min(42rem,70dvh)] flex-col overflow-hidden rounded-xl bg-panel">
-                <Chronicle key={selected.id} events={state?.events ?? []} sceneTitle={state?.campaign.currentScene ?? ''} sceneImageUrl={state?.campaign.sceneImageUrl} cover={coverOf(selected).scene} gmTyping={game.gmTyping || preparing} onUndo={state?.canRevert ? game.undoTurn : undefined} onRetry={state?.canRevert ? game.retryTurn : undefined} />
+                <Chronicle key={selected.id} events={state?.events ?? []} sceneTitle={state?.campaign.currentScene ?? ''} sceneImageUrl={state?.campaign.sceneImageUrl} cover={coverOf(selected).scene} gmTyping={game.gmTyping || preparing} draft={game.draft} onUndo={state?.canRevert ? game.undoTurn : undefined} onRetry={state?.canRevert ? game.retryTurn : undefined} />
               </div>
 
               {(turn || (state?.explorationRound && state.explorationRound.totalOnlinePlayers > 1)) && (
@@ -300,6 +301,7 @@ export const AdminPanel: React.FC = () => {
               <div className="mt-4 flex flex-wrap gap-2">
                 <AudioControl className="btn btn-quiet" />
                 <button type="button" aria-pressed={aiConfig?.showSuggestedActions !== false} onClick={toggleSuggestions} className="btn btn-quiet">Ações sugeridas: {aiConfig?.showSuggestedActions === false ? 'desligadas' : 'ligadas'}</button>
+                <button type="button" aria-pressed={aiConfig?.liveText !== false} onClick={toggleLiveText} title="Desligado, o texto só aparece depois de conferido com a ficha" className="btn btn-quiet">Texto ao vivo: {aiConfig?.liveText === false ? 'desligado' : 'ligado'}</button>
               </div>
             </div>
 

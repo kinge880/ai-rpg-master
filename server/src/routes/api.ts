@@ -376,6 +376,7 @@ export function registerApiRoutes(
       voiceRate: string;
       voiceStyle: string;
       showSuggestedActions: boolean;
+      liveText: boolean;
     }>;
 
     // Espaço colado junto com a chave, o modelo ou o endereço faria a IA recusar todos os pedidos.
@@ -390,6 +391,7 @@ export function registerApiRoutes(
       const value = text(key);
       if (value) updates[key] = value;
     }
+    if (body.liveText !== undefined) updates.liveText = String(Boolean(body.liveText));
     if (body.showSuggestedActions !== undefined) updates.showSuggestedActions = String(Boolean(body.showSuggestedActions));
 
     db.updateAIConfig(updates);

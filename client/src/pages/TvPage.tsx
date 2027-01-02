@@ -11,6 +11,7 @@ import { api } from '../lib/api';
 import { useRouter } from '../lib/router';
 import { Notice } from '../lib/ui';
 import { useRequest } from '../lib/useRequest';
+import { draftFor } from '../play/Chronicle';
 import { ComfortPause } from '../play/ComfortPause';
 import { CoverArt, sceneForTheme } from '../story/CoverArt';
 
@@ -32,7 +33,7 @@ const TvCode: React.FC<{ failed?: string }> = ({ failed }) => {
 };
 
 /** Texto longo rola sozinho, no ritmo de leitura, porque ninguém tem como rolar a TV do sofá. */
-const TvStory: React.FC<{ id?: string; text: string }> = ({ id, text }) => {
+const TvStory: React.FC<{ id?: string; text: string; growing?: boolean }> = ({ id, text, growing }) => {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current;
@@ -52,7 +53,8 @@ const TvStory: React.FC<{ id?: string; text: string }> = ({ id, text }) => {
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
   }, [id, text]);
-  const size = text.length < 260 ? 'text-[clamp(1.5rem,2.1vw,2.6rem)]' : text.length < 700 ? 'text-[clamp(1.25rem,1.65vw,2.1rem)]' : 'text-[clamp(1.1rem,1.4vw,1.8rem)]';
+  // Enquanto o texto cresce, a letra não muda de tamanho.
+  const size = text.length < 260 && !growing ? 'text-[clamp(1.5rem,2.1vw,2.6rem)]' : text.length < 700 ? 'text-[clamp(1.25rem,1.65vw,2.1rem)]' : 'text-[clamp(1.1rem,1.4vw,1.8rem)]';
   return (
     <div ref={box} className="min-h-0 flex-1 overflow-hidden">
       <p className={`font-story leading-relaxed whitespace-pre-line ${size}`}>{text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,4} /gm, '')}</p>
@@ -126,6 +128,7 @@ const TvTable: React.FC<{ room: RoomStoryInfo; code: string }> = ({ room, code }
 
   if (game.state?.comfortPause) return <ComfortPause />;
 
+  const writing = draftFor(game.draft, state.events);
   const narration = [...state.events].reverse().find((e) => e.type === 'narration');
   const fight = state.combat?.active ? state.combat : undefined;
   const turn = fight?.initiativeOrder[fight.currentTurnIndex];
@@ -142,7 +145,7 @@ const TvTable: React.FC<{ room: RoomStoryInfo; code: string }> = ({ room, code }
           <h1 className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-night to-transparent px-6 pt-16 pb-4 text-[clamp(1.75rem,2.8vw,3.25rem)] leading-tight">{state.campaign.currentScene}</h1>
         </div>
         <div className="mt-[1.5vw] flex min-h-0 flex-1 flex-col">
-          <TvStory id={narration?.id} text={narration?.content ?? (state.campaign.phase === 'active' ? 'O Mestre espera o primeiro movimento.' : 'A história começa quando o anfitrião der a largada.')} />
+          <TvStory id={writing ? 'rascunho' : narration?.id} growing={Boolean(writing)} text={writing ?? narration?.content ?? (state.campaign.phase === 'active' ? 'O Mestre espera o primeiro movimento.' : 'A história começa quando o anfitrião der a largada.')} />
           <TvNow state={state} typing={game.gmTyping || scene.preparing} />
         </div>
       </main>

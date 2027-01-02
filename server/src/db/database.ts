@@ -127,6 +127,7 @@ export interface InternalAIConfig {
   voiceRate: string;
   voiceStyle: string;
   showSuggestedActions: boolean;
+  liveText: boolean;
 }
 
 export interface VisualCanon {
@@ -274,6 +275,7 @@ export class GameDatabase {
       voiceRate: map.voiceRate || '+0%',
       voiceStyle: map.voiceStyle || AUTO_NARRATOR,
       showSuggestedActions: map.showSuggestedActions !== 'false',
+      liveText: map.liveText !== 'false',
     };
   }
 
@@ -301,6 +303,7 @@ export class GameDatabase {
       voiceRate: cfg.voiceRate,
       voiceStyle: cfg.voiceStyle,
       showSuggestedActions: cfg.showSuggestedActions,
+      liveText: cfg.liveText,
     };
   }
 

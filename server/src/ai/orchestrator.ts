@@ -1,5 +1,5 @@
 import { autoPlayed } from '../play/autoTurn.js';
-import type { AIProviderName, GameEvent } from '@rpg/shared';
+import type { AIProviderName, GameEvent, SceneDraft } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { buildStructuredGMContextWithTelemetry } from './memory.js';
@@ -42,6 +42,7 @@ import type { AIMessage, AIProvider } from './types.js';
 import { factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
+import { LiveScene } from './liveScene.js';
 import { SceneDelivery } from './sceneDelivery.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 
@@ -138,6 +139,7 @@ export class AIOrchestrator {
   public readonly voiceGen: VoiceGenerator;
   /** Há alguém na mesa com o som ligado? Sem ouvintes, a cena não espera nem gasta voz. */
   private hasListeners: (campaignId: string) => boolean = () => false;
+  private onDraft: (campaignId: string, draft: SceneDraft | null) => void = () => {};
   private backstage = new Map<string, Promise<void>>();
   private latestTurn = new Map<string, string>();
   private lastConsistencyReports = new Map<string, EvaluationResult>();
@@ -156,6 +158,11 @@ export class AIOrchestrator {
 
   public setAudioListeners(hasListeners: (campaignId: string) => boolean): void {
     this.hasListeners = hasListeners;
+  }
+
+  /** Recebe a cena enquanto ela é escrita. `after` é a narração que a mesa tem na tela; null tira o rascunho. */
+  public setDraftListener(onDraft: (campaignId: string, draft: SceneDraft | null) => void): void {
+    this.onDraft = onDraft;
   }
 
   public getLastConsistencyReport(campaignId: string): EvaluationResult | undefined {
@@ -205,7 +212,26 @@ export class AIOrchestrator {
       const request = new AbortController();
       let timer: NodeJS.Timeout | undefined;
       let hedge: NodeJS.Timeout | undefined;
-      const send = () => provider.generate({ ...req, signal: request.signal });
+      // Com texto ao vivo, quem começou a escrever primeiro fica: os outros pedidos contariam outra cena.
+      const writers: AbortController[] = [];
+      let lead: AbortController | undefined;
+      const send = () => {
+        if (!req.onText) return provider.generate({ ...req, signal: request.signal });
+        const own = new AbortController();
+        writers.push(own);
+        return provider.generate({
+          ...req,
+          signal: AbortSignal.any([request.signal, own.signal]),
+          onText: (soFar) => {
+            if (!lead) {
+              lead = own;
+              clearTimeout(hedge);
+              writers.filter((w) => w !== own).forEach((w) => w.abort());
+            }
+            if (lead === own && !request.signal.aborted) req.onText!(soFar);
+          },
+        });
+      };
       const first = send();
       let doubled = false;
       const answer = hedgeMs
@@ -223,7 +249,8 @@ export class AIOrchestrator {
               });
             }),
           ]).catch((err) => {
-            throw err instanceof AggregateError ? err.errors[0] : err;
+            // O pedido que cancelamos não explica a falha; o que estava escrevendo, sim.
+            throw err instanceof AggregateError ? (err.errors.find((e) => (e as Error)?.name !== 'AbortError') ?? err.errors[0]) : err;
           })
         : first;
       try {
@@ -444,7 +471,7 @@ export class AIOrchestrator {
       if (eventId) trace.eventId = eventId;
       if (realAI) {
         const s = (ms = 0) => `${(ms / 1000).toFixed(1)}s`;
-        console.log(`[Mestre] ${s(trace.ms)} no total · ${trace.steps.filter((t) => t.model).map((t) => `${t.stage} ${s(t.ms)} a partir de ${s(t.at)}${t.outputTokens ? ` (${t.outputTokens} tokens)` : ''}`).join(' · ')}`);
+        console.log(`[Mestre] ${s(trace.ms)} no total · ${trace.firstTextMs ? `primeira frase na tela em ${s(trace.firstTextMs)} · ` : ''}${trace.steps.filter((t) => t.model).map((t) => `${t.stage} ${s(t.ms)} a partir de ${s(t.at)}${t.outputTokens ? ` (${t.outputTokens} tokens)` : ''}`).join(' · ')}`);
       }
       try {
         this.db.saveTurnTrace(campaignId, trace);
@@ -847,8 +874,26 @@ export class AIOrchestrator {
       script = [{ role: 'user', content: briefLines(brief, [...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0) }];
       // A imagem parte do que foi decidido: esperar o texto só a atrasaria.
       delivery.sketch([...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), ...tries, brief.hook].filter(Boolean).join('\n'));
+      const after = this.db.getLatestPublicNarrationId(campaignId) ?? undefined;
+      const live = cfg.liveText && audience.mode === 'public' && realAI
+        ? new LiveScene(
+            {
+              secrets,
+              known,
+              shownBefore,
+              characters: characters.filter((c) => !autoPlayed(this.db, campaignId).some((a) => a.name === c.name)),
+              declared: this.db.listStoryEvents(campaignId, 40).filter((e) => e.type === 'player_action' && e.visibility === 'public').map((e) => e.content),
+              silent: roundActions.length > 0 && !this.db.getCombat(campaignId)?.active ? silent : [],
+            },
+            (text) => {
+              if (!isLatest()) return;
+              trace.firstTextMs ??= Date.now() - turnStarted;
+              this.onDraft(campaignId, { text, after });
+            }
+          )
+        : undefined;
       try {
-        const res = await ask('narracao', { model, messages: writer(), temperature: 0.85 }, 25000);
+        const res = await ask('narracao', { model, messages: writer(), temperature: 0.85, ...(live ? { onText: (soFar: string) => live.push(stripInternalMetaTags(soFar)) } : {}) }, 25000);
         finalNarration = stripInternalMetaTags(res.text);
       } catch {
         finalNarration = '';

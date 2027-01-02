@@ -229,6 +229,7 @@ export class RoomManager {
       getLastConsistencyReport: (id) => this.ai.getLastConsistencyReport(id),
     });
     this.ai.setAudioListeners((id) => this.hasAudioListeners(id));
+    this.ai.setDraftListener((id, draft) => this.io.to(`room:${id}`).emit('scene:draft', draft));
     this.setupListeners();
   }
 
@@ -1258,6 +1259,7 @@ export class RoomManager {
       const res = await this.ai.runGMTurn(campaignId, promptHint, secretPlayerId);
       if (res.error) {
         this.io.to(`admin:${campaignId}`).emit('admin:error', res.error);
+        if (!res.narrationEvent) this.io.to(`room:${campaignId}`).emit('scene:draft', null);
         if (!res.narrationEvent) this.failedScenes.set(campaignId, { promptHint, secretPlayerId });
       }
       growCompanions(this.db, this.world, campaignId);

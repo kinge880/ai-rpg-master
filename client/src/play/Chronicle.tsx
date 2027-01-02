@@ -158,6 +158,23 @@ interface ChronicleProps {
   children?: React.ReactNode;
 }
 
+const TOLD = 'Conto: ';
+
+interface Outcome { who: string; result: string; price?: string }
+const RESULT: Record<string, string> = { consegue: 'conseguiu', consegue_com_preco: 'conseguiu, mas pagou um preço', nao_consegue: 'não conseguiu' };
+
+/** Modo história: no que deu cada tentativa, no lugar do dado. */
+const Outcomes: React.FC<{ list?: Outcome[] }> = ({ list }) =>
+  list?.length ? (
+    <ul className="mt-3 space-y-1 border-l-2 pl-3 text-sm" style={{ borderColor: 'var(--story-accent)', color: 'var(--story-muted)' }}>
+      {list.map((o) => (
+        <li key={o.who}>
+          <strong>{o.who}</strong> {RESULT[o.result]}{o.price ? `: ${o.price}` : '.'}
+        </li>
+      ))}
+    </ul>
+  ) : null;
+
 export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneImageUrl, cover, gmTyping, draft, speakingId, paused, onListen, onUndo, onRetry, levelAction, failed, children }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const latestRef = useRef<HTMLDivElement>(null);
@@ -225,6 +242,7 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
               <div key={keys.get(ev.id)} ref={isLatest ? latestRef : undefined}>
                 {isLatest && <SceneImage title={sceneTitle} imageUrl={sceneImageUrl} cover={cover} />}
                 <p className={`story-text ${ev.id === firstNarration?.id ? 'story-opening' : ''}`}>{withSpeech(ev.content)}</p>
+                <Outcomes list={ev.metadata?.outcomes as Outcome[] | undefined} />
                 <div className="mt-2 -ml-2 flex flex-wrap" style={{ color: 'var(--story-muted)' }}>
                   {onListen && ev.id !== DRAFT_ID && (
                     <button type="button" onClick={() => onListen(ev)} className="story-tool">
@@ -240,8 +258,8 @@ export const Chronicle: React.FC<ChronicleProps> = ({ events, sceneTitle, sceneI
           if (ev.type === 'player_action') {
             return (
               <div key={ev.id} className="border-l-2 pl-4" style={{ borderColor: 'var(--story-accent)' }}>
-                <p className="text-sm font-semibold" style={{ color: 'var(--story-accent)' }}>{ev.actorName || 'Jogador'}</p>
-                <p className="mt-0.5 text-base">{ev.content}</p>
+                <p className="text-sm font-semibold" style={{ color: 'var(--story-accent)' }}>{ev.actorName || 'Jogador'}{ev.content.startsWith(TOLD) && ' conta'}</p>
+                <p className="mt-0.5 text-base">{ev.content.startsWith(TOLD) ? ev.content.slice(TOLD.length) : ev.content}</p>
               </div>
             );
           }

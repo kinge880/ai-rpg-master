@@ -87,7 +87,8 @@ ${
   playMode === 'story'
     ? `## MODO HISTÓRIA (vale mais que as regras de dados acima)
 - Não há testes, dados, CD, iniciativa nem combate por turnos. Nunca peça uma rolagem.
-- Decida o resultado pelo que faz sentido na história, pelas escolhas e pelas capacidades do personagem. Lutas se resolvem na narração, com risco e custo reais.
+- Decida o resultado pelo que faz sentido na história, pelas escolhas e pelas capacidades do personagem. Nem tudo dá certo, e o que dá certo pode custar. Lutas se resolvem na narração.
+- Fala que começa com "Conto:" é um trecho escrito pelo jogador: já aconteceu. Continue dali.
 - Ferimentos, curas, dinheiro e itens continuam registrados com \`apply_consequences\`.
 
 `

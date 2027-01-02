@@ -80,7 +80,7 @@ function tickRegistered(db: GameDatabase, campaignId: string, path: StoryPath): 
 const threadsNow = (db: GameDatabase, campaignId: string, plan: NarrativePlan): string[] => [
   ...plan.openMysteries,
   ...plan.pendingConsequences,
-  ...factsFor(db.getWorldFacts(campaignId)).filter((f) => f.kind === 'promise' && f.status === 'open').map((f) => f.text),
+  ...factsFor(db.getWorldFacts(campaignId)).filter((f) => (f.kind === 'promise' || f.price) && f.status === 'open').map((f) => f.text),
 ];
 
 /** Uma cena foi publicada. Conta a cena, marca o que o registro já mostra e anota quais fios ela tocou. */

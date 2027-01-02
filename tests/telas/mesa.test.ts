@@ -219,11 +219,23 @@ it('a cena aparece enquanto é escrita, e o texto final entra no mesmo lugar sem
 it('no modo história dá para contar um trecho, e a cena mostra no que deu', async () => {
   const t = table();
   app.db.updateCampaignMeta(t.c.id, { playMode: 'story' });
-  app.db.joinPlayer(t.c.id, 'Beto');
+  const beto = app.db.joinPlayer(t.c.id, 'Beto');
+  app.db.saveCharacter(createCharacterFromInput({ campaignId: t.c.id, playerId: beto.id, name: 'Beto', archetypeId: 'vanguard', race: 'Humano' }));
   app.db.addEvent({ campaignId: t.c.id, type: 'narration', visibility: 'public', actorName: 'Mestre', content: 'Ana cruza a ponte correndo.', metadata: { outcomes: [{ who: 'Ana', result: 'consegue_com_preco', price: 'a mochila cai no rio' }] } });
   await page.setViewportSize({ width: 320, height: 640 });
   await play(t);
   await page.getByText('conseguiu, mas pagou um preço: a mochila cai no rio').waitFor();
+  await page.getByRole('button', { name: 'Contar', exact: true }).click();
+  await page.locator('textarea').fill('Beto decide ir embora');
+  await page.keyboard.press('Enter');
+  await page.getByText('O que Beto faz é de quem joga com Beto.').waitFor();
+  expect(await page.locator('textarea').inputValue()).toBe('Beto decide ir embora');
+  // Quem escreve "Conto:" à mão no outro modo passa pela tela, e o servidor recusa do mesmo jeito.
+  await page.getByRole('button', { name: 'Fazer', exact: true }).click();
+  await page.locator('textarea').fill('Conto: Beto decide ir embora');
+  await page.keyboard.press('Enter');
+  await page.getByText('O que Beto faz é de quem joga com Beto.').waitFor();
+  expect(app.db.listEvents(t.c.id, 50).some((e) => e.type === 'player_action')).toBe(false);
   await page.getByRole('button', { name: 'Contar', exact: true }).click();
   await page.locator('textarea').fill('A ponte desaba atrás dela');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

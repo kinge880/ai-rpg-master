@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { WorldFact } from '@rpg/shared';
-import { WORLD_FACT_LABELS } from '@rpg/shared';
+import { factLabel } from '@rpg/shared';
 import { Pencil, Pin, Trash2 } from 'lucide-react';
 
 interface WorldFactsProps {
@@ -20,7 +20,7 @@ const Fact: React.FC<{ fact: WorldFact } & Omit<WorldFactsProps, 'facts'>> = ({ 
     <li className="py-4 first:pt-0">
       <div className="flex items-start gap-1">
         <div className="min-w-0 flex-1">
-          <p className="text-sm text-lamp-soft">{WORLD_FACT_LABELS[fact.kind]}{closed && ', encerrada'}</p>
+          <p className="text-sm text-lamp-soft">{factLabel(fact)}{closed && ', encerrada'}</p>
           {text === undefined && <p className={`mt-0.5 ${closed ? 'text-slate-400' : 'text-slate-100'}`}>{fact.text}</p>}
         </div>
         <button type="button" aria-pressed={Boolean(fact.pinned)} aria-label={`Fixar: ${fact.text}`} title="O Mestre nunca esquece o que está fixado" onClick={() => onEdit(fact.id, { pinned: !fact.pinned })} className="grid size-11 shrink-0 place-items-center rounded-lg text-slate-400 hover:text-white aria-pressed:text-lamp"><Pin className={`size-4 ${fact.pinned ? 'fill-current' : ''}`} /></button>

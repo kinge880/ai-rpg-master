@@ -29,7 +29,7 @@ export const NATURE_SCHEMA = {
 const EFFECT_SCHEMA = {
   type: 'object',
   properties: {
-    who: { type: 'string', description: 'Quem ganha ou perde: personagem, NPC ou inimigo do mapa.' },
+    who: { type: 'string', description: 'Quem ganha ou perde; em dano, quem foi ferido, nunca quem bateu: personagem, NPC ou inimigo do mapa.' },
     what: { type: 'string', enum: ['hp', 'pe', 'gold', 'item', 'condition', 'ability', 'xp', 'equipped'] },
     change: { type: 'string', enum: ['gain', 'lose'] },
     intensity: {
@@ -40,6 +40,7 @@ const EFFECT_SCHEMA = {
     amount: { type: 'number', description: 'Só para valor exato: preço, moedas, quantidade de itens, XP, custo em PE da habilidade.' },
     name: { type: 'string', description: 'Nome do item, da condição (até duas palavras) ou da habilidade.' },
     to: { type: 'string', description: 'Personagem que recebe o que `who` entrega.' },
+    by: { type: 'string', description: 'Em dano: quem golpeou `who`, ou "ambiente" em queda, fogo, veneno, armadilha.' },
     fallMeters: { type: 'number', description: 'Só em queda: altura em metros.' },
     resisted: { type: 'boolean', description: 'Reduziu o dano à metade.' },
     nature: NATURE_SCHEMA,

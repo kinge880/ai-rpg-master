@@ -230,7 +230,13 @@ export function applyEffects(party: Character[], effects: Effect[]): EffectsResu
   };
   const queue = [...effects];
   for (let i = 0; i < queue.length; i++) {
-    const e = queue[i];
+    let e = queue[i];
+    // "Teodoro recebe a poção, para Teodoro": quem ganha já é o destino. Se ele "entrega" a si mesmo, quem entrega é o único que tem o item.
+    if (e.to && find(e.to) && find(e.to)?.id === find(e.who)?.id) {
+      const owners = e.change === 'lose' && e.what === 'item' ? [...sheets.values()].filter((c) => c.id !== find(e.who)!.id && findByName(c.inventory, e.name ?? '').status === 'found') : [];
+      if (e.change === 'gain') e = { ...e, to: undefined };
+      else if (owners.length === 1) e = { ...e, who: owners[0].name };
+    }
     const before = find(e.who);
     if (!before) return fail(`personagem "${e.who}" não encontrado ou ambíguo. Personagens da mesa: ${party.map((c) => c.name).join(', ') || 'nenhum'}.`);
     if (e.amount !== undefined && (!Number.isFinite(e.amount) || e.amount < 0)) return fail('quantidade ou valor inválido.');
@@ -316,6 +322,7 @@ export function readEffects(raw: unknown, tolerant = false): { effects: Effect[]
         ? { ability: { description: str(r.description), ...(r.harmful === true || r.harmful === 'true' ? { damageDice: '1d8' } : {}), attribute: ATTRIBUTE_KEYS.find((k) => k === r.attribute), ...(amount !== undefined && !Number.isNaN(amount) ? { costPE: Math.abs(Math.round(amount)) } : {}) } }
         : {}),
       to: str(r.to),
+      by: str(r.by),
       ...(meters !== undefined && !Number.isNaN(meters) && meters > 0 && change === 'lose' && what === 'hp' ? { fallMeters: meters } : {}),
       resisted: r.resisted === true || r.resisted === 'true',
     };

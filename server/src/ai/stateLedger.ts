@@ -61,6 +61,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
             },
             b_nature: NATURE_SCHEMA,
             c_wound: { type: 'string', enum: ['ferimento_novo', 'dor_ou_ferida_antiga', 'nenhum_ferimento'], description: 'ferimento_novo: o trecho mostra o corpo sendo atingido, cortado, queimado ou envenenado agora. dor_ou_ferida_antiga: o que já doía continua doendo. nenhum_ferimento: ouviu, viu, achou, temeu, ou o perigo só se aproximou.' },
+            d_hit_by: { type: 'string', description: 'Só em ferimento: quem deu o golpe. "ambiente" em queda, fogo, veneno, armadilha. Vazio se não há ferimento.' },
             kind: {
               type: 'string',
               enum: [
@@ -70,7 +71,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
               ],
               description: 'nenhuma: o trecho não muda ficha alguma.',
             },
-            character: { type: 'string', description: 'Quem sofre a mudança, compra, vende ou entrega.' },
+            character: { type: 'string', description: 'Quem sofre a mudança, compra, vende ou entrega. Em ferimento, o dono do corpo ferido, nunca quem bateu.' },
             evidence: { type: 'string', description: 'O menor trecho que prova a mudança, copiado literalmente da narração. Até 10 palavras.' },
             severity: { type: 'string', enum: ['minor', 'moderate', 'severe'] },
             amount: { type: 'number', description: 'PV ou PO. Só preencha se o número foi dito.' },
@@ -102,6 +103,11 @@ export const LEDGER_TOOL: AIToolDefinition = {
         },
       },
       ...SCENE_FACTS_SCHEMA,
+      undone: {
+        type: 'array',
+        description: 'Pagamento ou entrega das MUDANÇAS JÁ REGISTRADAS que a narração mostra recusado ou devolvido. Quase sempre vazio.',
+        items: { type: 'object', properties: { number: { type: 'number' }, evidence: { type: 'string', description: 'Trecho copiado que mostra a recusa.' } }, required: ['number', 'evidence'] },
+      },
       untold: { type: 'array', items: { type: 'number' }, description: 'Números das MUDANÇAS JÁ REGISTRADAS que a narração nem sugere: quem lesse a cena estranharia a ficha. Quase sempre vazio.' },
       unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
@@ -129,6 +135,7 @@ export interface NarratedChange {
   quantity?: number;
   condition?: string;
   recipient?: string;
+  hitBy?: string;
 }
 
 export interface LedgerReport {
@@ -278,6 +285,16 @@ export const parseUntold = (res: AIGenerateResult, executions: ToolExecutionReco
   return [...new Set((Array.isArray(raw) ? raw : []).map(Number))].map((n) => committed[n - 1]).filter(Boolean);
 };
 
+/** Pagamentos e entregas que a cena mostra recusados: voltam para quem pagou. */
+export function parseUndone(res: AIGenerateResult, executions: ToolExecutionRecord[], narration: string): ToolExecutionRecord[] {
+  const raw = readPayload(res)?.undone;
+  const committed = executions.filter((t) => t.committed);
+  return (Array.isArray(raw) ? raw : []).flatMap((u) => {
+    const done = committed[Number(u?.number) - 1];
+    return done && isGrounded(String(u?.evidence ?? ''), narration) ? [done] : [];
+  });
+}
+
 /** O que pede outra redação. Vontade inventada não entra: a frase é cortada no fim, sem nova ida à IA. */
 export const auditViolations = (audit: SceneAudit | undefined): string[] => [
   ...(audit?.unanswered.length ? [`Ficou sem resposta a ação de ${audit.unanswered.join(', ')}. Mostre o resultado do que fez.`] : []),
@@ -319,6 +336,7 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
       quantity: num(c.quantity),
       condition: str(c.condition),
       recipient: str(c.recipient),
+      hitBy: str(c.d_hit_by),
     }));
 }
 
@@ -443,6 +461,8 @@ export async function applyNarratedChanges(params: {
   narration: string;
   changes: NarratedChange[];
   executions: ToolExecutionRecord[];
+  /** Pagamento igual ao da cena anterior, que ninguém declarou de novo. */
+  paidBefore?: (hero: string, amount: number | undefined) => boolean;
 }): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
   const { db, world, campaignId, narration } = params;
   const applied: ToolExecutionRecord[] = [];
@@ -519,6 +539,20 @@ export async function applyNarratedChanges(params: {
       case 'damage':
       case 'death': {
         if (char.conditions.includes('Morto')) break;
+        // Ninguém se fere com o próprio golpe: quem bateu foi anotado no lugar de quem apanhou.
+        const hitter = change.hitBy ? world.findCharacter(campaignId, change.hitBy) : undefined;
+        if (hitter?.id === char.id) break;
+        const fight = db.getCombat(campaignId)?.active ? db.getTacticalMap(campaignId)?.tokens ?? [] : undefined;
+        if (fight && !lookup(marks, char.name, 'damage')) {
+          // Na luta, golpe só vale se passou pelo combate. O lugar ainda pode ferir.
+          const foe = change.hitBy ? findByName(fight, change.hitBy) : undefined;
+          if (foe?.status === 'found') {
+            // Se foi ele quem levou um golpe agora, a conferência só trocou os dois.
+            if (!lookup(marks, foe.entry.name, 'damage')) mismatches.push(`${foe.entry.name} não feriu ${char.name} nesta cena.`);
+            break;
+          }
+          if (!/^(?:o )?ambiente$/i.test(change.hitBy ?? '')) break;
+        }
         if (pending('damage', `O golpe contra ${char.name} não causou dano.`)) {
           // Número que o texto não diz é invenção da conferência: aí o servidor sorteia pela gravidade.
           if (change.kind === 'damage' && change.amount && new RegExp(`(?<!\\d)${change.amount}(?!\\d)`).test(narration)) {
@@ -591,7 +625,11 @@ export async function applyNarratedChanges(params: {
         await run('trade', { characterName: char.name, action: 'sell', itemName: item, quantity, gold: change.amount });
         break;
       case 'give': {
-        const to = change.recipient ? world.findCharacter(campaignId, change.recipient) : undefined;
+        const spoken = ` ${normalizeText(sentences(narration).find((s) => isGrounded(change.evidence, s)) ?? change.evidence)} `;
+        const named = change.recipient ? [] : world.characterNames(campaignId).filter((n) => n !== char.name && spoken.includes(` ${normalizeText(n).split(' ')[0]} `));
+        // Sem destinatário anotado, vale o único colega citado na frase: o item não pode sumir no caminho.
+        const to = world.findCharacter(campaignId, change.recipient ?? (named.length === 1 ? named[0] : ''));
+        if (!item && params.paidBefore?.(char.name, change.amount)) break;
         if (!pending(item ? `loss:${itemKey}` : 'gold', `${char.name} não entregou nada.`)) break;
         if (to) {
           await run('trade', {
@@ -612,6 +650,7 @@ export async function applyNarratedChanges(params: {
       case 'gold_gain':
       case 'gold_spend': {
         const spending = change.kind === 'gold_spend';
+        if (spending && params.paidBefore?.(char.name, change.amount)) break;
         if (!pending('gold', `${char.name} não ${spending ? 'gastou' : 'recebeu'} dinheiro.`)) break;
         if (!change.amount) {
           mismatches.push(`Diga quantas PO ${char.name} ${spending ? 'gastou' : 'recebeu'}: nada foi registrado.`);

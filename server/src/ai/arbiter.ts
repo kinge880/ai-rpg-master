@@ -21,14 +21,15 @@ export const ARBITER_TOOL: AIToolDefinition = {
           // As letras mantêm a ordem do raciocínio em modelos que devolvem os campos em ordem alfabética.
           properties: {
             a_character: { type: 'string', description: 'Quem age.' },
-            b_kind: { type: 'string', enum: ['faz', 'ataca', 'procura', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia, atira ou agarra outra pessoa ou criatura, agora, para ferir ou dominar. procura: examina, lê, segue, escuta ou revista para descobrir algo. pergunta e pensa: nada acontece ainda.' },
+            b_kind: { type: 'string', enum: ['faz', 'ataca', 'procura', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia ou atira em outra pessoa ou criatura, agora, para ferir. Segurar, empurrar e jogar algo fora é faz. procura: examina, lê, segue, escuta, revista ou paga para descobrir algo. pergunta e pensa: nada acontece ainda.' },
             c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 12 palavras.' },
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
             e_fall_meters: { type: 'number', description: 'Metros de queda livre. 0 se não há, ou se corda, água ou magia segura.' },
-            f_gold_spent: { type: 'number', description: 'Moedas que a pessoa gasta ou entrega. 0 se nada, ou se ainda está negociando.' },
+            f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
             g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
             h_opposed: { type: 'string', description: 'Quem resiste a esta ação, se o resultado é incerto. Vazio se ninguém resiste.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
+            k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
           },
           required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed'],
@@ -58,6 +59,9 @@ export interface Ruling {
   dc: number;
 }
 
+const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
+
 type Action = { actor: string; text: string };
 
 export const buildArbiterMessages = (actions: Action[], characters: Character[], scene: string, npcs: NPCEntity[]): AIMessage[] => [
@@ -80,8 +84,6 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
   const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
   if (!Array.isArray(raw)) return undefined;
   const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-  const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
   return raw.flatMap((r: Record<string, unknown>): Ruling[] => {
     if (!r || typeof r !== 'object' || !['faz', 'ataca', 'procura'].includes(String(r.b_kind))) return [];
     const found = findByName(characters, str(r.a_character));
@@ -93,20 +95,40 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const said = contentStems(mine);
     const fall = num(r.e_fall_meters);
     // O ferimento de um golpe é de quem o leva, e a arma usada não se perde. Quem só examina também não gasta nada.
-    const costs = r.b_kind !== 'ataca';
-    const spends = r.b_kind === 'faz';
+    // Golpe sem alvo não é golpe: quem atira a adaga no mar só fica sem ela.
+    const target = r.b_kind === 'ataca' ? named(r.h_opposed) : undefined;
+    const costs = !target;
+    // Quem paga para descobrir também paga.
+    const spends = costs;
     return [{
       character: found.entry.name,
       harm: !costs ? undefined : (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
       fallMeters: costs && fall >= 3 ? Math.min(60, fall) : undefined,
       goldSpent: spends ? Math.max(0, Math.round(num(r.f_gold_spent))) : 0,
       // Ninguém perde um item de que não falou.
-      itemLost: spends && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
+      itemLost: spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
       opposed: named(r.h_opposed),
-      attacks: r.b_kind === 'ataca' ? named(r.h_opposed) ?? 'quem está na frente' : undefined,
+      attacks: target,
       attribute: str(r.i_attribute) || undefined,
       dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),
     }];
+  });
+}
+
+/**
+ * Quem fez algo que qualquer pessoa consegue: não há o que o dado decidir. Procurar sempre pode falhar, e mexer com
+ * alguém do mundo também, a não ser para pagar.
+ */
+export function parseCertain(res: AIGenerateResult, actions: Action[], characters: Character[], npcs: NPCEntity[]): string[] {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  return (Array.isArray(raw) ? raw : []).flatMap((r: Record<string, unknown>) => {
+    if (!r || (r.k_can_fail !== false && r.k_can_fail !== 'false') || !['faz', 'ataca', 'pensa', 'so_fala'].includes(String(r.b_kind))) return [];
+    if (named(r.h_opposed)) return [];
+    const found = findByName(characters, String(r.a_character ?? ''));
+    if (found.status !== 'found') return [];
+    const said = contentStems(actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' '));
+    const withSomeone = npcs.some((n) => [...contentStems(n.name)].some((w) => said.has(w)));
+    return withSomeone && !(Number(r.f_gold_spent) > 0) ? [] : [found.entry.name];
   });
 }
 

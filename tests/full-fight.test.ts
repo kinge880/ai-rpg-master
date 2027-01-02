@@ -755,3 +755,78 @@ describe('Sexta medição na mesa de verdade', () => {
     expect(parseOffers(res, [brida], [])!.refused).toEqual([]);
   });
 });
+
+describe('Sétima medição na mesa de verdade', () => {
+  const fight = (t: ReturnType<typeof table>, turn: string, name = 'Guarda') => {
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name, hp: 14 }] });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === turn) });
+  };
+  const sell = (amount: number): Tool => ['apply_consequences', { cause: 'compra da corda', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount }, { who: 'Brida', what: 'item', change: 'gain', name: 'Corda', nature: 'coisa_que_se_guarda' }] }];
+
+  it('o Mestre marcou aceita, mas a cena recusa: nada é cobrado', async () => {
+    const t = table({ reply: 'recusada', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })], rules: () => [['apply_consequences', { cause: 'Pagamento', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }] }]], brief: () => ({ deal: 'aceita' }) });
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Dou cinco moedas para Iracema entregar o irmão');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+
+  it('a compra da cena anterior não volta quando ninguém fala dela', async () => {
+    let price = 5;
+    const t = table({ reply: 'aceita', judge: () => [judged('Brida', 'faz', { f_gold_spent: price === 5 ? 5 : 0 })], rules: () => [sell(price)] });
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Compro a corda por cinco moedas');
+    await t.turn();
+    price = 2;
+    t.act('Brida', 'Olho para o farol');
+    await t.turn();
+    expect(t.hero('Brida').gold).toBe(gold - 5);
+    expect(t.hero('Brida').inventory.find((i) => i.name === 'Corda')?.quantity).toBe(1);
+  });
+
+  it('o Mestre esquece o dado do golpe ou chama o inimigo de outro nome: o dado abre do mesmo jeito', async () => {
+    for (const rules of [() => [], () => [['resolve_attack', { attackerName: 'Brida', targetName: 'guarda mais hostil' }]] as Tool[]]) {
+      const t = table({ rules, judge: () => [judged('Brida', 'ataca', { h_opposed: 'a ameaça mais próxima' })] });
+      t.world.upsertNPC({ campaignId: t.id, name: 'Guarda mais hostil', role: 'guarda', publicSummary: '' });
+      fight(t, 'Brida', 'O guarda');
+      t.act('Brida', 'Ataco a ameaça mais próxima!');
+      await t.turn();
+      expect(t.pending().map((p) => p.attack?.targetName)).toEqual(['O guarda']);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('ninguém descansa sem pedir, golpe comum não gasta energia, e susto não vira condição', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'procura')],
+      rules: () => [['rest', { kind: 'short' }], ['apply_consequences', { cause: 'Golpe', effects: [{ who: 'Brida', what: 'pe', change: 'lose', amount: 1 }, { who: 'Teodoro', what: 'condition', change: 'gain', name: 'Tenso' }] }]],
+    });
+    const brida = t.hero('Brida');
+    db.saveCharacter({ ...brida, hpCurrent: 5 });
+    fight(t, 'Brida');
+    t.act('Brida', 'Olho em volta');
+    await t.turn();
+    t.world.endCombat(t.id);
+    await t.turn();
+    expect([t.hero('Brida').hpCurrent, t.hero('Brida').peCurrent, t.hero('Teodoro').conditions]).toEqual([5, brida.peCurrent, []]);
+  });
+
+  it('golpe de inimigo escrito na conta do herói também não chega ao narrador', async () => {
+    const t = table({ brief: () => ({ beats: [{ cause: 'Teodoro', text: 'O guarda revida e atinge Teodoro.' }, { cause: 'Brida', text: 'Brida recua.' }] }) });
+    fight(t, 'Brida');
+    t.act('Brida', 'Recuo');
+    await t.turn();
+    expect(t.told.at(-1)).not.toContain('revida');
+    expect(t.told.at(-1)).toContain('Guarda não golpeia ninguém nesta cena');
+  });
+
+  it('o que um NPC sabe só sai pela boca dele', async () => {
+    const t = table({ brief: () => ({ npcs: [{ name: 'Iracema', cause: 'mundo', reaction: 'Ela sabe que Anselmo está vivo na Câmara da Maré. Ela aperta a lanterna.' }] }) });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Iracema', role: 'pescadora', publicSummary: '', knows: ['Anselmo está vivo na Câmara da Maré'] });
+    t.act('Brida', 'Olho para Iracema');
+    await t.turn();
+    expect(t.told.at(-1)).not.toContain('Câmara da Maré');
+  });
+});

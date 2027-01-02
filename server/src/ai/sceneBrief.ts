@@ -278,6 +278,18 @@ export function dropDeeds(brief: SceneBrief, idle: string[], strikers: string[])
   return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !byIdle(n.cause) && !blow(n.name)) };
 }
 
+/** O que um NPC sabe sai pela boca dele. Contado pelo narrador ("ela sabe que..."), seria ler a mente de alguém. */
+export function dropMinds(brief: SceneBrief, minds: Secret[], known: string[]): SceneBrief {
+  const open = [...known, ...brief.reveals, ...brief.npcs.map((n) => n.says ?? '')];
+  const clean = (s: string, who: string) => {
+    const mine = minds.filter((m) => m.npc && normalizeText(who).includes(normalizeText(m.npc).split(' ')[0]));
+    const bad = findLeaks(s, mine, open).map((l) => l.sentence);
+    return bad.length ? dropSentences(s, bad) : s;
+  };
+  const kept = brief.beats.map((text, i) => ({ text: clean(text, text), cause: brief.causes?.[i] ?? '' })).filter((b) => b.text);
+  return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.map((n) => ({ ...n, reaction: clean(n.reaction, n.name), tell: n.tell && (clean(n.tell, n.name) || undefined) })), hook: clean(brief.hook, brief.hook) };
+}
+
 /** Golpe de inimigo que o combate não resolveu não aconteceu, mesmo que o Mestre o tenha escrito. */
 export function dropPhantomBlows(brief: SceneBrief, foes: string[], heroes: string[]): SceneBrief {
   const has = (said: string, names: string[]) => {
@@ -286,8 +298,13 @@ export function dropPhantomBlows(brief: SceneBrief, foes: string[], heroes: stri
   };
   const firsts = heroes.map((h) => normalizeText(h).split(' ')[0]);
   const onHero = (said: string) => normalizeText(said).split(' ').some((w) => firsts.includes(w));
-  const byHero = (cause: string) => onHero(cause);
-  const kept = brief.beats.map((text, i) => ({ text, cause: brief.causes?.[i] ?? '' })).filter((b) => byHero(b.cause) || !(has(`${b.cause} ${b.text}`, foes) && onHero(b.text)));
+  /** "O guarda revida e atinge Teodoro" vem na conta de Teodoro, mas quem age é o guarda: ele aparece primeiro. */
+  const foeActs = (said: string) => {
+    const words = normalizeText(said).split(' ');
+    const at = words.findIndex((w) => firsts.includes(w));
+    return at > 0 && has(words.slice(0, at).join(' '), foes);
+  };
+  const kept = brief.beats.map((text, i) => ({ text, cause: brief.causes?.[i] ?? '' })).filter((b) => !foeActs(b.text) && (onHero(b.cause) || !(has(`${b.cause} ${b.text}`, foes) && onHero(b.text))));
   return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !(has(n.name, foes) && onHero(n.reaction))) };
 }
 
@@ -330,8 +347,8 @@ export const instructionsIn = (script: string): string[] => script.split('\n').f
 /** O registro da ficha dito como na mesa: quem escreve a cena não vê números de regra, então não os copia. */
 export const inWords = (line: string): string =>
   line
-    .replace(/ \(d20 [^)]*\): (?:CRÍTICO! )?ACERTO \([^)]*\)/g, ' e ACERTOU')
-    .replace(/ \(d20 [^)]*\): ERROU/g, ' e ERROU: o golpe não toca em ninguém')
+    .replace(/ \(d20 [^)]*\): (?:CRÍTICO! )?ACERTO \([^)]*\)/g, ' e ACERTOU, com um golpe só')
+    .replace(/ \(d20 [^)]*\): ERROU/g, ' e ERROU, com um golpe só')
     .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave' : 'leva um ferimento'))
     .replace(/HP \+\d+ \([^)]*\)/g, 'recupera parte das forças')
     .replace(/HP -?\d+\/\d+/g, 'morre')
@@ -350,7 +367,7 @@ export const sheetTalk = (narration: string): string[] =>
   sentences(narration).filter((s) => /(?<![\p{L}])(?:HP|PV|PE|XP|CD|\d?d20)(?![\p{L}])|\(-?\d+\/\d+\)|pontos? de (?:vida|energia|experiência)/u.test(s));
 
 /** O roteiro em linguagem de narrador. `waiting`: quem ainda vai rolar e o que tentou. */
-export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = [], rolled = false): string {
+export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = [], rolled = false, blow = false): string {
   const pace = { rapido: 'Ritmo rápido: frases curtas, de 50 a 80 palavras.', normal: 'Ritmo normal: de 70 a 120 palavras.', lento: 'Ritmo lento, de 90 a 150 palavras: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
   return [
     '[ROTEIRO DA CENA]',
@@ -366,11 +383,12 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
+    ...(blow ? ['Este golpe é o centro da cena: de 60 a 100 palavras. Dê a ele corpo e consequência, com a arma, o chão, o som e o rosto de quem o recebeu ou escapou.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
       ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina antes do contato, com a distância ainda aberta: mostre o lugar e como os outros reagem ao primeiro movimento. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]
       : []),
-    waiting.length ? 'Cena curta: de 30 a 50 palavras.' : pace,
+    waiting.length ? 'Cena curta: de 30 a 50 palavras.' : blow ? '' : pace,
     ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),
     'Escreva agora a narração, e só ela.',
   ].join('\n');

@@ -164,6 +164,17 @@ describe('O que não muda a cena não segura a cena', () => {
   }, 10000);
 });
 
+describe('O Mestre que não responde', () => {
+  it('na NVIDIA, a cena sai com o roteiro curto em vez de esperar meio minuto', async () => {
+    const t = table((s) => (s === 'direcao' ? { ms: 40000 } : {}), 'nvidia');
+    const started = Date.now();
+    const { narrationEvent } = await t.act();
+    expect(narrationEvent!.content).toContain('Kael empurra a porta');
+    expect(Date.now() - started).toBeLessThan(13000);
+    expect(t.asked.filter((a) => a.stage === 'direct_scene')).toHaveLength(1);
+  }, 20000);
+});
+
 describe('Ficha, dado e texto saem da mesma decisão', () => {
   const ROLL: [string, Record<string, unknown>] = ['request_roll', { targetCharacterName: 'Kael', reason: 'Puxar a grade', attribute: 'FOR', dc: 13 }];
   const plan = {

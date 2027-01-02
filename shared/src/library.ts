@@ -120,3 +120,14 @@ export interface CampaignStoryLink {
   coverScene: CoverScene;
   coverImageUrl?: string;
 }
+
+/** Uma imagem da aventura e a cena para a qual foi pintada. */
+export interface GalleryScene {
+  id: string;
+  image: string;
+  text: string;
+  /** Quem agiu para a cena acontecer. */
+  heroes: string[];
+  chapter?: string;
+  createdAt: string;
+}

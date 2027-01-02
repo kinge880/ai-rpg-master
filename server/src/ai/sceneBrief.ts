@@ -1,5 +1,9 @@
 import type { AIGenerateResult, AIToolDefinition } from './types.js';
+import { normalizeText } from '../engine/transactions.js';
 import { dropSentences, findLeaks, type Secret } from './secrets.js';
+
+/** Liga cada acontecimento a quem o provocou: se essa pessoa ainda vai rolar um dado, ele não aconteceu. */
+const CAUSE = { type: 'string', description: 'O nome do personagem de jogador cuja ação causa isto, ou "mundo" se aconteceria de qualquer jeito.' };
 
 /**
  * O que o Mestre, que conhece os segredos, entrega ao narrador, que não conhece.
@@ -12,33 +16,18 @@ export const BRIEF_TOOL: AIToolDefinition = {
   parameters: {
     type: 'object',
     properties: {
-      intents: {
+      beats: {
         type: 'array',
-        description: 'Como você leu cada ação dos jogadores.',
+        description:
+          'De 1 a 4 acontecimentos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Nunca explique o motivo escondido.',
         items: {
           type: 'object',
           properties: {
-            actor: { type: 'string' },
-            action: { type: 'string', enum: ['attack', 'leap', 'steal', 'social', 'examine', 'move', 'item', 'magic', 'rest', 'other'] },
-            modality: {
-              type: 'string',
-              enum: ['done', 'negated', 'aborted', 'conditional', 'hypothetical', 'question', 'bluff'],
-              description: 'done: fez. Os outros não aconteceram de verdade.',
-            },
+            cause: CAUSE,
+            text: { type: 'string', description: 'O que acontece, em até 20 palavras.' },
           },
-          required: ['actor', 'action', 'modality'],
+          required: ['cause', 'text'],
         },
-      },
-      beats: {
-        type: 'array',
-        items: { type: 'string' },
-        description:
-          'De 2 a 4 acontecimentos em ordem, até 20 palavras cada, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. O que depende de um teste de dado não vem aqui. Nunca explique o motivo escondido.',
-      },
-      afterRoll: {
-        type: 'array',
-        items: { type: 'string' },
-        description: 'Até 2 acontecimentos que só valem se um teste de dado der certo. Vazio se nada depende de dado.',
       },
       npcs: {
         type: 'array',
@@ -47,17 +36,26 @@ export const BRIEF_TOOL: AIToolDefinition = {
           type: 'object',
           properties: {
             name: { type: 'string' },
+            cause: CAUSE,
             reaction: { type: 'string', description: 'O que faz e o tom, conforme o temperamento, o que quer e o que já viveu com o grupo.' },
             says: { type: 'string', description: 'O que afirma em voz alta. Pode ser mentira: não avise que é.' },
             tell: { type: 'string', description: 'Sinal visível que um jogador atento pode notar, sem explicar.' },
           },
-          required: ['name', 'reaction'],
+          required: ['name', 'cause', 'reaction'],
         },
       },
       reveals: {
         type: 'array',
-        items: { type: 'string' },
-        description: 'Segredos que os personagens descobrem DE VERDADE nesta cena, por mérito do que fizeram. Quase sempre vazio.',
+        description: 'Segredos que um personagem descobre DE VERDADE nesta cena, por mérito do que fez. Quase sempre vazio.',
+        items: {
+          type: 'object',
+          properties: {
+            earnedBy: { type: 'string', description: 'O personagem de jogador que descobriu, ou "ninguém" se só aconteceu na frente deles.' },
+            how: { type: 'string', description: 'O que ele fez nesta rodada que levou ao segredo.' },
+            secret: { type: 'string' },
+          },
+          required: ['earnedBy', 'how', 'secret'],
+        },
       },
       place: { type: 'string', description: 'Só se o grupo mudou de lugar: o nome do lugar novo.' },
       hook: { type: 'string', description: 'A situação em aberto que pede uma decisão dos jogadores.' },
@@ -70,9 +68,9 @@ export const BRIEF_TOOL: AIToolDefinition = {
 export interface SceneBrief {
   intents: Array<{ actor?: string; action?: string; modality?: string }>;
   beats: string[];
-  /** Só acontece se nenhum dado ficou pendente. */
-  afterRoll?: string[];
-  npcs: Array<{ name: string; reaction: string; says?: string; tell?: string }>;
+  /** Quem provocou cada acontecimento, na mesma ordem de beats. */
+  causes?: string[];
+  npcs: Array<{ name: string; cause?: string; reaction: string; says?: string; tell?: string }>;
   reveals: string[];
   hook: string;
   place?: string;
@@ -85,15 +83,23 @@ const objects = (v: unknown) => list(v).filter((x): x is Record<string, unknown>
 
 export function readBrief(args: Record<string, unknown> | undefined): SceneBrief | undefined {
   if (!args) return undefined;
+  const beats = list(args.beats)
+    .map((b) => (b && typeof b === 'object' ? { cause: text((b as Record<string, unknown>).cause), text: text((b as Record<string, unknown>).text) } : { cause: '', text: text(b) }))
+    .filter((b) => b.text)
+    .slice(0, 8);
   const brief: SceneBrief = {
     intents: objects(args.intents).map((i) => ({ actor: text(i.actor), action: text(i.action), modality: text(i.modality) })),
-    beats: list(args.beats).map(text).filter(Boolean).slice(0, 8),
-    afterRoll: list(args.afterRoll).map(text).filter(Boolean).slice(0, 2),
+    beats: beats.map((b) => b.text),
+    causes: beats.map((b) => b.cause),
     npcs: objects(args.npcs)
-      .map((n) => ({ name: text(n.name), reaction: text(n.reaction), says: text(n.says) || undefined, tell: text(n.tell) || undefined }))
+      .map((n) => ({ name: text(n.name), cause: text(n.cause), reaction: text(n.reaction), says: text(n.says) || undefined, tell: text(n.tell) || undefined }))
       .filter((n) => n.name)
       .slice(0, 6),
-    reveals: list(args.reveals).map(text).filter(Boolean).slice(0, 3),
+    reveals: list(args.reveals)
+      // Segredo que ninguém procurou continua segredo.
+      .map((r) => (r && typeof r === 'object' ? (/^(?:|ningu[eé]m|mundo|none)$/i.test(text((r as Record<string, unknown>).earnedBy)) ? '' : text((r as Record<string, unknown>).secret)) : text(r)))
+      .filter(Boolean)
+      .slice(0, 3),
     hook: text(args.hook),
     place: text(args.place) || undefined,
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
@@ -163,13 +169,38 @@ export function sanitizeBrief(brief: SceneBrief, secrets: Secret[], known: strin
     removed.push(...bad);
     return bad.length ? dropSentences(s, bad) : s;
   };
-  const beats = brief.beats.map(clean).filter(Boolean);
+  const kept = brief.beats.map((b, i) => ({ text: clean(b), cause: brief.causes?.[i] ?? '' })).filter((b) => b.text);
   const npcs = brief.npcs.map((n) => ({ ...n, reaction: clean(n.reaction), says: n.says && (clean(n.says) || undefined), tell: n.tell && (clean(n.tell) || undefined) }));
-  return { brief: { ...brief, beats, npcs, hook: clean(brief.hook) }, removed: [...new Set(removed)] };
+  return { brief: { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs, hook: clean(brief.hook) }, removed: [...new Set(removed)] };
 }
 
-/** O roteiro em linguagem de narrador. */
-export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = []): string {
+/**
+ * Tira do roteiro o que ainda não aconteceu: tudo o que nasce da ação de quem vai rolar um dado ou teve o pedido recusado.
+ * Quem escreve a cena não recebe o desfecho, então não tem como adiantá-lo.
+ */
+export function withholdOutcomes(brief: SceneBrief, unsettled: string[]): SceneBrief {
+  if (unsettled.length === 0) return brief;
+  const first = (s: string) => normalizeText(s).split(' ')[0];
+  const names = unsettled.map(first);
+  // Sem a causa escrita, vale quem é citado.
+  const depends = (cause: string | undefined, said: string) => {
+    const words = normalizeText(cause || said).split(' ');
+    return names.some((n) => words.includes(n));
+  };
+  const kept = brief.beats.map((text, i) => ({ text, cause: brief.causes?.[i] ?? '' })).filter((b) => !depends(b.cause, b.text));
+  return {
+    ...brief,
+    beats: kept.map((b) => b.text),
+    causes: kept.map((b) => b.cause),
+    npcs: brief.npcs.filter((n) => !depends(n.cause, `${n.name} ${n.reaction}`)),
+    reveals: [],
+    place: undefined,
+    hook: '',
+  };
+}
+
+/** O roteiro em linguagem de narrador. `waiting`: quem ainda vai rolar e o que tentou. */
+export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = []): string {
   const pace = { rapido: 'Ritmo rápido: frases curtas, de 50 a 80 palavras.', normal: 'Ritmo normal: de 70 a 120 palavras.', lento: 'Ritmo lento, de 90 a 150 palavras: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
   return [
     '[ROTEIRO DA CENA]',
@@ -185,12 +216,15 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro):\n${results.map((r) => `- ${r}`).join('\n')}`] : []),
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${r}`).join('\n')}`] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
-    pace,
+    ...(waiting.length
+      ? [`DADO PENDENTE:\n${waiting.map((w) => `- ${w}`).join('\n')}\nMostre só a tentativa começando e pare no instante antes do resultado. Ninguém consegue, falha, descobre, recebe, aceita nem recusa nada por causa dela ainda. Termine nesse suspense, sem contar o que virá.`]
+      : []),
+    waiting.length ? 'Cena curta: de 40 a 70 palavras.' : pace,
     ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),
     'Escreva agora a narração, e só ela.',
   ].join('\n');
 }
 
-/** O Mestre responde dois pedidos ao mesmo tempo: um mexe nas fichas, o outro entrega a cena. */
-export const RULES_ONLY = `[REGISTRO] Neste pedido, só aplique as regras: chame, em uma única resposta, as ferramentas que a situação exige (ficha, dado, combate, missão, recado secreto). O roteiro da cena sai em outro pedido, ao mesmo tempo: escolha o desfecho mais natural para os dois combinarem. Se nada muda na ficha nem precisa de dado, responda só: nada.`;
-export const SCRIPT_ONLY = `[ROTEIRO] Neste pedido, só entregue a cena por ${BRIEF_TOOL.name}. Fichas e testes de dado são registrados em outro pedido, ao mesmo tempo: escolha o desfecho mais natural para os dois combinarem. O que depende de um dado vai em afterRoll, e o resto em beats.`;
+/** Ficha, dado e roteiro saem da mesma resposta: pedidos separados decidiam finais diferentes para a mesma ação. */
+export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só e responda em uma única resposta, com todas as chamadas juntas: primeiro as ferramentas que a situação exige (ficha, dado, combate, missão, recado secreto), depois ${BRIEF_TOOL.name}, sempre. O roteiro conta exatamente o que as ferramentas registram: nada ganho, perdido, pago ou ferido em um só dos dois. Se a ação de alguém pede um dado, o roteiro não conta o resultado dela. Seja breve.`;
+export const SCRIPT_MISSING = `[ROTEIRO] Falta entregar a cena. Chame ${BRIEF_TOOL.name} agora, de acordo com os resultados acima.`;

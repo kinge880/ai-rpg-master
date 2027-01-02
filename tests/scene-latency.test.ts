@@ -10,6 +10,8 @@ const SECRET = 'O prefeito Aldric entregou os moradores ao culto da Lua Pálida.
 type Stage = 'judge_actions' | 'report_narrated_changes' | 'update_backstage' | 'direcao' | 'direct_scene' | 'narracao' | 'sugestoes';
 type Reply = { ms?: number; args?: Record<string, unknown>; text?: string; tools?: Array<[string, Record<string, unknown>]> };
 
+const SCRIPT = { beats: [{ cause: 'Kael', text: 'Kael empurra a porta.' }], hook: 'Algo se mexe.' };
+
 let db: GameDatabase;
 beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
@@ -37,8 +39,8 @@ function table(reply: (stage: Stage, nth: number) => Reply = () => ({}), provide
       const base = { text: '', inputTokens: 1, outputTokens: 1 };
       if (stage === 'narracao') return { ...base, toolCalls: [], text: r.text ?? 'Kael empurra a porta e ela cede com um gemido. Lá dentro, algo se arrasta no escuro.' };
       if (stage === 'sugestoes') return { ...base, toolCalls: [], text: '["Recuar", "Gritar", "Acender a tocha"]' };
-      if (stage === 'direcao') return { ...base, text: 'nada', toolCalls: (r.tools ?? []).map(([name, a], i) => ({ id: `d${i}`, name, arguments: a })) };
-      const args = { ...(stage === 'direct_scene' ? { beats: ['Kael empurra a porta.'], hook: 'Algo se mexe.' } : { changes: [], actors: [], rolls: [] }), ...r.args };
+      if (stage === 'direcao') return { ...base, toolCalls: [...(r.tools ?? []), ...(r.args?.noScript ? [] : [['direct_scene', { ...SCRIPT, ...r.args }] as const])].map(([name, a], i) => ({ id: `d${i}`, name, arguments: a })) };
+      const args = { ...(stage === 'direct_scene' ? SCRIPT : { changes: [], actors: [], rolls: [] }), ...r.args };
       return { ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] };
     },
   });
@@ -51,7 +53,7 @@ function table(reply: (stage: Stage, nth: number) => Reply = () => ({}), provide
 
 describe('O que não muda a cena não segura a cena', () => {
   it('a cena sai sem esperar os bastidores, e o juiz trabalha junto com o Mestre', async () => {
-    const slow: Partial<Record<Stage, number>> = { judge_actions: 300, direcao: 300, direct_scene: 300, narracao: 100, report_narrated_changes: 100, update_backstage: 900 };
+    const slow: Partial<Record<Stage, number>> = { judge_actions: 300, direcao: 300, narracao: 100, report_narrated_changes: 100, update_backstage: 900 };
     const t = table((s) => ({ ms: slow[s] }));
     const started = Date.now();
     const { narrationEvent } = await t.act();
@@ -62,7 +64,7 @@ describe('O que não muda a cena não segura a cena', () => {
     expect(steps.map((s) => s.stage)).toContain('bastidores');
     const at = (stage: string) => steps.find((s) => s.stage === stage)!.at!;
     expect(at('direcao') - at('arbitro')).toBeLessThan(100);
-    expect(at('roteiro') - at('arbitro')).toBeLessThan(100);
+    expect(steps.map((s) => s.stage)).not.toContain('roteiro');
     expect(t.trace().ms).toBeLessThan(750);
   });
 
@@ -156,24 +158,79 @@ describe('O que não muda a cena não segura a cena', () => {
   }, 10000);
 });
 
-describe('Regras e roteiro ao mesmo tempo', () => {
-  const beats = { beats: ['Kael puxa a corda.'], afterRoll: ['A grade se abre.'], hook: 'E agora?' };
-  const script = async (tools: Array<[string, Record<string, unknown>]>) => {
-    const t = table((s) => (s === 'direct_scene' ? { args: beats } : s === 'direcao' ? { tools } : {}));
-    await t.act('Puxo a corda');
+describe('Ficha, dado e texto saem da mesma decisão', () => {
+  const ROLL: [string, Record<string, unknown>] = ['request_roll', { targetCharacterName: 'Kael', reason: 'Puxar a grade', attribute: 'FOR', dc: 13 }];
+  const plan = {
+    beats: [{ cause: 'Kael', text: 'A grade se abre.' }, { cause: 'mundo', text: 'A chuva aperta.' }],
+    npcs: [{ name: 'Iracema', cause: 'Kael', reaction: 'aceita as moedas' }, { name: 'Borin', cause: 'mundo', reaction: 'acende o cachimbo' }],
+    hook: 'A passagem está livre.',
+  };
+  const play = async (tools: Array<[string, Record<string, unknown>]>, reply: (s: Stage, nth: number) => Reply = () => ({})) => {
+    const t = table((s, nth) => (s === 'direcao' ? { tools, args: plan } : reply(s, nth)));
+    const { narrationEvent } = await t.act('Puxo a corda');
     await t.ai.backstageDone(t.id);
-    return t.asked.find((a) => a.stage === 'narracao')!.req.messages.at(-1)!.content;
+    return { t, content: narrationEvent!.content, told: t.asked.find((a) => a.stage === 'narracao')!.req.messages.at(-1)!.content };
   };
 
-  it('o que depende de um dado só é contado quando não há dado pendente', async () => {
-    expect(await script([])).toContain('A grade se abre');
-    const waiting = await script([['request_roll', { targetCharacterName: 'Kael', reason: 'Puxar a grade', attribute: 'FOR', dc: 13 }]]);
-    expect(waiting).toContain('Kael puxa a corda');
-    expect(waiting).not.toContain('A grade se abre');
+  it('com um dado pendente, o narrador não recebe o desfecho nem a reação de quem dependia dele', async () => {
+    const free = (await play([])).told;
+    for (const line of ['A grade se abre', 'aceita as moedas', 'A passagem está livre']) expect(free).toContain(line);
+    const { told } = await play([ROLL]);
+    for (const line of ['A grade se abre', 'aceita as moedas', 'A passagem está livre']) expect(told).not.toContain(line);
+    expect(told).toContain('A chuva aperta');
+    expect(told).toContain('acende o cachimbo');
+    expect(told).toContain('Kael: Puxo a corda');
+  });
+
+  it('o dado aberto pelo árbitro também segura o desfecho', async () => {
+    const { told } = await play([], (s) => (s === 'judge_actions' ? { args: { actions: [{ a_character: 'Kael', b_kind: 'faz', c_body: 'puxa', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: 'o guarda', i_attribute: 'FOR', j_difficulty: 13 }] } } : {}));
+    expect(told).not.toContain('A grade se abre');
+  });
+
+  it('pedido recusado não chega ao narrador como acontecimento', async () => {
+    const { told } = await play([['apply_consequences', { cause: 'suborno', effects: [{ who: 'Kael', what: 'gold', change: 'lose', amount: 9000, nature: 'numero_da_ficha' }] }]]);
+    expect(told).not.toContain('A grade se abre');
+    expect(told).toContain('NÃO ACONTECEU');
+  });
+
+  it('se o texto se adianta ao dado, a frase sai e a ficha não muda', async () => {
+    const text = 'Kael segura a corda e firma os pés no barro. Kael acha um mapa atrás da grade. A chuva aperta e Borin acende o cachimbo.';
+    const { t, content } = await play([ROLL], (s) =>
+      s === 'narracao' ? { text } : s === 'report_narrated_changes'
+        ? { args: { early: [{ character: 'Kael', evidence: 'Kael acha um mapa' }], changes: [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', kind: 'item_gain', character: 'Kael', item: 'mapa', evidence: 'Kael acha um mapa' }] } }
+        : {}
+    );
+    expect(content).not.toContain('mapa');
+    expect(content).toContain('firma os pés');
+    expect(db.listCharacters(t.id)[0].inventory.map((i) => i.name)).not.toContain('mapa');
+  });
+
+  it('mudança gravada que o texto não conta pede outra redação', async () => {
+    const bruised = 'Kael puxa a corda, e ela rasga a palma da mão dele. A grade range e cede de uma vez no escuro.';
+    const { t, content } = await play([['apply_consequences', { cause: 'corda áspera', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]], (s, nth) =>
+      s === 'report_narrated_changes' && nth === 1 ? { args: { untold: [1] } } : s === 'narracao' && nth === 2 ? { text: bruised } : {}
+    );
+    expect(content).toBe(bruised);
+    expect(t.asked.filter((a) => a.stage === 'narracao')[1].req.messages.at(-1)!.content).toMatch(/precisa contar.*-2/);
+  });
+
+  it('o mesmo pagamento não é cobrado duas vezes, nem pelo Mestre nem pelo árbitro', async () => {
+    const pay = (cause: string): [string, Record<string, unknown>] => ['apply_consequences', { cause, effects: [{ who: 'Kael', what: 'gold', change: 'lose', amount: 5, nature: 'numero_da_ficha' }] }];
+    const { t } = await play([pay('suborno'), pay('moedas entregues a Iracema')], (s) => (s === 'judge_actions' ? { args: { actions: [{ a_character: 'Kael', b_kind: 'faz', c_body: 'paga', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 5, g_item_lost: '', h_opposed: '' }] } } : {}));
+    const paid = t.trace().tools.filter((x) => x.committed && JSON.stringify(x.args).includes('gold'));
+    expect(paid).toHaveLength(1);
+  });
+
+  it('se o Mestre esquece o roteiro, ele é pedido com os resultados à vista', async () => {
+    const t = table((s) => (s === 'direcao' ? { args: { noScript: true }, tools: [['apply_consequences', { cause: 'corda', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]] } : {}));
+    await t.act('Puxo a corda');
+    await t.ai.backstageDone(t.id);
+    expect(t.asked.filter((a) => a.stage === 'direct_scene')).toHaveLength(1);
+    expect(JSON.stringify(t.asked.find((a) => a.stage === 'direct_scene')!.req.messages)).toContain('HP -2');
   });
 
   it('a ficha mexida pelas regras chega ao narrador como resultado oficial', async () => {
-    expect(await script([['apply_consequences', { cause: 'corda áspera', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]])).toMatch(/RESULTADO OFICIAL[\s\S]*-2/);
+    expect((await play([['apply_consequences', { cause: 'corda áspera', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]])).told).toMatch(/RESULTADO OFICIAL[\s\S]*-2/);
   });
 
   it('conferência travada não segura a cena, e a ficha é acertada depois', async () => {

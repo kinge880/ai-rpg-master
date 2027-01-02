@@ -22,7 +22,7 @@ export const NATURE_SCHEMA = {
   type: 'string',
   enum: [...NATURES],
   description:
-    'O que isto é de verdade. coisa_que_se_guarda: cabe na mochila e pode ser entregue a outra pessoa. estado_da_pessoa: como o corpo ou a mente dela ficou. numero_da_ficha: vida, energia, moedas, XP, habilidade. cenario_ou_ideia: luz, som, lugar, passagem, informação, favor, promessa.',
+    'O que isto é de verdade. coisa_que_se_guarda: cabe na mochila e pode ser entregue a outra pessoa. estado_da_pessoa: como o corpo ou a mente dela ficou, e que atrapalha ou ajuda o que ela faz. numero_da_ficha: vida, energia, moedas, XP, habilidade. marca_ou_parte_de_algo: mancha, pegada, rastro, pedaço preso a outra coisa. o_que_viu_ou_sabe: percepção, pista, suspeita, perigo por perto. cenario_ou_ideia: luz, som, lugar, passagem, informação, favor, promessa.',
 };
 
 /** Uma mudança de ficha, igual em toda ferramenta que mexe em ficha. */

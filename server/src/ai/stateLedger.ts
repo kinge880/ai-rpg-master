@@ -16,17 +16,18 @@ import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 export const LEDGER_NOTES_SCHEMA = {
   facts: {
     type: 'array',
-    description: 'Até 3 fatos que ainda vão importar daqui a várias cenas. Vazio se nenhum.',
+    description: 'Até 3 fatos novos, ou que mudaram, que ainda vão importar daqui a várias cenas. Vazio se nenhum.',
     items: {
       type: 'object',
       properties: {
+        a_replaces: { type: 'number', description: 'Número do fato em FATOS CONHECIDOS que este corrige, atualiza ou repete, porque os dois não valem ao mesmo tempo. 0 se é outro assunto.' },
         kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
         text: { type: 'string', description: 'Uma frase completa: quem fez, com o nome, e a palavra, o número ou o lugar exato.' },
         people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
         witnesses: { type: 'array', items: { type: 'string' }, description: 'NPCs que viram ou ouviram na cena.' },
         evidence: { type: 'string', description: 'Trecho copiado literalmente da narração ou da ação.' },
       },
-      required: ['kind', 'text', 'evidence'],
+      required: ['a_replaces', 'kind', 'text', 'evidence'],
     },
   },
   settled: {
@@ -254,6 +255,7 @@ export function parseLedgerNews(
       people: names(f.people),
       witnesses: names(f.witnesses),
       evidence: String(f.evidence ?? ''),
+      replaces: scene.facts[Number(f.a_replaces) - 1]?.id,
     }))
     .filter((f) => f.kind in WORLD_FACT_LABELS && f.text && isGrounded(f.evidence, told))
     .slice(0, 3);

@@ -43,7 +43,7 @@ import {
   scoreToModifier,
   weaponReach,
 } from '@rpg/shared';
-import { addWorldFact, alike, closeDeath } from './worldFacts.js';
+import { addWorldFact, alike, closeDeath, sameText } from './worldFacts.js';
 import { GameDatabase } from '../db/database.js';
 import { resolveCheck, rollDice, rollDiceExpression } from '../engine/dice.js';
 import {
@@ -90,6 +90,8 @@ const registered = (toolName: string, args: Record<string, unknown>, missed = fa
 const MAX_ENEMIES = 10;
 
 /** Mais que isto vira lista, não mundo vivo. */
+const PLAN_LISTS = ['hiddenThreats', 'npcLies', 'pendingConsequences', 'openMysteries'] as const;
+const MAX_PLAN_ITEMS = 10;
 const MAX_DISTANT_THREATS = 3;
 
 const MAP_NODE_TYPES: MapNode['type'][] = ['city', 'village', 'dungeon', 'forest', 'mountain', 'ruins', 'camp', 'landmark'];
@@ -1356,15 +1358,21 @@ export class WorldManager {
     return nextMap;
   }
 
-  public updateNarrativePlan(campaignId: string, input: Partial<NarrativePlan> & { worldBible?: string; resolvedThreats?: string[] }): NarrativePlan {
+  public updateNarrativePlan(campaignId: string, input: Partial<NarrativePlan> & { worldBible?: string; resolvedThreats?: string[]; endedItems?: string[] }): NarrativePlan {
     // As ameaças distantes são do servidor: o Mestre só as encerra pelo título.
-    const { resolvedThreats = [], distantThreats: _server, ...partial } = input;
+    const { resolvedThreats = [], endedItems = [], distantThreats: _server, ...partial } = input;
     const current = this.db.getCampaignSecrets(campaignId);
     const solved = (title: string) => resolvedThreats.some((t) => alike(t, title));
     const nextPlan: NarrativePlan = {
       ...current.narrativePlan,
       ...partial,
     };
+    // Cada lista soma: um mistério novo não apaga os outros. Sai só o que foi dado por encerrado, e o mais antigo quando a lista enche.
+    for (const key of PLAN_LISTS) {
+      const open = (current.narrativePlan[key] ?? []).filter((x) => !endedItems.some((e) => sameText(e, x)));
+      const added = (partial[key] ?? []).filter((x, i, all) => !open.some((y) => sameText(x, y)) && all.findIndex((y) => sameText(x, y)) === i);
+      nextPlan[key] = [...open, ...added].slice(-MAX_PLAN_ITEMS);
+    }
     let distant = (current.narrativePlan.distantThreats ?? []).filter((t) => !solved(t.title));
     const left = current.narrativePlan.approachingDanger;
     if (left && solved(left.title)) {

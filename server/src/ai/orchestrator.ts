@@ -11,7 +11,7 @@ import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntent
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
 import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readWhereabouts, same as samePlace, whereLines } from '../world/whereabouts.js';
 import { readChange } from '../engine/consequences.js';
-import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withTargets, type Ruling } from './arbiter.js';
+import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withCreatures, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { CHAPTER_SYSTEM_PROMPT, NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
@@ -755,17 +755,21 @@ export class AIOrchestrator {
     const spenders = new Set<string>();
     /** Inimigos que ainda lutam. */
     const foesUp = () => (this.db.getCombat(campaignId)?.active ? this.db.getTacticalMap(campaignId)?.tokens ?? [] : []).filter((x) => !x.characterId && x.hpCurrent > 0);
+    const foesBefore = this.db.getCombat(campaignId)?.doubtful ? [] : foesUp().map((f) => f.name);
+    const fightBefore = this.db.getCombat(campaignId)?.id;
+    /** Quem já lutava antes desta cena, ou age nela por decisão do Mestre: uma leitura isolada não o transforma em objeto. */
+    const creatures = () => [...foesBefore, ...(foeInScript ? [foeInScript] : [])];
     /** O árbitro leu este alvo como um objeto: arrombar não é lutar. */
     const isThing = (name: unknown, rulings: Ruling[] | undefined) => {
       const words = [...contentStems(String(name ?? ''))];
-      return words.length > 0 && !this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(name))) && Boolean(rulings?.some((r) => r.thing && !r.attacks && words.every((w) => contentStems(`${r.opposed} ${/obstáculo/.test(r.opposed ?? '') ? roundActions.filter((e) => heroOf(e.actorName) === heroOf(r.character)).map((e) => e.content).join(' ') : ''}`).has(w))));
+      return words.length > 0 && !creatures().some((c) => normalizeText(c) === normalizeText(String(name))) && !this.db.listNPCs(campaignId).some((n) => normalizeText(n.name) === normalizeText(String(name))) && Boolean(rulings?.some((r) => r.thing && !r.attacks && words.every((w) => contentStems(`${r.opposed} ${/obstáculo/.test(r.opposed ?? '') ? roundActions.filter((e) => heroOf(e.actorName) === heroOf(r.character)).map((e) => e.content).join(' ') : ''}`).has(w))));
     };
     /** A luta que corria era contra um objeto, e foi desfeita. */
     let mistaken = false;
     if (roundActions.length > 0) this.world.clearStrikers(campaignId);
     /** O que o Mestre disse que cada um enfrenta: true quando é uma coisa. */
     const against = new Map<string | undefined, boolean>();
-    let foeInScript = false;
+    let foeInScript: string | undefined;
     let spoke = () => {};
     const masterSpoke = new Promise<void>((r) => (spoke = r));
     /** Lê e tira dos pedidos o campo que só serve para isto. */
@@ -794,7 +798,7 @@ export class AIOrchestrator {
           }, 20000)
             .then(async (answer) => {
               const unsure = untypedBlows(answer, declared);
-              if (unsure.length === 0) return answer;
+              if (unsure.length === 0) return withCreatures(answer, declared, creatures());
               // O Mestre, que está decidindo a cena, costuma dizer contra o que é. Só sem isso vale outro pedido.
               await Promise.race([masterSpoke, new Promise<void>((r) => setTimeout(r, 12000).unref())]);
               const types = new Map(unsure.flatMap((a): Array<[string, boolean]> => (against.has(heroOf(a.actor)) ? [[a.actor, against.get(heroOf(a.actor))!]] : [])));
@@ -804,7 +808,7 @@ export class AIOrchestrator {
                 // Ninguém soube dizer, e o roteiro não mostra inimigo: um teste se resolve em uma rolagem, e uma luta contra uma porta prende a mesa.
                 for (const a of open) types.set(a.actor, typed.get(a.actor) ?? (foesUp().length === 0 && !foeInScript));
               }
-              return withTargets(answer, types);
+              return withCreatures(withTargets(answer, types), declared, creatures());
             })
             .then((res) => {
               const rulings = parseRulings(res, declared, this.db.listCharacters(campaignId));
@@ -981,6 +985,14 @@ export class AIOrchestrator {
       // Sem o jogador agir, nada novo foi gasto: a magia da cena anterior já foi cobrada quando ele a usou.
       return !speechOf(who) || Boolean(this.db.listCharacters(campaignId).find((c) => c.id === id)?.abilities.some((a) => normalizeText(cause).includes(normalizeText(a.name))));
     };
+    /** Uma fala lança a magia uma vez: a que já saiu, ou que um dado pedido ainda vai lançar, está paga. Vale mesmo que a luta tenha acabado ou que o dado tenha errado. */
+    const alreadyCast = (who: string, ability: { name: string }) => {
+      const id = heroOf(who);
+      const mine = (name: unknown) => findByName([ability], String(name ?? '')).status === 'found';
+      const events = this.db.listStoryEvents(campaignId, 200);
+      const spoke = events.findIndex((e) => e.id === roundActions.filter((a) => heroOf(a.actorName) === id).at(-1)?.id);
+      return (spoke >= 0 && events.slice(spoke + 1).some((e) => heroOf(e.actorName) === id && e.metadata?.ability && mine(e.metadata.ability))) || openDice().some((d) => heroOf(d.targetCharacterName) === id && d.attack?.abilityName && mine(d.attack.abilityName));
+    };
     /** O único lugar que cobra e aplica uma magia usada fora de um golpe, dentro ou fora de uma luta: uma vez só, pelo preço da ficha. A de ferir, na luta, é do golpe. */
     const castCalled = async (read: Ruling[] | undefined, done: ToolExecutionRecord[]): Promise<ToolExecutionRecord[]> => {
       const out: ToolExecutionRecord[] = [];
@@ -993,7 +1005,7 @@ export class AIOrchestrator {
         const full = calledByName(name);
         const hinted = charging.has(id) ? hintedAbility(name) : undefined;
         for (const ability of full.length > 0 ? full : hinted ? [hinted] : []) {
-          if (ability.damageDice && struckNow) continue;
+          if ((ability.damageDice && struckNow) || alreadyCast(name, ability)) continue;
           if (done.some((t) => t.toolName === 'use_ability' && heroOf(t.args.characterName) === id && findByName([ability], String(t.args.abilityName ?? '')).status === 'found')) continue;
           const args = { characterName: heroName(name), abilityName: ability.name };
           const res = await executeGMTool(this.db, this.world, campaignId, 'use_ability', args);
@@ -1395,7 +1407,7 @@ export class AIOrchestrator {
           if (res.text.trim()) draftNarration = res.text;
           const failedBefore = failedTools.length;
           readAgainst(calls);
-          foeInScript = Boolean(sceneFoe(readBrief(calls.find((t) => t.name === BRIEF_TOOL.name)?.arguments)));
+          foeInScript = sceneFoe(readBrief(calls.find((t) => t.name === BRIEF_TOOL.name)?.arguments));
           spoke();
           noDeal = calls.some((t) => t.name === BRIEF_TOOL.name && dealOff(t.arguments));
           deal = String(calls.find((t) => t.name === BRIEF_TOOL.name && t.arguments?.deal)?.arguments?.deal ?? '');
@@ -1684,6 +1696,8 @@ export class AIOrchestrator {
         toolOutputs.push(entry.output);
       } else failedTools.push({ tool: entry.toolName, output: entry.output });
     }
+    const opened = this.db.getCombat(campaignId);
+    if (opened?.active && opened.id !== fightBefore && !rulings && !foeInScript && declared.length > 0 && ![...against.values()].includes(false)) this.db.saveCombat(campaignId, { ...opened, doubtful: true });
     /** Com narrador à parte isto já entra no roteiro; com a cena já escrita, ela precisa ser refeita. */
     let untold = direct ? [] : judged.filter((e) => e.committed).map((e) => e.output);
     if (!rulings && realAI) {
@@ -1847,9 +1861,9 @@ export class AIOrchestrator {
       /** O que só este lugar tem no nome, e não o lugar atual. */
       const mark = (p: string) => [...contentStems(p)].filter((w) => !contentStems(where.place).has(w));
       const heroBeats = (hero: string) => (brief?.beats ?? []).filter((_, i) => heroOf(brief?.causes?.[i]) === heroOf(hero)).join(' ');
-      const headed = safe !== where.place ? [] : choices.filter((p) => mark(p).length > 0 && walkers.some((r) => [speechOf(r.character), heroBeats(r.character)].filter((t, i) => i === 0 || t).every((t) => mark(p).every((w) => contentStems(t).has(w)))));
+      const headed = safe !== where.place ? [] : choices.filter((p) => mark(p).length > 0 && walkers.some((r) => mark(p).every((w) => contentStems(speechOf(r.character)).has(w))));
       const onlyStrikes = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && r.strikes));
-      // O jogador disse aonde ia, e a cena mostra que foi: a IA só esqueceu de mudar o lugar. E quem ficou golpeando não voltou a um lugar antigo.
+      // O jogador disse aonde ia, e o árbitro leu que foi: a IA só esqueceu de mudar o lugar. E quem ficou golpeando não voltou a um lugar antigo.
       // Quem só examina continua onde está, a não ser que tenha dito que ia para lá.
       const onlySeeks = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && (r.seeks || r.strikes))) && !roundActions.some((e) => mark(safe).some((x) => contentStems(e.content).has(x)));
       const target = onlySeeks ? where.place : headed.length === 1 ? headed[0] : onlyStrikes && where.trail.includes(safe) ? where.place : safe;

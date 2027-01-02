@@ -409,6 +409,8 @@ export interface CombatState {
   moved?: Record<string, number>;
   /** Rodada em que cada inimigo já golpeou: um golpe por rodada, não importa em que cena. */
   struckIn?: Record<string, number>;
+  /** Aberta sem ninguém ter lido se o alvo é gente ou coisa: a próxima leitura ainda pode desfazê-la. */
+  doubtful?: boolean;
   /** Placar da luta por peça, para o resumo do fim. */
   tally?: Record<string, FightTally>;
 }

@@ -649,7 +649,7 @@ export class WorldManager {
       ...this.eventAudience(campaignId),
       actorName: attackerName,
       content: `${attackerName} atacou ${attack.targetName}${req.attack!.abilityName ? ` com ${req.attack!.abilityName}` : ''}: ${detail}.`,
-      metadata: { ...result, detail, ...registered('resolve_attack', { attackerName, targetName: attack.targetName }, !attack.hit) } as unknown as Record<string, unknown>,
+      metadata: { ...result, detail, ...(req.attack!.abilityName ? { ability: req.attack!.abilityName } : {}), ...registered('resolve_attack', { attackerName, targetName: attack.targetName }, !attack.hit) } as unknown as Record<string, unknown>,
     });
     return { result, event, summary: res.summary };
   }

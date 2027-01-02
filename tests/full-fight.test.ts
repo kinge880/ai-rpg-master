@@ -48,7 +48,7 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => 
       if (req.toolChoice === 'read_memories') return ai_.recall ? call({ speeches: [{ a_character: 'Brida', b_old_thing: '', c_to_remember: '', ...ai_.recall() }] }) : base;
       if (req.toolChoice === 'judge_offers') {
         if (ai_.replyMs) await new Promise((r) => setTimeout(r, ai_.replyMs));
-        return ai_.reply ? call({ offers: [{ a_character: 'Brida', b_reply: '', c_payment: ai_.reply === 'recusada' ? 'nao_quis_ou_devolveu' : 'pegou', c_request: ai_.reply === 'em_aberto' ? 'ainda_nao_respondeu' : ai_.reply === 'recusada' ? 'negou' : 'atendeu', d_gets: ai_.gets ?? '', e_gets_is: ai_.getsIs ?? 'objeto_na_mao' }] }) : base;
+        return ai_.reply ? call({ offers: [{ a_character: 'Brida', b_reply: '', c_payment: ai_.reply === 'recusada' ? 'com_quem_ofereceu' : 'com_a_outra_pessoa', c_request: ai_.reply === 'em_aberto' ? 'ainda_nao_respondeu' : ai_.reply === 'recusada' ? 'negou' : 'atendeu', d_gets: ai_.gets ?? '', e_gets_is: ai_.getsIs ?? 'objeto_na_mao' }] }) : base;
       }
       if (req.toolChoice === 'direct_scene') return call({ a_rules: (ai_.rules?.() ?? []).map(([tool, args]) => ({ tool, args })), beats: [{ cause: 'mundo', text: 'A areia range.' }], hook: 'A luta segue.', ...ai_.brief?.() });
       // A conferência lenta: falha dentro do prazo da cena e responde depois dela.
@@ -783,7 +783,7 @@ describe('Sexta medição na mesa de verdade', () => {
   it('pedido negado junto de um pedido aceito não desfaz a venda', () => {
     db = new GameDatabase(':memory:');
     const brida = createCharacterFromInput({ campaignId: 'c', playerId: 'p', name: 'Brida', archetypeId: 'vanguard', race: 'Humano' });
-    const offers = ['negou', 'atendeu'].map((c_request) => ({ a_character: 'Brida', b_reply: '', c_payment: 'pegou', c_request, d_gets: '', e_gets_is: 'nada' }));
+    const offers = ['negou', 'atendeu'].map((c_request) => ({ a_character: 'Brida', b_reply: '', c_payment: 'com_a_outra_pessoa', c_request, d_gets: '', e_gets_is: 'nada' }));
     const res = { text: '', inputTokens: 1, outputTokens: 1, toolCalls: [{ id: 't', name: 'judge_offers', arguments: { offers } }] };
     expect(parseOffers(res, [brida], [])!.refused).toEqual([]);
   });
@@ -1360,6 +1360,7 @@ describe('Décima terceira medição na mesa de verdade', () => {
     hurry();
     nvidia(t, (stage, nth) => (stage === 'judge_offers' && nth === 1 ? 'NVIDIA NIM (429): limite' : undefined));
     let free = () => {};
+    let tidied = 0;
     (t.ai as unknown as { backstage: Map<string, Promise<void>> }).backstage.set(t.id, new Promise((r) => (free = r)));
     const { gold } = t.hero('Brida');
     t.act('Brida', 'Pago cinco moedas a Iracema pela história');
@@ -1871,12 +1872,14 @@ describe('Décima sétima medição na mesa de verdade', () => {
     const brida = { id: 'b', name: 'Brida', inventory: [] } as never;
     const read = (c_payment: string, c_request: string) =>
       parseOffers({ text: '', inputTokens: 0, outputTokens: 0, toolCalls: [{ id: 'x', name: 'judge_offers', arguments: { offers: [{ a_character: 'Brida', b_reply: '', c_payment, c_request, d_gets: '', e_gets_is: 'nada' }] } }] }, [brida], [{ actor: 'Brida', text: 'Pago 2 moedas' }])!.refused;
-    expect(read('pegou', 'atendeu')).toEqual([]);
-    expect(read('pegou', 'nada_foi_pedido')).toEqual([]);
+    expect(read('com_a_outra_pessoa', 'atendeu')).toEqual([]);
+    expect(read('com_a_outra_pessoa', 'nada_foi_pedido')).toEqual([]);
     expect(read('nao_mostra', 'atendeu')).toEqual([]);
-    expect(read('pegou', 'negou')).toEqual(['Brida']);
-    expect(read('pegou', 'ainda_nao_respondeu')).toEqual(['Brida']);
-    expect(read('nao_quis_ou_devolveu', 'atendeu')).toEqual(['Brida']);
+    expect(read('com_a_outra_pessoa', 'negou')).toEqual(['Brida']);
+    expect(read('com_a_outra_pessoa', 'ainda_nao_respondeu')).toEqual(['Brida']);
+    expect(read('com_quem_ofereceu', 'atendeu')).toEqual(['Brida']);
+    expect(read('com_quem_ofereceu', 'nada_foi_pedido')).toEqual(['Brida']);
+    expect(read('nao_mostra', 'nada_foi_pedido')).toEqual(['Brida']);
   });
 
   it('a promessa cumprida se encerra mesmo quando a IA copia a promessa no lugar do trecho; só citada, continua', () => {
@@ -2058,5 +2061,68 @@ describe('Décima nona medição na mesa de verdade', () => {
     await t.turn();
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').inventory.map((i) => i.name)).not.toContain('Espada Longa');
+  });
+});
+
+describe('Vigésima medição na mesa de verdade', () => {
+  it('a ficha da cena nova é acertada sem esperar os bastidores da anterior', async () => {
+    let free = () => {};
+    let tidied = 0;
+    const stuck = new Promise<void>((r) => (free = r));
+    const t = table({ read: () => ({ changes: [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', c_wound: 'nenhum_ferimento', kind: 'gold_gain', character: 'Brida', amount: 3, evidence: 'um velho põe 3 moedas na mão de Brida' }] }), story: () => (tidied === 0 ? 'O vento sopra forte sobre o cais vazio, e a lanterna balança.' : 'No cais, um velho põe 3 moedas na mão de Brida e segue o seu caminho sem olhar para trás.') });
+    const had = t.hero('Brida').gold;
+    nvidia(t, () => undefined);
+    const { customProviders: all } = t.ai as unknown as { customProviders: Map<string, { generate: (r: AIGenerateParams) => Promise<AIGenerateResult> }> };
+    const mine = all.get('nvidia')!.generate;
+    all.get('nvidia')!.generate = async (r) => {
+      if (r.toolChoice === 'update_backstage' && ++tidied === 1) await stuck;
+      // A conferência passa do prazo da cena.
+      if (r.toolChoice === 'report_narrated_changes') {
+        await new Promise((ok) => setTimeout(ok, 150));
+        if (tidied === 0) return { text: '', toolCalls: [{ id: 'r', name: r.toolChoice, arguments: { changes: [], actors: [], rolls: [] } }], inputTokens: 1, outputTokens: 1 };
+      }
+      return mine(r);
+    };
+    t.act('Brida', 'Espero um pouco');
+    await t.turn();
+    await vi.waitFor(() => expect(tidied).toBe(1), { timeout: 3000 });
+    t.act('Brida', 'Caminho até o cais');
+    await t.turn();
+    await vi.waitFor(() => expect(t.hero('Brida').gold).toBe(had + 3), { timeout: 3000 });
+    expect(tidied).toBe(1);
+    free();
+    await t.ai.backstageDone(t.id);
+  });
+
+  it('o que a cena anterior recusou não volta ao bolso na seguinte', async () => {
+    let refund = false;
+    const t = table({
+      judge: () => (refund ? [] : [judged('Brida', 'faz', { f_gold_spent: 2 })]),
+      reply: 'recusada',
+      rules: () => (refund ? [['apply_consequences', { cause: 'Pagamento recusado de Brida', effects: [{ who: 'Brida', what: 'gold', change: 'gain', amount: 2, nature: 'numero_da_ficha' }] }]] : []),
+    });
+    const had = t.hero('Brida').gold;
+    t.act('Brida', 'Ofereço 2 moedas para Iracema contar a verdade');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    refund = true;
+    t.act('Brida', 'Olho o mar');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').gold).toBe(had);
+  });
+
+  it('pagar por informação não tira da mochila o que ninguém citou', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'faz', { f_gold_spent: 2 })],
+      reply: 'aceita',
+      getsIs: 'informacao',
+      rules: () => [['apply_consequences', { cause: 'Pagamento a Iracema', effects: [{ who: 'Brida', what: 'item', change: 'lose', name: 'Corda', nature: 'coisa_que_se_guarda' }] }]],
+    });
+    db.saveCharacter(withItem(t.hero('Brida'), { name: 'Corda', type: 'misc' }));
+    t.act('Brida', 'Pago 2 moedas para Iracema contar quem mora no farol');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').inventory.map((i) => i.name)).toContain('Corda');
   });
 });

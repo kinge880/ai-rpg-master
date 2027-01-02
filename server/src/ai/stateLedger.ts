@@ -127,6 +127,25 @@ export const LEDGER_TOOL: AIToolDefinition = {
   },
 };
 
+/** A mesma leitura também diz o que dá para fazer agora: um pedido a menos ao provedor por cena. */
+export const LEDGER_TOOL_WITH_OPTIONS: AIToolDefinition = {
+  ...LEDGER_TOOL,
+  parameters: {
+    ...LEDGER_TOOL.parameters,
+    properties: {
+      ...(LEDGER_TOOL.parameters.properties as object),
+      z_options: { type: 'array', items: { type: 'string' }, description: 'Exatamente 3 coisas diferentes que os jogadores podem fazer agora, só com o que a NARRAÇÃO mostra. Cada uma com até 65 caracteres.' },
+    },
+    required: [...(LEDGER_TOOL.parameters.required as string[]), 'z_options'],
+  },
+};
+/** undefined quando a leitura não trouxe opções que sirvam. */
+export function parseOptions(res: AIGenerateResult): string[] | undefined {
+  const raw = readPayload(res)?.z_options;
+  const options = [...new Set((Array.isArray(raw) ? raw : []).filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter((x) => x.length > 2 && x.length <= 90))];
+  return options.length >= 2 ? options.slice(0, 3) : undefined;
+}
+
 const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a ficha. Liste SOMENTE mudanças que a narração afirma terem ACONTECIDO agora.
 - Inclua ferimentos descritos sem número (um corte leve é minor, um golpe forte é moderate, um golpe quase fatal é severe), curas, mortes, pagamentos, compras, itens recebidos, perdidos ou consumidos e condições.
 - NÃO inclua: ameaças, tentativas, ofertas, preços apenas anunciados, falas hipotéticas, lembranças de cenas anteriores, ações que ainda dependem de um dado.
@@ -211,7 +230,7 @@ function readPayload(res: AIGenerateResult): Record<string, unknown> | undefined
 /** Fatos novos, fatos encerrados e quem falou do que não sabia. Tudo precisa estar escrito na cena. */
 export function parseLedgerNews(
   res: AIGenerateResult,
-  scene: { narration: string; playerActions: string[]; facts: WorldFact[]; npcs: NPCEntity[] }
+  scene: { narration: string; playerActions: string[]; facts: WorldFact[]; npcs: NPCEntity[]; heroes?: string[] }
 ): { news: WorldNews; leaks: string[] } {
   const payload = readPayload(res) ?? {};
   const list = (given: unknown) => {
@@ -249,11 +268,14 @@ export function parseLedgerNews(
     const quoted = String(s.evidence ?? '');
     const evidence = isGrounded(quoted, scene.narration) ? quoted : s.outcome === 'cumprido' && about.length >= 3 ? sentences(scene.narration).find(covers) ?? '' : '';
     if (!about.some((w) => contentStems(evidence).has(w))) return [];
-    // Quem prometeu é quem cumpre: uma vela que se acende sozinha não paga a promessa de ninguém.
+    // Quem prometeu é quem cumpre: uma vela que se acende sozinha, ou pela mão de outro, não paga a promessa de ninguém.
     const first = (n: string) => normalizeText(n).split(' ')[0];
     const words = normalizeText(fact.text).split(' ');
     const subject = fact.people.map(first).filter((n) => words.includes(n)).sort((a, b) => words.indexOf(a) - words.indexOf(b))[0];
-    const shown = [evidence, ...sentences(scene.narration).filter((s) => isGrounded(evidence, s))].map(normalizeText).join(' ').split(' ');
+    // O nome tem de estar na cena, não no trecho citado, que a IA às vezes reescreve. Sem nome na frase, vale o da frase anterior.
+    const lines = sentences(scene.narration).map((s) => normalizeText(s).split(' '));
+    const named = (line: string[] | undefined) => [...fact.people, ...(scene.heroes ?? []), ...scene.npcs.map((n) => n.name)].map(first).filter((n) => line?.includes(n));
+    const shown = sentences(scene.narration).flatMap((s, i) => (isGrounded(evidence, s) || isGrounded(s, evidence) ? (named(lines[i]).length > 0 ? named(lines[i]) : named(lines[i - 1])) : []));
     return !subject || shown.includes(subject) ? [fact.id] : [];
   });
   const leaks = list(payload.leaks).flatMap((l) => {

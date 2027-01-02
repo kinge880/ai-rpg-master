@@ -104,6 +104,15 @@ it('o segundo pedido não troca a história de quem já começou a ler', { timeo
   for (const d of t.drafts) expect(other.startsWith(d.text)).toBe(true);
 });
 
+it('com as chaves descansando de uma recusa, ninguém pede duas vezes a mesma cena', { timeout: 15_000 }, async () => {
+  const t = table(async (req, nth) => (await sleep(2800), typed(SCENE)(req, nth)), 'nvidia');
+  db.addKeyToPool('nvidia', 'a', 'x');
+  db.recordKeyFailure(db.listKeyPool('nvidia')[0].id, { error: '429', cooldownSeconds: 60 });
+  const { narrationEvent } = await t.act();
+  expect(narrationEvent!.content).toBe(SCENE);
+  expect(t.calls()).toBe(1);
+});
+
 const sse = (lines: string[], cutAt = 11) => {
   const bytes = new TextEncoder().encode(lines.map((l) => `data: ${l}\n\n`).join(''));
   return new Response(

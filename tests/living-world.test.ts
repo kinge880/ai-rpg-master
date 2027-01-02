@@ -70,11 +70,11 @@ describe('O que o mundo sabe', () => {
     t.npc('Borin');
     t.say.narration = ['Borin entrega o martelo com um resmungo e volta para a forja.'];
     const end = (outcome: string, evidence: string) => ({ settled: [{ number: 1, outcome, evidence }] });
-    t.say.report = [{ facts: [promise] }, end('so_citado', 'Borin pergunta pelo martelo'), end('cumprido', 'Borin acena de longe'), end('cumprido', 'Ana pôs o martelo na bancada'), end('cumprido', 'um martelo cai da bancada'), end('cumprido', 'Ana devolve o martelo a Borin')];
+    t.say.report = [{ facts: [promise] }, end('so_citado', 'Borin pergunta pelo martelo'), end('cumprido', 'Borin acena de longe'), end('cumprido', 'Ana pôs o martelo na bancada'), end('cumprido', 'um martelo cai da bancada'), end('cumprido', 'Ana devolve o martelo a Borin'), end('cumprido', 'Ana devolve o martelo a Borin')];
     await t.act('Borin, prometo devolver o martelo amanhã.');
     expect(t.facts()).toMatchObject([{ kind: 'promise', status: 'open', knownBy: ['Borin'] }]);
     // Citar a promessa, um trecho de outro assunto ou que nem está na cena não a encerra.
-    for (const scene of ['Borin pergunta pelo martelo e cospe no chão.', 'Borin acena de longe.', 'Borin acena outra vez.', 'De repente, um martelo cai da bancada.']) {
+    for (const scene of ['Borin pergunta pelo martelo e cospe no chão.', 'Borin acena de longe.', 'Borin acena outra vez.', 'De repente, um martelo cai da bancada.', 'Davi devolve o martelo a Borin.']) {
       t.say.narration = [scene];
       await t.act('Espero.');
       expect(t.facts()).toMatchObject([{ status: 'open' }]);

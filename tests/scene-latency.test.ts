@@ -105,6 +105,23 @@ describe('O que não muda a cena não segura a cena', () => {
     expect(t.camp().suggestedActions).toEqual(['Recuar', 'Gritar', 'Acender a tocha']);
   });
 
+  it('as opções vêm na conferência, sem outro pedido, e só há outro quando ela não as trouxe', async () => {
+    const t = table((s) => (s === 'report_narrated_changes' ? { args: { z_options: ['Ouvir o poço', 'Achar quem entregou os moradores ao culto da Lua Pálida', 'Voltar'] } } : {}), 'gemini');
+    await t.act();
+    await t.ai.backstageDone(t.id);
+    expect(t.camp().suggestedActions).toEqual(['Ouvir o poço', 'Voltar']);
+    expect(t.asked.some((a) => a.stage === ('sugestoes' as Stage))).toBe(false);
+  });
+
+  it('na NVIDIA, a conferência atrasada traz as opções quando responde', async () => {
+    const t = table((s) => (s === 'report_narrated_changes' ? { ms: 400, args: { z_options: ['Ouvir o poço', 'Voltar'] } } : {}), 'nvidia');
+    await t.act();
+    expect(t.camp().suggestedActions).toEqual([]);
+    await t.ai.backstageDone(t.id);
+    expect(t.camp().suggestedActions).toEqual(['Ouvir o poço', 'Voltar']);
+    expect(t.asked.some((a) => a.stage === ('sugestoes' as Stage))).toBe(false);
+  });
+
   it('os bastidores não reescrevem o mundo, não soltam segredos e não esvaziam o plano', async () => {
     const t = table((s) =>
       s === 'update_backstage'

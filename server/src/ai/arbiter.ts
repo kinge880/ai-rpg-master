@@ -240,7 +240,7 @@ export const OFFER_TOOL: AIToolDefinition = {
             a_character: { type: 'string', description: 'Quem ofereceu.' },
             b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
             c_payment: { type: 'string', enum: ['pegou', 'nao_quis_ou_devolveu', 'nao_mostra'], description: 'O que a outra pessoa fez com o dinheiro ou objeto oferecido. Pegar com desdém, raiva ou pressa ainda é pegou.' },
-            c_request: { type: 'string', enum: ['atendeu', 'negou', 'ainda_nao_respondeu', 'nada_foi_pedido'], description: 'O que ela fez com o pedido que vinha junto. atendeu: vendeu, serviu, fez ou contou alguma coisa do que foi perguntado, mesmo de má vontade ou mandando embora depois. negou: disse não, pediu mais, e nada entregou nem contou.' },
+            c_request: { type: 'string', enum: ['atendeu', 'negou', 'ainda_nao_respondeu', 'nada_foi_pedido'], description: 'O que ela fez com o pedido que vinha junto. atendeu: vendeu, serviu, fez ou contou alguma coisa do que foi perguntado, mesmo de má vontade ou em voz baixa, com uma resposta vaga ou mandando embora depois. negou: disse não, pediu mais, e nada entregou nem contou. ainda_nao_respondeu: a cena termina sem nenhuma palavra dela sobre o que foi pedido.' },
             d_gets: { type: 'string', description: 'O que quem ofereceu recebeu em troca, só o nome. Vazio se nada.' },
             e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'lugar_ou_coisa_enorme', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila. lugar_ou_coisa_enorme: casa, torre, navio.' },
           },

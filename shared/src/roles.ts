@@ -112,17 +112,19 @@ const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').
 export function readRoles(raw: unknown): StoryRoles | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '').slice(0, max).trim();
+  // Nome comprido demais é explicação: cortado no meio, apareceria quebrado na ficha.
+  const title = (v: unknown) => { const s = text(v, 200); return s.length <= 40 ? s : ''; };
   const used = new Set<string>();
   const roles: StoryRoles = {};
   for (const a of ARCHETYPES) {
     const given = (raw as Record<string, Partial<StoryRole> | undefined>)[a.id];
     const spare = PLAIN_ROLES[a.id];
-    const name = text(given?.name, 40);
+    const name = title(given?.name);
     if (!given || !name || used.has(plain(name))) return undefined;
     used.add(plain(name));
     const names = (values: unknown, backup: string[]) =>
       backup.map((b, i) => {
-        const asked = text(Array.isArray(values) ? values[i] : '', 40);
+        const asked = title(Array.isArray(values) ? values[i] : '');
         const chosen = asked && !used.has(plain(asked)) ? asked : b;
         used.add(plain(chosen));
         return chosen;
@@ -132,6 +134,6 @@ export function readRoles(raw: unknown): StoryRoles | undefined {
   return roles;
 }
 
-/** As peças de cada classe, ditas só pela regra, para quem vai dar os nomes. */
+/** As peças de cada classe, na ordem em que os nomes são guardados. */
 export const roleParts = () =>
-  ARCHETYPES.map((a) => ({ id: a.id, abilities: [...a.abilities, ...levelAbilities(a)].map(abilityRule), items: a.startingInventory }));
+  ARCHETYPES.map((a) => ({ id: a.id, abilities: [...a.abilities, ...levelAbilities(a)], items: a.startingInventory }));

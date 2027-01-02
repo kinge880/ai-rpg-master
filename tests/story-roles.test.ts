@@ -8,6 +8,7 @@ import { createAppServer, type AppServerInstance } from '../server/src/index.js'
 import { STORY_CATALOG } from '../server/src/library/catalog.js';
 import { CATALOG_ROLES } from '../server/src/library/catalogRoles.js';
 import { dressWaitingTables } from '../server/src/library/startStory.js';
+import { echoes } from '../server/src/library/storyRoles.js';
 import { StoryStore } from '../server/src/library/storyStore.js';
 
 const PIN = 'pin-de-teste';
@@ -16,13 +17,14 @@ const STORE = CATALOG_ROLES['turno-da-madrugada'];
 const hero = (archetypeId: string, roles?: StoryRoles) => createCharacterFromInput({ campaignId: 'c', playerId: 'p', name: 'Ana', race: 'Humana', archetypeId, roles });
 const allNames = (roles: StoryRoles) => Object.values(roles).flatMap((r) => [r.name, ...r.abilities, ...r.items]);
 
-/** Responde ao pedido das classes como a IA: chaves h1..h9 e i1..i3. */
-const answer = (tag: string) =>
-  JSON.stringify(Object.fromEntries(roleParts().map((p) => [p.id, {
+const LETTERS = 'abcdefghi';
+/** Uma resposta completa, com as chaves do pedido. */
+const full = (tag: string): Record<string, Record<string, string>> =>
+  Object.fromEntries(roleParts().map((p) => [p.id, {
     nome: `${tag} ${p.id}`, frase: 'Faz bem o que faz.',
-    ...Object.fromEntries(p.abilities.map((_, i) => [`h${i + 1}`, `${tag} ${p.id} h${i}`])),
-    ...Object.fromEntries(p.items.map((_, i) => [`i${i + 1}`, `${tag} ${p.id} i${i}`])),
-  }])));
+    ...Object.fromEntries(p.abilities.map((_, i) => [`h${i + 1}`, `${tag} ${p.id} h${LETTERS[i]}`])),
+    ...Object.fromEntries(p.items.map((_, i) => [`i${i + 1}`, `${tag} ${p.id} i${LETTERS[i]}`])),
+  }]));
 
 describe('classes vestidas para a história', () => {
   it('todo elenco de nomes está completo e sem repetição', () => {
@@ -95,8 +97,13 @@ describe('classes nas mesas', () => {
   let app: AppServerInstance;
   const create = async (payload: object) => (await app.fastify.inject({ method: 'POST', url: '/api/admin/library', headers, payload })).json();
   const start = async (id: string) => app.db.getCampaignById((await app.fastify.inject({ method: 'POST', url: `/api/admin/library/${id}/start`, headers, payload: {} })).json().id)!;
-  const fakeAI = (text: string) => {
-    const generate = vi.fn(async (_req: unknown) => ({ text, toolCalls: [] }));
+  /** Uma resposta por pedido, repetindo a última: objeto vem pela ferramenta, texto vem solto. */
+  const fakeAI = (...answers: Array<string | object>) => {
+    let n = 0;
+    const generate = vi.fn(async (_req: { model: string; toolChoice?: string; tools?: Array<{ parameters: { required: string[] } }>; messages: Array<{ content: string }> }) => {
+      const a = answers[Math.min(n++, answers.length - 1)];
+      return typeof a === 'string' ? { text: a, toolCalls: [] } : { text: '', toolCalls: [{ id: '1', name: 'name_roles', arguments: a }] };
+    });
     vi.spyOn(app.ai, 'resolveProvider').mockReturnValue({ provider: { generate }, providerName: 'nvidia' } as never);
     return generate;
   };
@@ -115,7 +122,7 @@ describe('classes nas mesas', () => {
   });
 
   it('história criada recebe da IA nomes próprios, pedidos uma vez só', async () => {
-    const generate = fakeAI(answer('Neon'));
+    const generate = fakeAI(full('Neon'));
     const story = await create({ title: 'Chuva de Neon', premise: 'Uma cidade de 2190.', genre: 'ficcao', tone: 'Noir' });
     expect((await start(story.id)).roles?.vanguard.name).toBe('Neon vanguard');
     await start(story.id);
@@ -124,7 +131,7 @@ describe('classes nas mesas', () => {
   });
 
   it('mudar o mundo da história pede outros nomes; mudar o resto não', async () => {
-    const generate = fakeAI(answer('A'));
+    const generate = fakeAI(full('A'));
     const raw = { title: 'T', premise: 'Mar.', genre: 'aventura', tone: 'Leve' };
     const story = await create(raw);
     await start(story.id);
@@ -142,6 +149,60 @@ describe('classes nas mesas', () => {
     expect((await start((await create(raw)).id)).roles).toEqual(PLAIN_ROLES);
     fakeAI('desculpe, não consigo');
     expect((await start((await create(raw)).id)).roles).toEqual(PLAIN_ROLES);
+  });
+
+  const city = { title: 'Linha Nove', premise: 'Um condutor de metrô em 2024.', genre: 'terror', tone: 'Seco' };
+
+  it('pede com esquema, as chaves do jogo e o modelo do Mestre', async () => {
+    app.db.updateAIConfig({ masterModel: 'mestre', fastModel: 'rapido' });
+    const generate = fakeAI(full('M'));
+    await start((await create(city)).id);
+    const req = generate.mock.calls[0][0];
+    expect([req.model, req.toolChoice]).toEqual(['mestre', 'name_roles']);
+    expect(req.tools![0].parameters.required).toEqual(ARCHETYPES.map((a) => a.id));
+    // O que o pedido diz não pode trazer número de regra para ser copiado.
+    expect(req.messages[1].content.split('Classes e peças:')[1]).not.toMatch(/\d+d\d+|\+\d|Reflexos/);
+  });
+
+  it('classes embrulhadas em outra chave valem, mesmo em texto', async () => {
+    fakeAI(JSON.stringify({ classes: full('W') }));
+    expect((await start((await create(city)).id)).roles?.guardian.name).toBe('W guardian');
+  });
+
+  it('uma classe só na resposta: avisa no log e não vira nome errado', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const generate = fakeAI(JSON.stringify({ classe: { nome: 'condutor', frase: 'comanda o trem com autoridade', h1: 'anda de novo no mesmo turno' } }));
+    expect((await start((await create(city)).id)).roles).toEqual(PLAIN_ROLES);
+    expect(generate.mock.calls.length % 2).toBe(0);
+    expect(warn.mock.calls.flat().join(' ')).toContain('[Classes da história] "Linha Nove"');
+  });
+
+  it('explicação no lugar do nome é recusada, e só ela é pedida de novo', async () => {
+    const first = full('A');
+    Object.assign(first.vanguard, { h1: 'Causa 1d10 de dano com a arma que estiver na mão', h2: 'proteger a si mesmo', i1: 'arma ou objeto de mão que fere de perto' });
+    const generate = fakeAI(first, { vanguard: { h1: 'Chave de Roda', h2: 'Pé Firme', i1: 'Alavanca de Freio' } });
+    const roles = (await start((await create(city)).id)).roles!;
+    expect(roles.vanguard.abilities.slice(0, 3)).toEqual(['Chave de Roda', 'Pé Firme', 'A vanguard hc']);
+    expect(roles.vanguard.items[0]).toBe('Alavanca de Freio');
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generate.mock.calls[1][0].tools![0].parameters).toMatchObject({ required: ['vanguard'], properties: { vanguard: { required: ['h1', 'h2', 'i1'] } } });
+  });
+
+  it('se a segunda resposta cai, o que já veio certo fica', async () => {
+    const first = full('B');
+    first.mystic.h4 = '';
+    fakeAI(first, 'erro');
+    const roles = (await start((await create(city)).id)).roles!;
+    expect(roles.mystic.name).toBe('B mystic');
+    expect(roles.mystic.abilities[3]).toBe(PLAIN_ROLES.mystic.abilities[3]);
+  });
+
+  it('nomes de verdade não são confundidos com cópia', () => {
+    for (const roles of Object.values(CATALOG_ROLES)) for (const p of roleParts()) {
+      roles[p.id].abilities.forEach((n, i) => expect(echoes(n, abilityRule(p.abilities[i])), n).toBe(false));
+    }
+    expect(echoes('Kit de Primeiros Socorros', 'estojo para tratar quem se feriu')).toBe(false);
+    expect(echoes('arma de mão que fere de perto', 'arma ou objeto de mão que fere de perto, nunca de tiro')).toBe(true);
   });
 
   it('mesa antiga sem heróis ganha os nomes; com heróis fica como estava', () => {

@@ -42,13 +42,17 @@ const parts: Record<string, Record<string, unknown>> = {
 };
 
 /** Tudo que o Mestre arruma depois que a cena já está na tela, em uma única ida à IA. */
-export const backstageTool = (isPrivate: boolean): AIToolDefinition => ({
+export const backstageTool = (isPrivate: boolean, promises: number[] = []): AIToolDefinition => ({
   name: BACKSTAGE_TOOL_NAME,
   description: 'Atualiza os bastidores depois de uma cena já publicada.',
   parameters: {
     type: 'object',
-    properties: Object.fromEntries(Object.entries(parts).filter(([k]) => !isPrivate || !PUBLIC_PARTS.has(k))),
-    required: isPrivate ? ['npcs', 'plan', 'facts'] : ['scene', 'npcs', 'plan', 'facts'],
+    properties: {
+      // Uma pergunta por promessa: no meio dos fatos, a resposta quase nunca vinha.
+      ...(promises.length ? { a_promises: { type: 'array', description: `Uma entrada para cada promessa aberta em FATOS CONHECIDOS: ${promises.join(', ')}.`, items: { type: 'object', properties: { number: { type: 'number' }, status: { type: 'string', enum: ['ainda_nao', 'ja_cumprida', 'impossivel_agora'], description: 'ja_cumprida: quem prometeu já fez, nesta cena ou antes dela.' }, evidence: { type: 'string', description: 'A frase da história em que quem prometeu faz isso. Vazio se ainda não fez.' } }, required: ['number', 'status', 'evidence'] } } } : {}),
+      ...Object.fromEntries(Object.entries(parts).filter(([k]) => !isPrivate || !PUBLIC_PARTS.has(k))),
+    },
+    required: [...(promises.length ? ['a_promises'] : []), ...(isPrivate ? ['npcs', 'plan', 'facts'] : ['scene', 'npcs', 'plan', 'facts'])],
   },
 });
 

@@ -2,6 +2,7 @@ import { contentStems } from './lexicon.js';
 import type { AIGenerateResult, AIToolCall, AIToolDefinition } from './types.js';
 import { normalizeText } from '../engine/transactions.js';
 import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
+import { PRESENCE, type Presence } from '../world/whereabouts.js';
 
 /** Liga cada acontecimento a quem o provocou: se essa pessoa ainda vai rolar um dado, ele não aconteceu. */
 const CAUSE = { type: 'string', description: 'O nome do personagem de jogador cuja ação causa isto, ou "mundo" se aconteceria de qualquer jeito.' };
@@ -60,7 +61,11 @@ const SCENE_TOOL: AIToolDefinition = {
           required: ['earnedBy', 'secret'],
         },
       },
-      place: { type: 'string', description: 'Só escreva este campo se o grupo mudou de lugar: o nome do lugar novo.' },
+      a_apart: {
+        type: 'array',
+        description: 'Só se os heróis se separaram: quem está em outro lugar, e onde.',
+        items: { type: 'object', properties: { who: { type: 'string' }, where: { type: 'string' } }, required: ['who', 'where'] },
+      },
       hook: { type: 'string', description: 'A situação em aberto que pede uma decisão, em até 12 palavras, sem perguntar o que fazem. Não escreva este campo se alguém vai rolar um dado.' },
       pace: { type: 'string', enum: ['rapido', 'normal', 'lento'], description: 'rapido em luta e fuga, lento em mistério e conversa.' },
     },
@@ -77,6 +82,13 @@ export const briefTool = (rules: string[]): AIToolDefinition => ({
   parameters: {
     ...SCENE_TOOL.parameters,
     properties: {
+      a_place: { type: 'string', description: 'Onde os heróis estão ao fim desta cena. Quem andou, desceu ou entrou chegou: escreva o lugar novo. Senão, repita o nome do lugar atual, igual.' },
+      a_present: {
+        type: 'array',
+        maxItems: 4,
+        description: 'As pessoas do mundo que estão nesse mesmo lugar, ao alcance da mão. Quem ficou no lugar anterior não entra. Vazio se ninguém.',
+        items: { type: 'object', properties: { name: { type: 'string' }, how: { type: 'string', enum: [...PRESENCE] } }, required: ['name', 'how'] },
+      },
       a_rules: {
         type: 'array',
         maxItems: 6,
@@ -89,7 +101,7 @@ export const briefTool = (rules: string[]): AIToolDefinition => ({
       },
       ...(SCENE_TOOL.parameters.properties as object),
     },
-    required: ['a_rules', 'deal', 'beats'],
+    required: ['a_place', 'a_present', 'a_rules', 'deal', 'beats'],
   },
 });
 /** Só a cena, para quando ela faltou. */
@@ -146,6 +158,10 @@ export interface SceneBrief {
   finders?: string[];
   hook: string;
   place?: string;
+  /** Quem do mundo está com os heróis. Ausente quando o Mestre não disse. */
+  present?: Presence[];
+  /** Heróis que estão em outro lugar. */
+  apart?: Array<{ who: string; where: string }>;
   pace: 'rapido' | 'normal' | 'lento';
 }
 
@@ -178,7 +194,9 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     reveals: found.map((r) => r.secret),
     finders: found.map((r) => r.by),
     hook: text(args.hook),
-    place: text(args.place) || undefined,
+    place: text(args.a_place) || text(args.place) || undefined,
+    ...(Array.isArray(args.a_present) ? { present: args.a_present.map((p) => (p && typeof p === 'object' ? { name: text((p as Record<string, unknown>).name), how: text((p as Record<string, unknown>).how) } : { name: text(p), how: '' })).filter((p) => p.name && !/^(?:ningu|nenhum)/i.test(p.name)) } : {}),
+    ...(Array.isArray(args.a_apart) ? { apart: objects(args.a_apart).map((a) => ({ who: text(a.who), where: text(a.where) })).filter((a) => a.who && a.where) } : {}),
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
   };
   // Com um dado pedido, a cena pode não ter mais nada a contar: ela para antes dele.
@@ -285,6 +303,8 @@ export function withholdOutcomes(brief: SceneBrief, unsettled: string[]): SceneB
     npcs: brief.npcs.filter((n) => !depends(n.cause, `${n.name} ${n.reaction}`)),
     reveals: [],
     place: undefined,
+    present: undefined,
+    apart: undefined,
     hook: '',
   };
 }
@@ -334,6 +354,20 @@ export function dropPhantomBlows(brief: SceneBrief, foes: string[], heroes: stri
   return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !(has(n.name, foes) && onHero(n.reaction))) };
 }
 
+/** Quem ficou em outro lugar não age nesta, mesmo que o Mestre o tenha escrito de memória. O que um herói fez continua. */
+export function dropAbsent(brief: SceneBrief, absent: string[], heroes: string[]): SceneBrief {
+  const marks = absent.map(contentStems).filter((s) => s.size > 0);
+  if (marks.length === 0) return brief;
+  const cites = (s: string) => {
+    const words = contentStems(s);
+    return marks.some((m) => [...m].every((w) => words.has(w)));
+  };
+  const names = heroes.map((h) => normalizeText(h).split(' ')[0]);
+  const byHero = (cause = '') => normalizeText(cause).split(' ').some((w) => names.includes(w));
+  const kept = brief.beats.map((t, i) => ({ text: t, cause: brief.causes?.[i] ?? '' })).filter((b) => !cites(b.cause) && (byHero(b.cause) || !cites(b.text)));
+  return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !cites(n.name)), hook: cites(brief.hook) ? '' : brief.hook };
+}
+
 /** Quase tudo o que o trecho diz já estava em uma das cenas anteriores. */
 const wasShown = (said: string, before: Array<Set<string>>): boolean => {
   const ideas = [...contentStems(said)];
@@ -346,7 +380,9 @@ export function dropStale(brief: SceneBrief, before: string[], heroes: string[])
   const names = heroes.map((h) => normalizeText(h).split(' ')[0]);
   const byHero = (cause = '') => normalizeText(cause).split(' ').some((w) => names.includes(w));
   const kept = brief.beats.map((t, i) => ({ text: t, cause: brief.causes?.[i] ?? '' })).filter((b) => !b.cause || byHero(b.cause) || !wasShown(b.text, old));
-  const npcs = brief.npcs.filter((n) => byHero(n.cause) || !wasShown(`${n.reaction} ${n.says ?? ''}`, old));
+  /** Fala já ouvida não volta igual. Quem foi perguntado pode repetir uma vez. */
+  const heard = (n: SceneBrief['npcs'][number]) => Boolean(n.says) && before.filter((b) => normalizeText(b).includes(normalizeText(n.says!))).length >= (byHero(n.cause) ? 2 : 1);
+  const npcs = brief.npcs.map((n) => (heard(n) ? { ...n, says: undefined } : n)).filter((n) => byHero(n.cause) || !wasShown(`${n.reaction} ${n.says ?? ''}`, old));
   if (kept.length + npcs.length === 0) return brief;
   return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs, hook: wasShown(brief.hook, old) ? '' : brief.hook };
 }
@@ -424,6 +460,6 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
 /** Ficha, dado e roteiro saem da mesma resposta: pedidos separados decidiam finais diferentes para a mesma ação. */
 export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só, em uma única chamada de ${SCENE_TOOL.name}. Em a_rules, as ferramentas que a situação exige. Em beats, a cena que elas produzem: nada ganho, perdido, pago ou ferido em um só dos dois. Dano só quando algo machuca o corpo nesta cena, nunca por ver, ouvir, achar ou temer.
 O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Por dinheiro ninguém arrisca a vida, trai os seus nem entrega o que ama: a pessoa recusa do jeito dela. Quem vai rolar um dado agora fica fora de beats, npcs, reveals e hook: isso só se decide depois do dado.
-A cena anda: cada acontecimento muda algo. Imagem, gesto, fala e ameaça que as últimas cenas já mostraram não voltam iguais: aproxime, transforme ou encerre.
+A cena anda: cada acontecimento muda algo. O que o jogador fez tem resultado concreto: a marca achada tem forma, o obstáculo atacado cede, racha ou mostra por que resiste, e quem andou chegou. Imagem, gesto, fala e ameaça que as últimas cenas já mostraram não voltam iguais: aproxime, transforme ou encerre.
 Seja breve: cada campo com o mínimo de palavras.`;
 export const SCRIPT_MISSING = `[ROTEIRO] Falta entregar a cena. Chame ${BRIEF_TOOL.name} agora, de acordo com os resultados acima.`;

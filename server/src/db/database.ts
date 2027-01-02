@@ -136,6 +136,8 @@ export interface VisualCanon {
   others: Record<string, string>;
 }
 
+import type { Whereabouts } from '../world/whereabouts.js';
+
 interface CampaignSettings {
   playMode?: PlayMode;
   visualStyle?: string;
@@ -144,6 +146,7 @@ interface CampaignSettings {
   gmNotes?: GmNote[];
   worldFacts?: WorldFact[];
   comfortPause?: boolean;
+  whereabouts?: Whereabouts;
   ending?: StoryEnding;
   absence?: AbsenceState;
   bookMarks?: BookMark[];
@@ -274,7 +277,8 @@ export class GameDatabase {
       voiceName: map.voiceName || AUTO_VOICE,
       voiceRate: map.voiceRate || '+0%',
       voiceStyle: map.voiceStyle || AUTO_NARRATOR,
-      showSuggestedActions: map.showSuggestedActions !== 'false',
+      // Desligadas até o anfitrião ligar no painel.
+      showSuggestedActions: map.showSuggestedActions === 'true',
       liveText: map.liveText !== 'false',
     };
   }
@@ -652,6 +656,14 @@ export class GameDatabase {
 
   public saveWorldFacts(campaignId: string, worldFacts: WorldFact[]): void {
     this.saveCampaignSettings(assertCampaignId(campaignId), { worldFacts });
+  }
+
+  public getWhereabouts(campaignId: string): Whereabouts | undefined {
+    return this.getCampaignSettings(assertCampaignId(campaignId)).whereabouts;
+  }
+
+  public saveWhereabouts(campaignId: string, whereabouts: Whereabouts): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { whereabouts });
   }
 
   public isComfortPaused(campaignId: string): boolean {

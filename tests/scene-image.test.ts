@@ -297,6 +297,54 @@ describe('ComfyUI', () => {
     }
   });
 
+  it('com o gerador local, falha deixa sem imagem e nada sai do computador', async () => {
+    const asked: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => (asked.push(String(url)), Promise.reject(new Error('desligado')))) as unknown as typeof fetch;
+    try {
+      const gen = new ImageGenerator(fs.mkdtempSync(path.join(os.tmpdir(), 'rpg-local-')));
+      const cfg: ImageGenConfig = { imageProvider: 'comfyui', comfyuiUrl: 'http://127.0.0.1:8188', comfyuiCheckpoint: 'x' };
+      expect(await gen.generateCharacterPortrait('elfa', cfg, { appearance: 'elfa' })).toBeUndefined();
+      expect(await gen.generateSceneImage('cena', cfg)).toBeUndefined();
+      expect(asked.length).toBeGreaterThan(1);
+      expect(asked.every((u) => u.startsWith('http://127.0.0.1:8188/'))).toBe(true);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
+  it('duas pessoas: cada uma tem a sua metade do quadro', async () => {
+    const t = setup();
+    const { pair } = await buildScenePrompt(t.db, t.camp.id, 'Kael bate.', reader(tavern).llm);
+    expect(pair!.people[0]).toMatch(/^Young man.*slams/);
+    expect(pair!.people[1]).toMatch(/^Elderly man.*recoils/);
+    expect(pair!.whole).not.toMatch(/man/);
+    const c = await comfy('sdxl_turbo.safetensors');
+    try {
+      await c.gen.generateSceneImage('cena', c.cfg, { brief: 'curto', pair });
+      const flow = c.flows[0];
+      expect(flow.onRight.inputs).toMatchObject({ width: 384, x: 384 });
+      expect(flow.right.inputs.text).toMatch(/^Elderly man/);
+      for (const n of Object.values(flow)) for (const v of Object.values(n.inputs)) if (Array.isArray(v)) expect(flow[v[0] as string]).toBeDefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it('a recusa por excesso de pedidos espera vaga, e o texto manda no lugar', async () => {
+    const t = setup();
+    const { llm } = reader({ ...tavern, spot: 'indoors, round lamp room' });
+    const real = llm.provider.generate.bind(llm.provider);
+    let refused = 0;
+    llm.provider.generate = async (req) => {
+      if (refused++ === 0) throw new Error('NVIDIA NIM (429): cheio');
+      return real(req);
+    };
+    const { prompt } = await buildScenePrompt(t.db, t.camp.id, 'Kael bate.', llm);
+    expect(prompt).toContain('slams a clay mug');
+    expect(prompt).toContain('Setting: indoors, round lamp room');
+  });
+
   it('um checkpoint comum segue no caminho de sempre, e o painel lista só o klein entre os outros modelos', async () => {
     const c = await comfy('sdxl_turbo.safetensors');
     try {

@@ -22,10 +22,18 @@ export interface PortraitOrigin {
   look: string;
 }
 
+/** Cena de duas pessoas em pedidos separados: o quadro inteiro, sem gente, e cada pessoa em uma metade. */
+export interface ScenePair {
+  whole: string;
+  people: [string, string];
+}
+
 export interface SceneImageOptions {
   style?: string;
   /** O mesmo pedido em poucas palavras, para os checkpoints que leem em blocos de 75 fichas. */
   brief?: string;
+  /** Para os mesmos checkpoints, que com dois descritos no mesmo pedido desenham um só. */
+  pair?: ScenePair;
   /** Retratos de quem está na cena. Só os modelos que aceitam imagem de referência usam. */
   references?: SceneReference[];
   /** Conferido quando chega a vez na fila, para não gastar GPU com cena que já passou. */
@@ -34,6 +42,8 @@ export interface SceneImageOptions {
 
 /** As imagens saem em fila: um pedido sem resposta prenderia todas as seguintes. */
 const COMFY_ANSWER_MS = 15_000;
+/** O primeiro desenho depois de ligar ou de trocar de modelo já levou mais de 100 s. */
+const COLD_MS = 240_000;
 
 const DEFAULT_STYLE = 'fantasy digital painting, cinematic lighting';
 
@@ -49,6 +59,8 @@ const REFERENCE_MEGAPIXELS = 0.1;
 export class ImageGenerator {
   private queue: Promise<unknown> = Promise.resolve();
   private mediaDir: string;
+  /** O modelo que já desenhou nesta execução. O primeiro desenho espera o modelo sair do disco. */
+  private loaded?: string;
 
   constructor(mediaDir = path.join(process.cwd(), 'data', 'media')) {
     this.mediaDir = mediaDir;
@@ -133,20 +145,28 @@ export class ImageGenerator {
     return this.enqueue(async () => {
       if (cfg.imageProvider === 'off' || opts.isCurrent?.() === false) return undefined;
       if (cfg.imageProvider === 'comfyui') {
+        const style = `${opts.style ?? DEFAULT_STYLE}, modest clothing`;
+        const pair = opts.pair && { whole: `${opts.pair.whole}. ${style}`, people: opts.pair.people.map((p) => `${p}. ${style}`) as ScenePair['people'] };
         try {
           return await this.runComfyTxt2Img(
-            `${isKlein(cfg.comfyuiCheckpoint) ? prompt : opts.brief ?? prompt}. ${opts.style ?? DEFAULT_STYLE}, modest clothing`,
+            `${isKlein(cfg.comfyuiCheckpoint) ? prompt : opts.brief ?? prompt}. ${style}`,
             768,
             448,
             cfg,
-            { isCurrent: opts.isCurrent, references: opts.references }
+            { isCurrent: opts.isCurrent, references: opts.references, pair }
           );
-        } catch {
-          return opts.isCurrent?.() === false ? undefined : this.fetchPollinationsScene(prompt, opts);
+        } catch (err) {
+          if (opts.isCurrent?.() !== false) this.localFailed('a cena', err);
+          return undefined;
         }
       }
       return this.fetchPollinationsScene(prompt, opts);
     });
+  }
+
+  /** Quem escolheu o gerador local não pediu para mandar nada a um site: sem ele, a mesa fica sem a imagem. */
+  private localFailed(what: string, err: unknown): void {
+    console.warn(`[Imagem] O ComfyUI não entregou ${what}, que fica sem imagem. Nada foi enviado para fora:`, err instanceof Error ? err.message : err);
   }
 
   /**
@@ -195,11 +215,14 @@ export class ImageGenerator {
             768,
             cfg
           );
-          const origin: PortraitOrigin = { appearance: opts.appearance ?? '', look: lookIn(prompt) };
-          fs.writeFileSync(this.originFile(url), JSON.stringify(origin));
+          if (opts.appearance !== undefined) {
+            const origin: PortraitOrigin = { appearance: opts.appearance, look: lookIn(prompt) };
+            fs.writeFileSync(this.originFile(url), JSON.stringify(origin));
+          }
           return url;
-        } catch {
-          return this.buildPollinationsUrl(prompt, 512, 640, 'portrait', opts);
+        } catch (err) {
+          this.localFailed('o retrato', err);
+          return undefined;
         }
       }
       return this.buildPollinationsUrl(prompt, 512, 640, 'portrait', opts);
@@ -217,7 +240,7 @@ export class ImageGenerator {
       await new Promise((r) => setTimeout(r, 2000));
     }
     try {
-      const url = await this.runComfyTxt2Img('a lantern on a wooden table', 512, 512, cfg, { limitMs: 240_000 });
+      const url = await this.runComfyTxt2Img('a lantern on a wooden table', 512, 512, cfg, { limitMs: COLD_MS });
       fs.rmSync(path.join(this.mediaDir, path.basename(url)), { force: true });
       console.log(`[Imagem] ComfyUI pronto em ${Math.round((Date.now() - started) / 1000)}s.`);
     } catch (err) {
@@ -239,8 +262,23 @@ export class ImageGenerator {
     }
   }
 
-  private checkpointWorkflow(ckpt: string, positivePrompt: string, width: number, height: number): object {
+  private checkpointWorkflow(ckpt: string, positivePrompt: string, width: number, height: number, pair?: ScenePair): object {
     const isTurbo = /turbo|lightning/i.test(ckpt);
+    const half = width / 2;
+    const encode = (text: string) => ({ class_type: 'CLIPTextEncode', inputs: { text, clip: ['4', 1] } });
+    /** O quadro inteiro pesa um pouco menos que as metades: dá um só lugar à cena sem apagar ninguém. */
+    const positive = pair
+      ? {
+          whole: encode(pair.whole),
+          left: encode(pair.people[0]),
+          right: encode(pair.people[1]),
+          around: { class_type: 'ConditioningSetAreaStrength', inputs: { conditioning: ['whole', 0], strength: 0.8 } },
+          onLeft: { class_type: 'ConditioningSetArea', inputs: { conditioning: ['left', 0], width: half, height, x: 0, y: 0, strength: 1 } },
+          onRight: { class_type: 'ConditioningSetArea', inputs: { conditioning: ['right', 0], width: half, height, x: half, y: 0, strength: 1 } },
+          both: { class_type: 'ConditioningCombine', inputs: { conditioning_1: ['onLeft', 0], conditioning_2: ['onRight', 0] } },
+          '6': { class_type: 'ConditioningCombine', inputs: { conditioning_1: ['around', 0], conditioning_2: ['both', 0] } },
+        }
+      : { '6': encode(positivePrompt) };
     return {
       '3': {
         class_type: 'KSampler',
@@ -265,10 +303,7 @@ export class ImageGenerator {
         class_type: 'EmptyLatentImage',
         inputs: { width, height, batch_size: 1 },
       },
-      '6': {
-        class_type: 'CLIPTextEncode',
-        inputs: { text: positivePrompt, clip: ['4', 1] },
-      },
+      ...positive,
       '7': {
         class_type: 'CLIPTextEncode',
         inputs: {
@@ -354,7 +389,7 @@ export class ImageGenerator {
     width: number,
     height: number,
     cfg: ImageGenConfig,
-    { limitMs = 60_000, isCurrent, references }: { limitMs?: number; isCurrent?: () => boolean; references?: SceneReference[] } = {}
+    { limitMs, isCurrent, references, pair }: { limitMs?: number; isCurrent?: () => boolean; references?: SceneReference[]; pair?: ScenePair } = {}
   ): Promise<string> {
     const base = cfg.comfyuiUrl.replace(/\/+$/, '');
     let ckpt = cfg.comfyuiCheckpoint;
@@ -368,7 +403,7 @@ export class ImageGenerator {
 
     const workflow = isKlein(ckpt)
       ? await this.kleinWorkflow(base, ckpt, positivePrompt, width, height, references ?? [])
-      : this.checkpointWorkflow(ckpt, positivePrompt, width, height);
+      : this.checkpointWorkflow(ckpt, positivePrompt, width, height, pair);
 
     const queueRes = await fetch(`${base}/prompt`, {
       method: 'POST',
@@ -381,13 +416,14 @@ export class ImageGenerator {
     }
     const { prompt_id } = (await queueRes.json()) as { prompt_id: string };
 
-    // Até 60s: a primeira carga na VRAM leva de 15 a 25s. Consulta curta para não somar atraso à cena.
-    const deadline = Date.now() + limitMs;
+    // Consulta curta para não somar atraso à cena. Cortar a primeira carga no meio faria a cena seguinte começar do zero.
+    const cold = this.loaded !== ckpt;
+    const deadline = Date.now() + (limitMs ?? (cold ? COLD_MS : 60_000));
     let filename = '';
     let subfolder = '';
     let type = 'output';
 
-    while (Date.now() < deadline && isCurrent?.() !== false) {
+    while (Date.now() < deadline && (cold || isCurrent?.() !== false)) {
       await new Promise((r) => setTimeout(r, 200));
       const histRes = await fetch(`${base}/history/${encodeURIComponent(prompt_id)}`, { signal: AbortSignal.timeout(COMFY_ANSWER_MS) });
       if (!histRes.ok) continue;
@@ -407,6 +443,7 @@ export class ImageGenerator {
       }
     }
 
+    this.loaded = filename ? ckpt : undefined;
     if (!filename) {
       await this.cancelComfy(base, prompt_id);
       throw new Error('ComfyUI não entregou a imagem a tempo, ou a cena já passou.');

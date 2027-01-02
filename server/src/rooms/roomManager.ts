@@ -24,10 +24,10 @@ import {
   type PublicCampaignView,
 } from '../projection/campaignProjector.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
-import { illustrateScene } from '../media/sceneIllustrator.js';
+import { illustrateScene, lookSource } from '../media/sceneIllustrator.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { factsFor } from '../world/worldFacts.js';
-import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
+import { buildFaithfulPortraitPrompt, describedLook } from '../media/portraitPrompt.js';
 import { registerPlayerTools } from '../play/playerTools.js';
 import { needsRecap, publishRecap } from '../ai/recap.js';
 import { growCompanions, playAutoTurn, playsItself } from '../play/autoTurn.js';
@@ -1112,14 +1112,21 @@ export class RoomManager {
     const imageGen = this.imageGen;
     if (!imageGen || cfg.imageProvider === 'off') return;
     const camp = this.db.getCampaignById(campaignId);
-    buildFaithfulPortraitPrompt({ name: char.name, race: char.race, archetype: char.archetype, appearance: char.appearance, theme: camp?.theme }, this.ai, cfg)
-      .then((prompt) =>
-        imageGen.generateCharacterPortrait(
+    const input = { name: char.name, race: char.race, archetype: char.archetype, appearance: char.appearance, theme: camp?.theme };
+    buildFaithfulPortraitPrompt(input, this.ai, cfg)
+      .then((prompt) => {
+        const look = describedLook(prompt, input);
+        // A descrição vale para as cenas mesmo que o retrato não saia.
+        if (look) {
+          const canon = this.db.getVisualCanon(campaignId);
+          this.db.saveVisualCanon(campaignId, { ...canon, characters: { ...canon.characters, [char.id]: { source: lookSource(char), look } } });
+        }
+        return imageGen.generateCharacterPortrait(
           prompt,
           { imageProvider: cfg.imageProvider, comfyuiUrl: cfg.comfyuiUrl, comfyuiCheckpoint: cfg.comfyuiCheckpoint },
-          { style: resolveVisualStyle(camp?.visualStyle, camp?.theme), appearance: char.appearance }
-        )
-      )
+          { style: resolveVisualStyle(camp?.visualStyle, camp?.theme), appearance: look && char.appearance }
+        );
+      })
       .then((url) => {
         const latest = url ? this.db.getCharacterById(campaignId, char.id) : undefined;
         if (!url || !latest) return;

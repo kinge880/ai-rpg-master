@@ -1,5 +1,5 @@
 import type { AIOrchestrator } from '../ai/orchestrator.js';
-import type { AIProvider } from '../ai/types.js';
+import type { AIMessage, AIProvider } from '../ai/types.js';
 import type { InternalAIConfig } from '../db/database.js';
 
 export interface PortraitPromptInput {
@@ -131,6 +131,19 @@ RULES:
 
 type LookModel = { provider: AIProvider; model: string };
 
+/** Espera por vaga quando o provedor recusa por excesso de pedidos: a imagem chega depois do texto, mas chega certa. */
+const ROOM_WAITS = [2000, 5000, 10_000];
+export async function askPatiently(llm: LookModel, messages: AIMessage[]): Promise<string> {
+  for (let i = 0; ; i++) {
+    try {
+      return (await llm.provider.generate({ model: llm.model, temperature: 0.2, signal: AbortSignal.timeout(20_000), messages })).text || '';
+    } catch (err) {
+      if (i >= ROOM_WAITS.length || !/\(429\)/.test(err instanceof Error ? err.message : String(err))) throw err;
+      await new Promise((r) => setTimeout(r, ROOM_WAITS[i]).unref());
+    }
+  }
+}
+
 const AGES = ['child', 'young', 'middle-aged', 'elderly'];
 
 function parseLook(raw: string): LookData | undefined {
@@ -185,16 +198,12 @@ export async function describeLook(input: PortraitPromptInput, llm: LookModel): 
     ...(input.context ? [`Text where it appears: "${input.context.trim()}"`] : []),
   ].join('\n');
   const ask = async (extra: string) => {
-    const res = await llm.provider.generate({
-      model: llm.model,
-      temperature: 0.2,
-      signal: AbortSignal.timeout(20_000),
-      messages: [
+    return parseLook(
+      await askPatiently(llm, [
         { role: 'system', content: LOOK_SYSTEM },
         { role: 'user', content: `${source}\nTheme: "${input.theme || 'fantasy'}"\n${extra}` },
-      ],
-    });
-    return parseLook(res.text || '');
+      ])
+    );
   };
   let look = await ask('JSON only, every value in ENGLISH.');
   const given = [input.appearance, input.race, input.archetype, input.context].join(' ');
@@ -214,21 +223,16 @@ export async function describeLook(input: PortraitPromptInput, llm: LookModel): 
 
 /** O lugar sem a luz, que muda de cena para cena. O nome sozinho engana: uma escada pode estar na adega ou na rua. */
 export async function describePlace(place: string, context: string, theme: string, llm: LookModel): Promise<string | undefined> {
-  const res = await llm.provider.generate({
-    model: llm.model,
-    temperature: 0.2,
-    signal: AbortSignal.timeout(20_000),
-    messages: [
+  const answer = await askPatiently(llm, [
       {
         role: 'system',
         content:
           'You describe the place of a story for an image model. The text is in Portuguese. Read in the text whether the place is inside, underground or in the open. Answer in ENGLISH, ONLY with JSON: {"where":"indoors, underground or outdoors","look":"kind of place, shape and materials, max 12 words, no light, no weather, no people, no names"}',
       },
       { role: 'user', content: `Place: ${place}\nTheme: ${theme}\nText: ${context}\nJSON only, in ENGLISH.` },
-    ],
-  });
+  ]);
   try {
-    const data = JSON.parse((res.text || '').match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
+    const data = JSON.parse(answer.match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
     const part = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 140) : '');
     return part(data.look) ? [part(data.where), part(data.look)].filter(Boolean).join(', ') : undefined;
   } catch {
@@ -241,6 +245,10 @@ export const briefLook = (look: string): string => look.split(';')[0];
 
 /** A descrição que vale para as cenas: o pedido do retrato sem o enquadramento. */
 export const lookIn = (portraitPrompt: string): string => portraitPrompt.replace(/^[^,]*\bportrait,\s*/i, '');
+
+/** A descrição feita pela IA para este retrato. Vazio quando o pedido saiu só da troca de palavras, que não serve para as cenas. */
+export const describedLook = (prompt: string, input: PortraitPromptInput): string | undefined =>
+  prompt === fallbackTranslatePortraitPrompt(input) ? undefined : lookIn(prompt);
 
 /** O pedido do retrato: enquadramento e a mesma descrição usada nas cenas. */
 export async function buildFaithfulPortraitPrompt(input: PortraitPromptInput, ai?: AIOrchestrator, cfg?: InternalAIConfig): Promise<string> {

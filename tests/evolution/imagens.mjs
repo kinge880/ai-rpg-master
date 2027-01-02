@@ -83,7 +83,7 @@ try {
     await gen.warmUpComfy({ ...cfg, comfyuiCheckpoint: model });
     for (const s of scenes) {
       const swap = (r) => ({ ...r, url: portraits[model][portraits[models[0]].indexOf(r.url)] });
-      const r = await timed(() => gen.generateSceneImage(s.prompt, { ...cfg, comfyuiCheckpoint: model }, { style, brief: s.brief, references: (s.references ?? []).map(swap) }));
+      const r = await timed(() => gen.generateSceneImage(s.prompt, { ...cfg, comfyuiCheckpoint: model }, { style, brief: s.brief, pair: s.pair, references: (s.references ?? []).map(swap) }));
       s.imagens.push({ model, url: r.value, ms: r.ms });
       console.log(`Cena ${s.cena} · ${model} · leitura ${s.leituraMs} ms · desenho ${r.ms} ms`);
     }

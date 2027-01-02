@@ -763,7 +763,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ onSaved, showBanne
                         {
                           id: 'comfyui',
                           title: 'ComfyUI',
-                          desc: 'Na sua placa de vídeo (porta 8188)',
+                          desc: 'Na sua placa de vídeo (porta 8188). Se falhar, fica sem imagem: nada vai para um site',
                         },
                         {
                           id: 'off',

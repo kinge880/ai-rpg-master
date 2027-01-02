@@ -28,7 +28,7 @@ import { voiceNarration } from '@rpg/shared';
 import { inventRoles } from '../library/storyRoles.js';
 import { narrationRequest } from '../ai/sceneDelivery.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
-import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
+import { buildFaithfulPortraitPrompt, describedLook } from '../media/portraitPrompt.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import { localVoiceStatus, startLocalVoice } from '../media/localVoice.js';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
@@ -589,9 +589,9 @@ export function registerApiRoutes(
     const prompt = await buildFaithfulPortraitPrompt(body, ai, cfg);
     const portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg, {
       style: resolveVisualStyle(body.visualStyle, body.theme),
-      appearance: body.appearance,
+      appearance: describedLook(prompt, body) && body.appearance,
     });
-    return { portraitUrl, promptUsed: prompt };
+    return { portraitUrl, promptUsed: prompt, ...(portraitUrl ? {} : { error: 'O gerador de imagens não entregou o retrato. O anfitrião pode conferir se ele está ligado.' }) };
   });
 
   // --- AI Build Suggestion (84 Points D20 SF) ---
@@ -835,20 +835,11 @@ export function registerApiRoutes(
     let portraitUrl: string | undefined;
     if (imageGen && cfg.imageProvider !== 'off') {
       const archObj = archetypes.find((a) => a.id === charData.archetypeId) ?? archetypes[0];
-      const prompt = await buildFaithfulPortraitPrompt(
-        {
-          name: charData.name,
-          race: charData.race,
-          archetype: archObj.name,
-          appearance: charData.appearance,
-          theme: effectiveTheme,
-        },
-        ai,
-        cfg
-      );
+      const input = { name: charData.name, race: charData.race, archetype: archObj.name, appearance: charData.appearance, theme: effectiveTheme };
+      const prompt = await buildFaithfulPortraitPrompt(input, ai, cfg);
       portraitUrl = await imageGen.generateCharacterPortrait(prompt, cfg, {
         style: resolveVisualStyle(camp?.visualStyle, effectiveTheme),
-        appearance: charData.appearance,
+        appearance: describedLook(prompt, input) && charData.appearance,
       });
     }
 

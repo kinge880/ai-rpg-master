@@ -3,8 +3,8 @@ import type { AIProvider } from '../ai/types.js';
 import type { GameDatabase, VisualCanon } from '../db/database.js';
 import { normalizeText } from '../engine/transactions.js';
 import { readWhereabouts } from '../world/whereabouts.js';
-import type { ImageGenerator, SceneReference } from './imageGenerator.js';
-import { briefLook, describeLook, describePlace, fallbackTranslatePortraitPrompt, type PortraitPromptInput } from './portraitPrompt.js';
+import type { ImageGenerator, ScenePair, SceneReference } from './imageGenerator.js';
+import { askPatiently, briefLook, describeLook, describePlace, fallbackTranslatePortraitPrompt, type PortraitPromptInput } from './portraitPrompt.js';
 import { resolveVisualStyle } from './visualStyle.js';
 
 /** Com mais gente que isto, o modelo mistura um com o outro. */
@@ -43,18 +43,21 @@ interface SceneReading {
   seen: Seen[];
   event: string;
   light: string;
+  /** Onde o texto os mostra, quando não é o lugar registrado: a cena pode andar antes do registro. */
+  spot: string;
 }
 
 export interface ScenePrompt {
   prompt: string;
   /** O mesmo momento em poucas palavras, para os modelos que perdem a ação em pedidos longos. */
   brief?: string;
+  pair?: ScenePair;
   /** Retratos dos heróis na cena, para os modelos que aceitam imagem de referência. */
   references?: SceneReference[];
 }
 
 /** O que define a aparência. Se mudar na ficha, a descrição guardada é refeita. */
-function lookSource(c: Character): string {
+export function lookSource(c: Character): string {
   return [c.race, c.archetype, c.appearance].join('|');
 }
 
@@ -76,7 +79,7 @@ function parseReading(raw: string): SceneReading | undefined {
       .filter((p) => p.name);
     const event = text(data.event, 160).replace(/[.\s]+$/, '');
     if (!event && !seen.some((p) => p.does)) return undefined;
-    return { shots: (Array.isArray(data.shots) ? data.shots : [data.shots]).filter(isShot), seen, event, light: text(data.light, 80).replace(/[.\s]+$/, '') };
+    return { shots: (Array.isArray(data.shots) ? data.shots : [data.shots]).filter(isShot), seen, event, spot: text(data.spot, 120).replace(/[.\s]+$/, ''), light: text(data.light, 80).replace(/[.\s]+$/, '') };
   } catch {
     return undefined;
   }
@@ -89,7 +92,7 @@ function remember(known: Record<string, string>, fresh: Record<string, string>):
 
 const SYSTEM = `You are the art director of an RPG. The text is in Portuguese. Choose ONE instant a camera could capture and describe it in ENGLISH.
 Return ONLY JSON:
-{"event":"the strongest physical event of the text and where it happens, max 16 words","seen":[{"name":"exact name","does":"10 to 20 words, starting with an action verb: what the body does in that event, which hand or foot, what is held, toward what"}],"shots":["best shot","second best"],"light":"where the light comes from and how dark it is, as the text tells; max 8 words"}
+{"event":"the strongest physical event of the text and where it happens, max 16 words","seen":[{"name":"exact name","does":"10 to 20 words, starting with an action verb: what the body does in that event, which hand or foot, what is held, toward what"}],"shots":["best shot","second best"],"spot":"only when the text shows them somewhere other than Place, or at one exact point of it: indoors or outdoors, kind of place, materials; max 12 words","light":"where the light comes from and how dark it is, as the text tells; max 8 words"}
 Shots: ${Object.keys(SHOTS).join(', ')}.
 Players wait for this answer: compact JSON, no extra text.
 RULES:
@@ -97,6 +100,7 @@ RULES:
 - Show what the text says and nothing it does not say. What the text says did not happen stays undone in the image: a thing that held is drawn intact.
 - Magic and energy are what the eye sees: color, shape, and the path from where it starts to where it hits. Say what a thing is made of when it is not solid matter: a shield of light is a dome of light, never a shield.
 - "light" follows the text and the place: underground or at night it is dark, except around a flame or a glow.
+- "does" never mentions hair or clothes: those are described elsewhere.
 - Only what can be seen. Leave out sounds, smells, cold, thoughts, and words such as "waits", "feels", "refuses", "answers".
 - "seen": everyone in the event, the one who acts first, then the others, each with an own movement and place in the scene. Only people and creatures of the text, never objects or spells. Every name in NAMED has an entry; when the text only talks about someone who is not there, or the name is not a person or creature, "does" is "absent".
 - An object is called by what it is, in English, never by its Portuguese name. Equipment marked as equipped is in the hands when the action uses it; what hangs from a belt stays there.
@@ -190,11 +194,7 @@ export async function buildScenePrompt(
       return `- ${n}: ${findKnown(canon.others, n) ?? text([npc?.role, npc?.publicSummary].filter(Boolean).join('. '), 120)}`;
     });
     try {
-      const res = await llm.provider.generate({
-        model: llm.model,
-        temperature: 0.2,
-        signal: AbortSignal.timeout(20_000),
-        messages: [
+      const answer = await askPatiently(llm, [
           { role: 'system', content: SYSTEM },
           {
             role: 'user',
@@ -211,9 +211,8 @@ export async function buildScenePrompt(
               'JSON only, every value in ENGLISH, names as they are.',
             ].join('\n'),
           },
-        ],
-      });
-      const reading = parseReading(res.text || '');
+      ]);
+      const reading = parseReading(answer);
       const names = [...new Set([...party.map((c) => c.name), ...around, ...Object.keys(canon.others), ...Object.keys(where.away)])];
       return reading && { ...reading, seen: reading.seen.map((p) => ({ ...p, name: fullName(p.name, names) })) };
     } catch {
@@ -232,10 +231,16 @@ export async function buildScenePrompt(
     const look = await ask({ name, archetype: npc?.role, context: text([npc?.publicSummary, narration.slice(-900)].filter(Boolean).join(' '), 1200) });
     return [name, look || (npc ? undefined : look)];
   };
-  const [reading, placeLook, described, near] = await Promise.all([
-    read(),
-    placeKnown ?? (llm && where.place ? describePlace(where.place, `${before} ${narration}`.slice(-2000), camp?.theme ?? '', llm).catch(() => undefined) : undefined),
-    Promise.all(heroes.map(describe)).then((l) => new Map(l)), Promise.all(around.map(meet))]);
+  /** Uma descrição por vez, ao lado da leitura: a primeira cena pedia tudo junto, e o provedor recusava. */
+  const describeAll = async () => {
+    const looks = new Map<string, string>();
+    for (const c of heroes) looks.set(...(await describe(c)));
+    const near: Array<[string, string | undefined]> = [];
+    for (const n of around) near.push(await meet(n));
+    const look = placeKnown ?? (llm && where.place ? await describePlace(where.place, `${before} ${narration}`.slice(-2000), camp?.theme ?? '', llm).catch(() => undefined) : undefined);
+    return { looks, near, look };
+  };
+  const [reading, { looks: described, near, look: placeLook }] = await Promise.all([read(), describeAll()]);
 
   const named: Seen[] = [...(reading?.seen ?? []), ...cited.map((name) => ({ name, does: '' }))].filter(
     (p, i, all) => !isAway(p.name) && !/^absent\b/i.test(p.does) && all.findIndex((x) => same(x.name, p.name)) === i
@@ -281,10 +286,16 @@ export async function buildScenePrompt(
   /** A mesma pessoa chamada duas vezes pela descrição vira duas pessoas no desenho. */
   const again = shown.find((p) => p.does && happens.toLowerCase().startsWith(p.tag));
   const event = again ? `${/\b(?:woman|girl)\b/.test(again.tag) ? 'she' : /\b(?:man|boy)\b/.test(again.tag) ? 'he' : 'it'}${happens.slice(again.tag.length)}`.replace(/^she's/, 'her').replace(/^he's/, 'his').replace(/^it's/, 'its') : happens;
-  const place = [placeLook, reading?.light].filter(Boolean).join(', ');
+  const place = [reading?.spot || placeLook, reading?.light].filter(Boolean).join(', ');
   const setting = place ? `Setting: ${place}` : '';
   const join = (parts: string[]) => parts.filter(Boolean).map(capital).join('. ');
+  const persons = shown.slice(0, 2).map((p) => [p.look ? briefLook(p.look) : p.tag, p.state, plain(p.does.replace(/^(?:he|she|they|it)\s+/i, ''))].filter(Boolean).join(', '));
+  const pair: ScenePair | undefined =
+    persons.length === 2
+      ? { whole: join(['Wide shot inside the place', place || fallback]).slice(0, 400), people: persons.map((p, i) => join([`${p}, full body`, i === 0 ? event : '', place]).slice(0, 500)) as ScenePair['people'] }
+      : undefined;
   return {
+    pair,
     prompt: join([
       SHOTS[shot].says,
       fallback,
@@ -296,7 +307,7 @@ export async function buildScenePrompt(
     brief: join([
       SHOTS[shot].says,
       fallback,
-      ...shown.slice(0, 2).map((p) => [p.look ? briefLook(p.look) : p.tag, p.state, plain(p.does.replace(/^(?:he|she|they|it)\s+/i, ''))].filter(Boolean).join(', ')),
+      ...persons,
       event,
       place,
     ]).slice(0, 700),
@@ -314,11 +325,12 @@ export async function renderScene(
 ): Promise<{ url: string; prompt: string } | undefined> {
   const cfg = db.getInternalAIConfig();
   if (cfg.imageProvider === 'off') return undefined;
-  const { prompt, brief, references } = await build();
+  const { prompt, brief, pair, references } = await build();
   const camp = db.getCampaignById(campaignId);
   const url = await imageGen.generateSceneImage(prompt, cfg, {
     style: resolveVisualStyle(camp?.visualStyle, camp?.theme),
     brief,
+    pair,
     references,
     isCurrent,
   });

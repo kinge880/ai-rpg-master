@@ -933,13 +933,17 @@ export class AIOrchestrator {
       const sheet = this.db.listCharacters(campaignId).find((c) => c.id === heroOf(who))?.abilities ?? [];
       const own = findByName(sheet, String(ability ?? ''));
       if (own.status !== 'found') return false;
+      // Quem não disse nada nesta cena não conjurou nada, seja a vez de um inimigo ou a de um colega.
+      if (!speechOf(who)) return !autoPlayed(this.db, campaignId).some((c) => c.id === heroOf(who));
       // "Mísseis Mágicos" e "Escudo Mágico" dividem uma palavra: foi chamada a que a fala diz por mais inteiro.
       const said = contentStems(speechOf(who));
       const share = (n: string) => [...contentStems(n)].filter((w) => said.has(w)).length / Math.max(1, contentStems(n).size);
       const best = Math.max(...sheet.map((a) => share(a.name)));
       if (best > 0) return share(own.entry.name) < best;
       const before = this.db.listTurnTraces(campaignId, 3).flatMap((t) => t.tools).some((t) => t.committed && t.name === 'use_ability' && heroOf(t.args.characterName) === heroOf(who) && normalizeText(String(t.args.abilityName ?? '')) === normalizeText(own.entry.name));
-      return before && abilityEffect(own.entry)?.kind !== 'heal';
+      if (abilityEffect(own.entry)?.kind === 'heal') return false;
+      // Sem o nome, a fala ainda pode pedir o que a magia faz. Se não fala nem disso, foi o Mestre quem escolheu.
+      return before || ![...contentStems(own.entry.description ?? '')].some((w) => said.has(w));
     };
     /** As magias da ficha que a fala chama pelo nome inteiro. */
     const calledByName = (who: unknown) => {
@@ -965,17 +969,19 @@ export class AIOrchestrator {
       // Sem o jogador agir, nada novo foi gasto: a magia da cena anterior já foi cobrada quando ele a usou.
       return !speechOf(who) || Boolean(this.db.listCharacters(campaignId).find((c) => c.id === id)?.abilities.some((a) => normalizeText(cause).includes(normalizeText(a.name))));
     };
-    /** O único lugar que cobra uma magia usada fora de um golpe, uma vez só e pelo preço da ficha. */
+    /** O único lugar que cobra e aplica uma magia usada fora de um golpe, dentro ou fora de uma luta: uma vez só, pelo preço da ficha. A de ferir, na luta, é do golpe. */
     const castCalled = async (read: Ruling[] | undefined, done: ToolExecutionRecord[]): Promise<ToolExecutionRecord[]> => {
       const out: ToolExecutionRecord[] = [];
       for (const name of new Set(roundActions.map((e) => e.actorName ?? ''))) {
         const id = heroOf(name);
-        if (!id || done.some((t) => t.toolName === 'resolve_attack' && heroOf(t.args.attackerName) === id)) continue;
+        if (!id) continue;
+        const struckNow = fought() || done.some((t) => t.toolName === 'resolve_attack' && heroOf(t.args.attackerName) === id);
         const acted = read ? read.some((r) => heroOf(r.character) === id) : !/\?\s*$/.test(speechOf(name)) && (charging.has(id) || hostile(name) || openDice().some((d) => heroOf(d.targetCharacterName) === id));
         if (!acted) continue;
         const full = calledByName(name);
         const hinted = charging.has(id) ? hintedAbility(name) : undefined;
         for (const ability of full.length > 0 ? full : hinted ? [hinted] : []) {
+          if (ability.damageDice && struckNow) continue;
           if (done.some((t) => t.toolName === 'use_ability' && heroOf(t.args.characterName) === id && findByName([ability], String(t.args.abilityName ?? '')).status === 'found')) continue;
           const args = { characterName: heroName(name), abilityName: ability.name };
           const res = await executeGMTool(this.db, this.world, campaignId, 'use_ability', args);
@@ -1078,7 +1084,7 @@ export class AIOrchestrator {
       }
       if (name === 'use_ability' && heroOf(args.characterName)) {
         const id = heroOf(args.characterName);
-        if (!fight && notCast(args.characterName, args.abilityName)) return undefined;
+        if (notCast(args.characterName, args.abilityName)) return undefined;
         const own = findByName(this.db.listCharacters(campaignId).find((c) => c.id === id)?.abilities ?? [], String(args.abilityName ?? ''));
         // Usada uma vez, cobrada uma vez. A magia de ferir é cobrada no golpe dela.
         if (own.status === 'found' && toolExecutions.some((t) => t.committed && t.toolName === 'use_ability' && heroOf(t.args.characterName) === id && findByName([own.entry], String(t.args.abilityName ?? '')).status === 'found')) return undefined;
@@ -1092,6 +1098,8 @@ export class AIOrchestrator {
       if (name === 'resolve_attack' && heroCalled) {
         const spell = calledByName(args.attackerName).find((a) => a.damageDice);
         if (spell && normalizeText(String(args.abilityName ?? '')) !== normalizeText(spell.name)) args = { ...args, abilityName: spell.name };
+        // Nem o golpe gasta uma magia que o jogador não chamou.
+        else if (!spell && args.abilityName && notCast(args.attackerName, args.abilityName)) args = { ...args, abilityName: undefined };
       }
       if (name === 'resolve_attack' && idle(args.attackerName)) return undefined;
       if (name === 'request_roll' && idle(args.targetCharacterName) && (fight || !args.failHarm)) return undefined;
@@ -1265,9 +1273,9 @@ export class AIOrchestrator {
           trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`Experiência não dada a ${String(e.who)}: ninguém conseguiu nada no dado.`] });
           return [];
         }
-        // Na luta, quem cobra a energia é a habilidade usada. Golpe comum não cansa.
-        if (isEffort(e) && hero && fought()) return [];
         if (isEffort(e) && hero && spellCost(e.who, `${args.cause ?? ''} ${e.name ?? ''}`, e.by)) return [];
+        // Na luta, golpe comum não cansa.
+        if (isEffort(e) && hero && fought()) return [];
         if (isAfflict(e) && hero) {
           const r = rulingOf(rulings, e.who);
           const hurtNow = effectsOf(args).some((x) => isHarm(x) && heroOf(x.who) === hero);
@@ -1655,8 +1663,8 @@ export class AIOrchestrator {
     }
     if (!rulings && !storyMode) for (const a of acts) this.world.markStriker(campaignId, a.character);
     const judged = acts.length ? await this.applyRulings(campaignId, acts, { storyMode, secret: audience.mode === 'private', executions: toolExecutions, noDeal, aim: (target, attacker) => nthFoe(speechOf(attacker)) ?? aim(target, attacker), spell: (who) => calledByName(who).find((a) => a.damageDice)?.name }) : [];
-    // A magia que o jogador chamou pelo nome acontece, mesmo que o Mestre a tenha esquecido. Na luta, ela vai junto com o golpe.
-    if (directed && ledgerEnabled && !storyMode && !inFight && !fought()) judged.push(...(await castCalled(rulings, [...toolExecutions, ...judged])));
+    // A magia que o jogador chamou pelo nome acontece, mesmo que o Mestre a tenha esquecido.
+    if (directed && ledgerEnabled && !storyMode) judged.push(...(await castCalled(rulings, [...toolExecutions, ...judged])));
     for (const entry of judged) {
       toolExecutions.push(entry);
       if (entry.committed) {
@@ -2462,7 +2470,7 @@ export class AIOrchestrator {
           const late = ((await judging) ?? []).filter((r) => r.itemLost && !r.offersItem && !r.attacks && inPack(r.character, r.itemLost) && !toolExecutions.some((t) => t.committed && movesItem(t, r.itemLost!)));
           if (!stands()) return;
           const done = await this.applyRulings(campaignId, late.map((r) => ({ character: r.character, goldSpent: 0, itemLost: r.itemLost, itemTo: r.itemTo, dc: r.dc })), { storyMode, secret: false, executions: toolExecutions, noDeal: false, aim });
-          if (!storyMode && !fought()) done.push(...(await castCalled((await judging) ?? undefined, toolExecutions)).filter((t) => t.committed));
+          if (!storyMode) done.push(...(await castCalled((await judging) ?? undefined, toolExecutions)).filter((t) => t.committed));
           toolExecutions.push(...done);
           if (done.length > 0) this.onMediaReady?.(campaignId);
         })

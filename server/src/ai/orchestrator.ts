@@ -25,6 +25,8 @@ import { OpenAIProvider } from './providers/openai.js';
 import { GM_TOOLS, QUICK_ROLL, executeGMTool, type ToolExecutionRecord } from './tools.js';
 import {
   LEDGER_TOOL,
+  LEDGER_TOOL_WITH_OPTIONS,
+  parseOptions,
   applyNarratedChanges,
   auditViolations,
   buildLedgerMessages,
@@ -107,13 +109,13 @@ const SHOWN_FIELDS: Record<string, string[]> = {
 /** Identifica com que instruções uma resposta foi escrita. Muda sozinha quando o texto delas muda. */
 export const CONTEXT_VERSION = crypto
   .createHash('sha256')
-  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, briefTool([]), LEDGER_TOOL, backstageTool(false)]))
+  .update(buildGMSystemPrompt('active', 'rpg', true) + NARRATOR_SYSTEM_PROMPT + JSON.stringify([GM_TOOLS, briefTool([]), LEDGER_TOOL_WITH_OPTIONS, backstageTool(false)]))
   .digest('hex')
   .slice(0, 10);
 
 /** Na NVIDIA a demora varia muito de um pedido para outro: se passar disto, um segundo sai por outra chave e vale o que chegar antes. */
 /** A conferência não entra aqui: ela sai depois da cena, e pedi-la em dobro só gastaria a cota do árbitro. */
-const HEDGE_MS: Partial<Record<TurnTraceStep['stage'], number>> = { arbitro: 3000, narracao: 2500, direcao: 4500, roteiro: 3500 };
+const HEDGE_MS: Partial<Record<TurnTraceStep['stage'], number>> = { arbitro: 4500, narracao: 2500, direcao: 5500, roteiro: 3500 };
 /** O Mestre que passa disto na NVIDIA não volta a tempo: a cena segue com o roteiro curto, ou só com as ações e os registros. */
 const DIRECTION_LIMIT_MS = 8500;
 /** O narrador que passa disto parou no meio: vale o que ele já escreveu, ou o roteiro. */
@@ -296,7 +298,9 @@ export class AIOrchestrator {
     hedgeMs?: number,
     attempts = 2,
     /** Recebe qual pedido respondeu, quando um segundo saiu porque o primeiro demorava. */
-    race?: (winner: 'primeiro' | 'segundo') => void
+    race?: (winner: 'primeiro' | 'segundo') => void,
+    /** Conferido na hora: com o provedor cheio, o segundo pedido tiraria a vaga de outra cena. */
+    mayHedge: () => boolean = () => true
   ): Promise<ReturnType<AIProvider['generate']>> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < attempts; attempt++) {
@@ -330,6 +334,7 @@ export class AIOrchestrator {
             first,
             new Promise<Awaited<typeof first>>((resolve, reject) => {
               hedge = setTimeout(() => {
+                if (!mayHedge()) return;
                 doubled = true;
                 send().then((res) => (race?.('segundo'), resolve(res)), reject);
               }, hedgeMs);
@@ -371,6 +376,13 @@ export class AIOrchestrator {
       }
     }
     throw lastErr;
+  }
+
+  /** Metade das chaves descansando de uma recusa quer dizer provedor cheio. */
+  private hasRoom(): boolean {
+    const keys = this.db.listKeyPool('nvidia').filter((k) => k.active);
+    const resting = keys.filter((k) => k.cooldownUntil && new Date(k.cooldownUntil).getTime() > Date.now());
+    return resting.length * 2 < Math.max(1, keys.length);
   }
 
   /** Cenas, de qualquer mesa, à espera de uma vaga no provedor. */
@@ -602,7 +614,7 @@ export class AIOrchestrator {
       const usage = { campaignId, provider: providerName, model: req.model, role };
       let winner: 'primeiro' | 'segundo' | undefined;
       try {
-        const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined, attempts, (w) => (winner ??= w));
+        const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined, attempts, (w) => (winner ??= w), () => this.hasRoom());
         const ms = Date.now() - started;
         this.db.logAIUsage({ ...usage, inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: ms });
         trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(winner ? { notes: [`Demorou, e um segundo pedido saiu. Respondeu o ${winner}.`] } : {}), ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : (role === 'fast' || stage === 'bastidores' || stage === 'direcao') && res.toolCalls.length ? { text: JSON.stringify(res.toolCalls.map((t) => t.arguments)).slice(0, 4000) } : {}) });
@@ -1141,6 +1153,9 @@ export class AIOrchestrator {
           if (said === 0 && rulings?.some((r) => r.goldSpent > 0)) return [];
           // O mesmo valor de há pouco, sem ninguém dizer que paga agora, é a cobrança antiga voltando.
           if (said === 0 && paidBefore.includes(entryKey(e))) return [];
+          // Sem o árbitro, as falas ainda dizem quem ofereceu este valor.
+          const offers = (id: string | undefined) => roundActions.some((x) => heroOf(x.actorName) === id && normalizeText(x.content).split(' ').some((w) => w && (Number(w) || counted(w)) === Number(e.amount)));
+          if (!rulings && !offers(hero) && this.db.listCharacters(campaignId).some((c) => c.id !== hero && offers(c.id))) return [];
           if (said === 0) return [e];
           // O jogador disse quanto paga: o valor é esse, uma vez só.
           return [...toolExecutions.filter((t) => t.committed), ...held].some((t) => effectsOf(t.args).some((x) => x?.what === 'gold' && x.change === 'lose' && heroOf(x.who) === hero)) ? [] : [{ ...e, amount: said }];
@@ -1776,7 +1791,7 @@ export class AIOrchestrator {
         still,
         waiting: openDice().map((d) => `${heroName(d.targetCharacterName)} (${d.reason})`),
       }),
-      tools: [LEDGER_TOOL],
+      tools: [wantsOptions && openDice().length === 0 ? LEDGER_TOOL_WITH_OPTIONS : LEDGER_TOOL],
       toolChoice: LEDGER_TOOL.name,
       temperature: 0,
     });
@@ -1785,6 +1800,16 @@ export class AIOrchestrator {
       (paidBefore.some((k) => k.startsWith(`${heroOf(hero)}|gold|lose|${amount ?? ''}`)) && Boolean(seekers) && !spenders.has(hero));
     const inUse = (hero: string, item: string) => (cited(hero, item) || this.db.listCharacters(campaignId).some((c) => c.id === heroOf(hero) && c.inventory.some((i) => i.equipped && i.name === item))) && !(rulings ?? []).some((r) => heroOf(r.character) === heroOf(hero) && r.itemLost);
     const notNew = (hero: string, item: string) => matesOwn(rulings, hero, item) || (claimed(hero, item) && (Boolean(inPack(hero, item)) || !everOwned(hero, item))) || (Boolean(seekers) && (boughtBefore(hero, item) || (Boolean(inPack(hero, item)) && ownedBefore(hero, item))));
+    /** As opções para os celulares vêm com a conferência do texto mais recente. */
+    let optionsRead: Promise<string[] | undefined> | undefined;
+    const showOptions = (options: string[] | undefined): boolean => {
+      // Uma cena nova, ou um dado aberto, tem as próprias opções.
+      if (!options?.length || !isLatest() || !delivery.isCurrent() || openDice().length > 0) return false;
+      const safe = options.filter((x) => findLeaks(x, [...secrets, ...secretsNow()], [...known, finalNarration]).length === 0);
+      if (safe.length === 0) return false;
+      this.db.updateCampaignMeta(campaignId, { suggestedActions: safe });
+      return true;
+    };
     /** A conferência que passou do prazo da cena e ainda está respondendo. */
     let reading: { answer: Promise<AIGenerateResult>; listed: ToolExecutionRecord[] } | undefined;
     /** O que a cena mostra recusado volta para quem pagou. */
@@ -1802,6 +1827,7 @@ export class AIOrchestrator {
       const listed = begun ? reading!.listed : [...before, ...toolExecutions];
       if (!begun && providerName === 'nvidia') await new Promise((r) => setTimeout(r, BUSY_MS));
       const res = begun ?? (await ask('conferencia', ledgerRequest(scene, []), 20000, 1));
+      if (!begun && wantsOptions && stands()) showOptions(parseOptions(res));
       const changes = parseLedgerResponse(res);
       if (!changes || !stands()) return false;
       await giveBack(res, listed, scene);
@@ -1832,6 +1858,7 @@ export class AIOrchestrator {
           if (audience.mode === 'private') res = await ask('conferencia', ledgerRequest(current, facts), ...ledgerPatience);
           else {
             const answer = ask('conferencia', ledgerRequest(current, facts), 20000, 1);
+            optionsRead = answer.then(parseOptions, () => []);
             let over: NodeJS.Timeout | undefined;
             const first = await Promise.race([answer, new Promise<undefined>((r) => (over = setTimeout(() => r(undefined), trace.firstTextMs ? LIVE_LEDGER_LIMIT_MS : LEDGER_LIMIT_MS)))]).finally(() => clearTimeout(over));
             if (!first) {
@@ -1936,11 +1963,7 @@ export class AIOrchestrator {
         return [];
       }
     };
-    // Saem junto com a conferência, para chegar com o texto.
     const wantsOptions = !isPrivateDelivery && cfg.showSuggestedActions && providerName !== 'mock' && !updatedSuggestionsInTurn;
-    const draft = finalNarration;
-    const early = tidyLater && wantsOptions && draft.trim() ? suggest(draft) : undefined;
-
     finalNarration = await reconcile(finalNarration);
 
     // Avaliador independente: nada é publicado sem passar pela política de publicação
@@ -2070,11 +2093,11 @@ export class AIOrchestrator {
           this.db.updateCampaignMeta(campaignId, { suggestedActions: extracted });
         } else if (wantsOptions) {
           // Não segura a cena: se demorar mais que voz e imagem, as opções aparecem em seguida.
-          void (early && outcome !== 'replaced' && outcome !== 'rewritten' ? early : suggest(cleanNarration)).then((options) => {
+          const read = outcome === 'replaced' ? undefined : optionsRead;
+          // A conferência foi recusada: outro pedido agora também seria, e a releitura dela traz as opções.
+          void (read ?? Promise.resolve(undefined)).then((options) => options?.length || (options && providerName === 'nvidia') ? options : suggest(cleanNarration)).then((options) => {
             try {
-              if (options.length === 0 || !isLatest() || !delivery.isCurrent() || this.db.listPendingDiceRequests(campaignId).some((r) => !r.resolved)) return;
-              this.db.updateCampaignMeta(campaignId, { suggestedActions: options });
-              if (delivery.published) this.onMediaReady?.(campaignId);
+              if (showOptions(options) && delivery.published) this.onMediaReady?.(campaignId);
             } catch {
               // O servidor fechou no meio do caminho.
             }
@@ -2183,7 +2206,7 @@ export class AIOrchestrator {
           30000
         );
         if (!stands()) return;
-        const { news } = parseLedgerNews(res, { narration: cleanNarration, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId) });
+        const { news } = parseLedgerNews(res, { narration: cleanNarration, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId), heroes: this.db.listCharacters(campaignId).map((c) => c.name) });
         // Quem escreve aqui conhece os segredos, e isto chega às telas: só passa o que a mesa já pode saber.
         const hidden = [...secrets, ...secretsNow()];
         // O que foi pago nesta cena não é dívida, mesmo que o texto ainda fale no preço.

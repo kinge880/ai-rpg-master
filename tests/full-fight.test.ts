@@ -1981,3 +1981,14 @@ describe('Resposta curta do Mestre', () => {
     expect(read('nada muda')).toEqual([]);
   });
 });
+
+it('sem o árbitro, só paga quem disse o valor', async () => {
+  const both = ['Brida', 'Teodoro'].map((who) => ({ who, what: 'gold', change: 'lose', amount: 5 }));
+  const t = table({ rules: () => [['apply_consequences', { cause: 'Pagamento a Iracema', effects: both }]], reply: 'aceita', getsIs: 'informacao' });
+  const had = [t.hero('Brida').gold, t.hero('Teodoro').gold];
+  t.act('Brida', 'Ofereço 5 moedas em troca de uma informação');
+  t.act('Teodoro', 'Observo a rua em silêncio');
+  await t.turn();
+  await t.ai.backstageDone(t.id);
+  expect([t.hero('Brida').gold, t.hero('Teodoro').gold]).toEqual([had[0] - 5, had[1]]);
+});

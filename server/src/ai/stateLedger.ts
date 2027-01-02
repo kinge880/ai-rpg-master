@@ -230,7 +230,7 @@ function readPayload(res: AIGenerateResult): Record<string, unknown> | undefined
 /** Fatos novos, fatos encerrados e quem falou do que não sabia. Tudo precisa estar escrito na cena. */
 export function parseLedgerNews(
   res: AIGenerateResult,
-  scene: { narration: string; playerActions: string[]; facts: WorldFact[]; npcs: NPCEntity[]; heroes?: string[] }
+  scene: { narration: string; playerActions: string[]; facts: WorldFact[]; npcs: NPCEntity[]; heroes?: string[]; /** O que se narrou depois de um fato, além desta cena. */ since?: (fact: WorldFact) => string }
 ): { news: WorldNews; leaks: string[] } {
   const payload = readPayload(res) ?? {};
   const list = (given: unknown) => {
@@ -258,24 +258,30 @@ export function parseLedgerNews(
     .filter((f) => f.kind in WORLD_FACT_LABELS && f.text && isGrounded(f.evidence, told))
     .slice(0, 3);
   // Um fato só se encerra com a cena que o encerra: o trecho existe e fala da mesma coisa, além do nome das pessoas.
-  const settled = list(payload.settled).flatMap((s) => {
+  const promised = list(payload.a_promises)
+    .filter((p) => p.status === 'ja_cumprida' || p.status === 'impossivel_agora')
+    .map((p): Record<string, unknown> => ({ number: p.number, evidence: p.evidence, outcome: p.status === 'ja_cumprida' ? 'cumprido' : 'desfeito', asked: true }));
+  const settled = [...promised, ...list(payload.settled)].flatMap((s) => {
     const fact = scene.facts[Number(s.number) - 1];
     if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito')) return [];
+    if (s.asked && fact.kind !== 'promise') return [];
+    // Uma promessa pode ter sido cumprida em uma cena anterior a esta.
+    const story = s.asked ? [scene.since?.(fact) ?? '', scene.narration].join('\n') : scene.narration;
     const who = contentStems([...fact.people, ...scene.npcs.map((n) => n.name)].join(' '));
     const about = [...contentStems(fact.text)].filter((w) => !who.has(w));
     // No lugar do trecho, a IA às vezes copia a própria promessa. Vale a frase da cena que mostra quase tudo que foi prometido.
-    const covers = (text: string) => about.filter((w) => contentStems(text).has(w)).length / about.length >= 0.6;
+    const covers = (text: string) => about.filter((w) => contentStems(text).has(w)).length / about.length >= (s.asked ? 0.5 : 0.6);
     const quoted = String(s.evidence ?? '');
-    const evidence = isGrounded(quoted, scene.narration) ? quoted : s.outcome === 'cumprido' && about.length >= 3 ? sentences(scene.narration).find(covers) ?? '' : '';
+    const evidence = isGrounded(quoted, story) ? quoted : s.outcome === 'cumprido' && (s.asked || about.length >= 3) ? sentences(story).find(covers) ?? '' : '';
     if (!about.some((w) => contentStems(evidence).has(w))) return [];
     // Quem prometeu é quem cumpre: uma vela que se acende sozinha, ou pela mão de outro, não paga a promessa de ninguém.
     const first = (n: string) => normalizeText(n).split(' ')[0];
     const words = normalizeText(fact.text).split(' ');
     const subject = fact.people.map(first).filter((n) => words.includes(n)).sort((a, b) => words.indexOf(a) - words.indexOf(b))[0];
     // O nome tem de estar na cena, não no trecho citado, que a IA às vezes reescreve. Sem nome na frase, vale o da frase anterior.
-    const lines = sentences(scene.narration).map((s) => normalizeText(s).split(' '));
+    const lines = sentences(story).map((s) => normalizeText(s).split(' '));
     const named = (line: string[] | undefined) => [...fact.people, ...(scene.heroes ?? []), ...scene.npcs.map((n) => n.name)].map(first).filter((n) => line?.includes(n));
-    const shown = sentences(scene.narration).flatMap((s, i) => (isGrounded(evidence, s) || isGrounded(s, evidence) ? (named(lines[i]).length > 0 ? named(lines[i]) : named(lines[i - 1])) : []));
+    const shown = sentences(story).flatMap((s, i) => (isGrounded(evidence, s) || isGrounded(s, evidence) ? (named(lines[i]).length > 0 ? named(lines[i]) : named(lines[i - 1])) : []));
     return !subject || shown.includes(subject) ? [fact.id] : [];
   });
   const leaks = list(payload.leaks).flatMap((l) => {

@@ -28,7 +28,7 @@ function table(reply: (stage: Stage, nth: number) => Reply = () => ({}), provide
   const ai = new AIOrchestrator(db, world);
   const id = db.createCampaign({ title: 'Poço' }).id;
   world.advancePhase(id, 'active');
-  db.updateAIConfig({ voiceProvider: 'off', imageProvider: 'off', defaultProvider: providerName as never });
+  db.updateAIConfig({ voiceProvider: 'off', imageProvider: 'off', showSuggestedActions: true, defaultProvider: providerName as never });
   world.updateNarrativePlan(id, { worldBible: SECRET, approachingDanger: { title: 'Enchente', description: 'O rio sobe', progress: 1, maxProgress: 6, preventionClues: [], triggered: false } });
   const player = db.joinPlayer(id, 'Jo');
   db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: player.id, name: 'Kael', archetypeId: 'vanguard', race: 'Humano' }));
@@ -85,12 +85,13 @@ describe('O que não muda a cena não segura a cena', () => {
   it('depois da cena chegam lugar, plano, NPC e palavras de busca', async () => {
     const t = table((s) =>
       s === 'update_backstage'
-        ? { args: { scene: { currentScene: 'Cripta' }, plan: { hiddenThreats: ['Um vulto'] }, npcs: [{ name: 'Borin', role: 'coveiro', publicSummary: 'Homem curvado.' }], search: ['tumba', 'cemitério'] } }
-        : {}
+        ? { args: { scene: { currentScene: 'Lugar antigo', atmosphere: 'Fria' }, plan: { hiddenThreats: ['Um vulto'] }, npcs: [{ name: 'Borin', role: 'coveiro', publicSummary: 'Homem curvado.' }], search: ['tumba', 'cemitério'] } }
+        : s === 'direcao' ? { args: { a_place: 'Cripta', a_present: [] } } : {}
     );
     const { narrationEvent } = await t.act();
     await t.ai.backstageDone(t.id);
-    expect(t.camp().currentScene).toBe('Cripta');
+    // O lugar vem da decisão da cena; os bastidores não escrevem por cima.
+    expect(t.camp()).toMatchObject({ currentScene: 'Cripta', atmosphere: 'Fria' });
     expect(t.plan().hiddenThreats).toEqual(['Um vulto']);
     expect(db.listNPCs(t.id).map((n) => n.name)).toContain('Borin');
     const found = retrieveCampaignMemory(db, t.id, 'Onde fica o cemitério?', new Set(), 8, { mode: 'public' }).historicalEvents.map((e) => e.id);

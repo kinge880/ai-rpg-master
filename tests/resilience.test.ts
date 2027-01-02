@@ -283,6 +283,16 @@ describe('a mesa aguenta falhas', () => {
     expect(ana.seen.state).not.toHaveProperty('projectedView');
   });
 
+  it('ações sugeridas vêm desligadas, e ligar ou desligar chega na hora a quem está jogando', async () => {
+    const ana = await seat('Ana');
+    await pause();
+    expect(app.db.getInternalAIConfig().showSuggestedActions).toBe(false);
+    for (const on of [true, false]) {
+      await app.fastify.inject({ method: 'PUT', url: '/api/admin/config', payload: { showSuggestedActions: on } });
+      await until(() => ana.seen.state?.showSuggestedActions === on, 'a mudança chegar');
+    }
+  });
+
   it('outra página da internet não fala com o jogo', async () => {
     const Origin = 'https://site-estranho.example';
     expect((await fetch(`${base}/api/admin/config`, { headers: { Origin } })).status).toBe(403);

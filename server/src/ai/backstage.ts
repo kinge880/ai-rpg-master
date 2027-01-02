@@ -1,3 +1,4 @@
+import type { Whereabouts } from '../world/whereabouts.js';
 import { GM_TOOLS } from './tools.js';
 import { LEDGER_NOTES_SCHEMA } from './stateLedger.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
@@ -51,7 +52,7 @@ export const backstageTool = (isPrivate: boolean): AIToolDefinition => ({
   },
 });
 
-export function backstageMessages(context: AIMessage[], scene: { narration: string; results: string[]; facts: WorldFact[] }): AIMessage[] {
+export function backstageMessages(context: AIMessage[], scene: { narration: string; results: string[]; facts: WorldFact[]; where?: Whereabouts }): AIMessage[] {
   return [
     ...context,
     { role: 'assistant', content: scene.narration },
@@ -59,6 +60,7 @@ export function backstageMessages(context: AIMessage[], scene: { narration: stri
       role: 'user',
       content: [
         '[BASTIDORES] A cena acima já foi publicada. Não escreva outra cena e não resolva ações novas.',
+        ...(scene.where?.place ? [`ONDE CADA UM ESTÁ AGORA, depois da cena: os heróis em ${scene.where.place}${Object.entries(scene.where.away).map(([who, at]) => `; ${who} em ${at}`).join('')}. O mapa, o clima e o lugar de cada pessoa seguem isto, e não o começo da conversa.`] : []),
         ...(scene.results.length ? [`Resultados oficiais:\n${scene.results.map((r) => `- ${r}`).join('\n')}`] : []),
         ...(scene.facts.length ? [`FATOS CONHECIDOS:\n${scene.facts.map((f, i) => `${i + 1}. ${f.text}`).join('\n')}`] : []),
         'Em facts, anote promessa feita (promise), dívida contraída (debt), morte de alguém com nome (death), aliança (alliance), inimizade (enemy), segredo revelado (secret), boato contado (rumor) e, em note, qualquer outra coisa exata que os jogadores podem perguntar ou usar muitas cenas depois: o que foi combinado, guardado, marcado, confiado ou confessado. Não anote intenção, pergunta, lembrança sem registro, nem o que já está em FATOS CONHECIDOS.',

@@ -9,9 +9,10 @@ import { GM_TOOLS } from '../ai/tools.js';
 import type { GameDatabase } from '../db/database.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
-import { contentWords, excerpt } from '../ai/lexicon.js';
+import { contentStems, contentWords, excerpt } from '../ai/lexicon.js';
 import { compileNarrationContext, publicKnowledge } from './narrationContext.js';
 import { factsAbout, factsFor, MASTER_FACT_CHARS, worldFactLines } from '../world/worldFacts.js';
+import { readWhereabouts } from '../world/whereabouts.js';
 import { onSubject, recordLines, unheardNames } from './record.js';
 import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from './telemetry.js';
 
@@ -239,6 +240,9 @@ export function compileGMContext(
   const skillNames = new Map(SKILLS.map((s) => [s.id, s.name]));
   const quests = db.getQuests(campaignId).filter((q) => q.status === 'active');
   const notes = db.getGmNotes(campaignId);
+  const where = readWhereabouts(db, campaignId);
+  /** Quem ficou em outro lugar, e ninguém chamou agora. */
+  const farFrom = (name: string) => (spoken.some((s) => [...contentStems(name)].some((w) => contentStems(s).has(w))) ? undefined : where.away[name]);
   const tier1Lines = [
     `=== NÍVEL 1 · ESTADO ATUAL DA CAMPANHA ===`,
     `Título: ${campaign.title} | Tema: ${campaign.theme} | Cena: ${campaign.currentScene} | Tensão: ${campaign.tensionLevel}/5`,
@@ -269,7 +273,7 @@ export function compileGMContext(
       ? relevantNpcs
           .map(
             (n) =>
-              `- ${n.name} (${n.role}, status:${n.status}, rel:${n.relationship}): Sabe=[${n.knows.join('; ')}] | Quer=[${n.wants.join('; ')}] | [APENAS MESTRE] Agenda=[${n.hiddenAgenda}]`
+              `- ${n.name} (${n.role}, status:${n.status}, rel:${n.relationship}${where.away[n.name] ? `, ficou em ${where.away[n.name]}` : ''}): Sabe=[${n.knows.join('; ')}] | Quer=[${n.wants.join('; ')}] | [APENAS MESTRE] Agenda=[${n.hiddenAgenda}]`
           )
           .join('\n')
       : '(Nenhum NPC relevante ativo nesta cena)',
@@ -285,7 +289,7 @@ export function compileGMContext(
       : '(Nenhum personagem criado ainda)',
     '',
     `=== MAPA & COMBATE ===`,
-    `Mapa (${worldMap.title}): Locais=${worldMap.nodes.map((n) => `${n.name}[${n.discovered ? 'descoberto' : 'oculto'}]`).join(', ')} | Grupo em: ${worldMap.partyNodeId || 'indefinido'}`,
+    `Mapa (${worldMap.title}): Locais=${worldMap.nodes.map((n) => `${n.name}[${n.discovered ? 'descoberto' : 'oculto'}]`).join(', ')} | Grupo em: ${where.place || 'indefinido'}`,
     combat?.active
       ? `COMBATE ATIVO (Rodada ${combat.round}): Turno de ${combat.initiativeOrder[combat.currentTurnIndex]?.name} | Tokens: ${tacticalMap?.tokens.map((t) => `${t.name}(${t.hpCurrent}/${t.hpMax}HP @${t.x},${t.y})`).join(', ')}`
       : 'Sem combate ativo.',
@@ -324,7 +328,7 @@ export function compileGMContext(
 
   const tierRulesLines = rulesSnippets.map((r) => `=== REGRA (${r.title}) ===\n${r.content}`);
 
-  const baseSystem = `${buildGMSystemPrompt(campaign.phase, campaign.playMode, options?.direct)}\n\n${tier1Lines.join('\n')}`;
+  const baseSystem = `${buildGMSystemPrompt(campaign.phase, campaign.playMode, options?.direct, db.getInternalAIConfig().showSuggestedActions)}\n\n${tier1Lines.join('\n')}`;
   let systemContent = baseSystem;
 
   const tier2Joined = tier2Lines.join('\n');
@@ -462,7 +466,7 @@ export function compileGMContext(
   }
 
   const facts = factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId);
-  const npcsAround = relevantNpcs.filter((n) => recentLower.includes(n.name.toLowerCase()) || n.status === 'dead' || (partyNodeName && n.location?.toLowerCase() === partyNodeName));
+  const npcsAround = relevantNpcs.filter((n) => !farFrom(n.name)).filter((n) => recentLower.includes(n.name.toLowerCase()) || n.status === 'dead' || (partyNodeName && n.location?.toLowerCase() === partyNodeName));
   const narrator = compileNarrationContext({
     campaign,
     characters: chars,

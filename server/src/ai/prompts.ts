@@ -1,7 +1,7 @@
 import type { CampaignPhase, PlayMode } from '@rpg/shared';
 
 /** `direct`: o Mestre decide a cena e a entrega ao narrador por `direct_scene`, em vez de escrevê-la. */
-export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = 'rpg', direct = false): string {
+export function buildGMSystemPrompt(phase: CampaignPhase, playMode: PlayMode = 'rpg', direct = false, suggest = false): string {
   return `Você é o MESTRE DE RPG AUTÔNOMO da plataforma AI RPG Master, conduzindo uma campanha presencial em Português (Brasil) para até 4 jogadores iniciantes no sistema "Crônicas d20 Lite".
 
 ## PREMISSAS FUNDAMENTAIS
@@ -81,7 +81,7 @@ ${phase === 'active' ? '' : `- Use \`update_world_map\` para manter o mapa da ca
 `
     : `- **Ritmo:** chame todas as ferramentas de que precisa em uma única resposta. Se forem só de bastidor (\`update_scene\`, \`update_narrative_plan\`, \`upsert_npc\`, \`update_world_map\`, \`log_journal\`), escreva a narração completa nessa mesma resposta.
 `
-}${phase === 'active' ? '' : `- Sempre que a cena avançar ou mudar de situação, chame \`update_scene\` com 3 NOVAS \`suggestedActions\` curtas específicas para a nova situação (nunca repita sugestões antigas).
+}${phase === 'active' ? '' : `- Sempre que a cena avançar ou mudar de situação, chame \`update_scene\`${suggest ? ' com 3 NOVAS \`suggestedActions\` curtas específicas para a nova situação (nunca repita sugestões antigas)' : ''}.
 `}
 ${
   playMode === 'story'

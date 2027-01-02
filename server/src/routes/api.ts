@@ -395,6 +395,8 @@ export function registerApiRoutes(
     if (body.showSuggestedActions !== undefined) updates.showSuggestedActions = String(Boolean(body.showSuggestedActions));
 
     db.updateAIConfig(updates);
+    // Quem está jogando vê a mudança na hora, sem esperar a próxima cena.
+    if (updates.showSuggestedActions) for (const c of db.listCampaigns()) rooms.broadcastStateSync(c.id);
     if (voiceNarration.enabled && updates.voiceProvider === 'local') startLocalVoice();
     return db.getPublicAIConfig();
   });

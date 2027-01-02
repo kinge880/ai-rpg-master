@@ -47,7 +47,7 @@ export const backstageTool = (isPrivate: boolean): AIToolDefinition => ({
   parameters: {
     type: 'object',
     properties: Object.fromEntries(Object.entries(parts).filter(([k]) => !isPrivate || !PUBLIC_PARTS.has(k))),
-    required: isPrivate ? ['npcs', 'plan'] : ['scene', 'npcs', 'plan'],
+    required: isPrivate ? ['npcs', 'plan', 'facts'] : ['scene', 'npcs', 'plan', 'facts'],
   },
 });
 

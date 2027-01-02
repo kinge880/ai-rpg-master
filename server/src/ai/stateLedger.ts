@@ -234,7 +234,13 @@ export function parseLedgerNews(
     if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito') || !isGrounded(evidence, scene.narration)) return [];
     const who = contentStems([...fact.people, ...scene.npcs.map((n) => n.name)].join(' '));
     const about = [...contentStems(fact.text)].filter((w) => !who.has(w));
-    return about.some((w) => contentStems(evidence).has(w)) ? [fact.id] : [];
+    if (!about.some((w) => contentStems(evidence).has(w))) return [];
+    // Quem prometeu é quem cumpre: uma vela que se acende sozinha não paga a promessa de ninguém.
+    const first = (n: string) => normalizeText(n).split(' ')[0];
+    const words = normalizeText(fact.text).split(' ');
+    const subject = fact.people.map(first).filter((n) => words.includes(n)).sort((a, b) => words.indexOf(a) - words.indexOf(b))[0];
+    const shown = [evidence, ...sentences(scene.narration).filter((s) => isGrounded(evidence, s))].map(normalizeText).join(' ').split(' ');
+    return !subject || shown.includes(subject) ? [fact.id] : [];
   });
   const leaks = list(payload.leaks).flatMap((l) => {
     const fact = scene.facts[Number(l.fact) - 1];
@@ -511,6 +517,8 @@ export async function applyNarratedChanges(params: {
   mild?: (hero: string) => boolean;
   /** O jogador só falou dessa coisa como algo que já tinha, ou acabou de comprá-la em uma cena anterior. */
   notNew?: (hero: string, item: string) => boolean;
+  /** O jogador falou desse objeto sem se desfazer dele. */
+  inUse?: (hero: string, item: string) => boolean;
   /** Quantas moedas o jogador disse que pagava. */
   offered?: (hero: string) => number | undefined;
 }): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
@@ -736,7 +744,8 @@ export async function applyNarratedChanges(params: {
       case 'item_loss':
         if (!item || !pending(`loss:${itemKey}`, `${char.name} não tinha ${item}.`)) break;
         // Na luta a arma não se gasta. Largá-la de propósito já foi registrado pela ação do jogador.
-        if (params.fight && char.inventory.some((i) => i.type === 'weapon' && findByName([i], item).status === 'found')) break;
+        // Fora dela, riscar a parede ou afiar a lâmina também não a faz sumir.
+        if (char.inventory.some((i) => i.type === 'weapon' && findByName([i], item).status === 'found' && (params.fight || params.inUse?.(char.name, i.name)))) break;
         await run('consume_item', { characterName: char.name, itemName: item, quantity });
         break;
       case 'condition_add':

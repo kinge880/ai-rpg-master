@@ -365,7 +365,7 @@ export const inWords = (line: string): string =>
 
 /** Frases que mostram a ficha: siglas e contas do jogo nunca são fala de narrador. */
 export const sheetTalk = (narration: string): string[] =>
-  sentences(narration).filter((s) => /(?<![\p{L}])(?:HP|PV|PE|XP|CD|\d?d20)(?![\p{L}])|\(-?\d+\/\d+\)|pontos? de (?:vida|energia|experiência)/u.test(s));
+  sentences(narration).filter((s) => /(?<![\p{L}])(?:HP|PV|PE|XP|CD|\d?d20)(?![\p{L}])|\(-?\d+\/\d+\)|pontos? de (?:vida|energia|experiência)|(?<![\p{L}])(?:na|da|sua) ficha(?![\p{L}])/u.test(s));
 
 /** O roteiro em linguagem de narrador. `waiting`: quem ainda vai rolar e o que tentou. */
 export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = [], rolled = false, blow = false): string {

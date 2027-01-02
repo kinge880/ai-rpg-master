@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, parseAlreadyHad, type Ruling } from './arbiter.js';
+import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, parseAlreadyHad, parseRemember, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
@@ -42,7 +42,8 @@ import {
   sinceScene,
 } from './stateLedger.js';
 import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall } from './types.js';
-import { factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
+import { neverSeen } from '../memory/record.js';
+import { addWorldFact, factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import { LiveScene, wholeSentences } from './liveScene.js';
@@ -643,7 +644,7 @@ export class AIOrchestrator {
       messages.push({ role: 'user', content });
       narratorMessages.push({ role: 'user', content });
     }
-    if (compiled.record.length > 0 && camp?.phase === 'active') messages.push({ role: 'user', content: compiled.record.join('\n') });
+    if (compiled.record.length > 0) messages.push({ role: 'user', content: compiled.record.join('\n') });
     if (promptHint) {
       messages.push({ role: 'user', content: promptHint });
     }
@@ -686,6 +687,10 @@ export class AIOrchestrator {
     let certain: string[] = [];
     /** O que cada herói disse que já tinha, em raízes de palavra. */
     let alreadyHad = new Map<string, string>();
+    /** O que as falas desta rodada deixam para ser lembrado. */
+    /** Objetos que só existem na lembrança de cada um. */
+    const unreal = new Map<string, string>();
+    let toRemember: Array<{ who: string; text: string }> = [];
     /** Quem, nesta rodada, disse que paga. */
     const spenders = new Set<string>();
     /** Inimigos que ainda lutam. */
@@ -705,6 +710,7 @@ export class AIOrchestrator {
               for (const r of rulings ?? []) if (r.goldSpent > 0) spenders.add(heroName(r.character));
               if (!storyMode) for (const r of rulings ?? []) if (r.attacks) this.world.markStriker(campaignId, r.character);
               if (rulings) certain = parseCertain(res, declared, this.db.listCharacters(campaignId), this.db.listNPCs(campaignId));
+              if (rulings) toRemember = parseRemember(res, declared, this.db.listCharacters(campaignId));
               if (rulings) alreadyHad = parseAlreadyHad(res, declared, this.db.listCharacters(campaignId));
               if (rulings) seekers = parseSeekers(res, this.db.listCharacters(campaignId));
               return rulings;
@@ -737,7 +743,7 @@ export class AIOrchestrator {
     /** Falar de algo que já tinha não faz aparecer outro, e o que foi comprado há pouco não se compra de novo sem um novo pagamento. */
     const claimed = (who: unknown, thing: unknown) => {
       const words = contentStems(String(thing ?? ''));
-      return (alreadyHad.get(heroName(String(who ?? ''))) ?? '').split(' ').some((w) => w && words.has(w));
+      return [...contentStems(alreadyHad.get(heroName(String(who ?? ''))) ?? '')].some((w) => words.has(w));
     };
     const boughtBefore = (who: unknown, thing: unknown) => !spenders.has(heroName(String(who ?? ''))) && gainedBefore.some((g) => heroOf(g.who) === heroOf(who) && sameThing(g.name, thing));
 
@@ -871,10 +877,10 @@ export class AIOrchestrator {
         const attacks = all.some((c) => c.name === 'resolve_attack' && heroOf(c.arguments?.attackerName) === mover) || (await judgment())?.some((r) => r.attacks && heroOf(r.character) === mover);
         if (attacks || !roundActions.some((e) => heroOf(e.actorName) === mover)) return args.advanceTurn ? { name, args: { advanceTurn: true } } : undefined;
       }
-      /** Na luta a arma não se gasta: ela só sai da mão se o jogador disse que a larga. */
+      /** Usar uma arma não a gasta: ela só sai da mão se o jogador disse que a larga. */
       const keepsWeapon = async (who: unknown, item: unknown) => {
-        const owned = fought() ? findByName(this.db.listCharacters(campaignId).find((c) => c.id === heroOf(who))?.inventory ?? [], String(item ?? '')) : undefined;
-        return owned?.status === 'found' && owned.entry.type === 'weapon' && !rulingOf(await judgment(), who)?.itemLost;
+        const owned = findByName(this.db.listCharacters(campaignId).find((c) => c.id === heroOf(who))?.inventory ?? [], String(item ?? ''));
+        return owned.status === 'found' && owned.entry.type === 'weapon' && (fought() || cited(who, owned.entry.name)) && !rulingOf(await judgment(), who)?.itemLost;
       };
       const script = readBrief(all.find((c) => c.name === BRIEF_TOOL.name)?.arguments);
       // Um conhecido que ninguém citou, e que nem está na cena, não entra na luta no lugar da ameaça.
@@ -1509,6 +1515,11 @@ export class AIOrchestrator {
       const blows = foes.filter((f) => fighters.some((n) => normalizeText(n) === normalizeText(f)));
       const minds = this.db.listNPCs(campaignId).flatMap((n) => (n.knows ?? []).map((text) => ({ from: 'agenda' as const, npc: n.name, text })));
       /** Atacado e nunca acertado: dito como fato, porque só "errou" ainda virava ferimento no texto. */
+      /** O que só existe na lembrança do jogador: quem escreve a cena precisa saber que ninguém a confirma. */
+      const imagined = () => [
+        ...[...alreadyHad].filter(([, thing]) => neverSeen(this.db, campaignId, thing)).map(([hero, thing]) => (unreal.set(hero, thing), [hero, thing] as const)).map(([hero, thing]) => `${hero} não tem ${thing} nenhum, e isso nunca apareceu na história: a mão está vazia, e quem está por perto diz que não sabe do que se trata`),
+        ...compiled.unheard.map((name) => `Ninguém na história conhece ${name}: quem ouve o nome diz que nunca ouviu falar`),
+      ];
       const unhurt = () => {
         const swings = [...struck, ...toolExecutions.filter((t) => t.toolName === 'resolve_attack' && t.committed)].filter((t) => /ACERTO|ERROU/.test(t.output));
         return characters.filter((c) => swings.some((t) => heroOf(t.args.targetName) === c.id) && !swings.some((t) => heroOf(t.args.targetName) === c.id && /ACERTO/.test(t.output))).map((c) => `Nenhum golpe toca ${c.name}, que termina a cena sem ferimento novo`);
@@ -1521,7 +1532,7 @@ export class AIOrchestrator {
       if (brief.place && audience.mode === 'public' && !findLeaks(brief.place, secrets, known).length) this.db.updateCampaignMeta(campaignId, { currentScene: brief.place.slice(0, 120) });
       trace.reveals = brief.reveals;
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
-      script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...held.flatMap((h) => effectsOf(h.args).filter(isLoss).map((e) => `${h.hero} oferece ${e.what === 'gold' ? `${e.amount} moedas` : e.name}${noDeal ? `. A outra pessoa não pega nada: tudo continua na mão de ${h.hero}` : `. Se a outra pessoa não aceitar, isso continua na mão de ${h.hero}. Se aceitar e foi por uma resposta, a resposta aparece na cena`}`)), ...(noDeal && held.length === 0 ? (rulings ?? []).filter((r) => r.goldSpent > 0 || r.offersItem).map((r) => heroName(r.character)) : []).map((n) => `As moedas de ${n} continuam com ${n}`), ...sure, ...unhurt(), ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0, blows.length > 0 && waiting.length === 0) }];
+      script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...held.flatMap((h) => effectsOf(h.args).filter(isLoss).map((e) => `${h.hero} oferece ${e.what === 'gold' ? `${e.amount} moedas` : e.name}${noDeal ? `. A outra pessoa não pega nada: tudo continua na mão de ${h.hero}` : `. Se a outra pessoa não aceitar, isso continua na mão de ${h.hero}. Se aceitar e foi por uma resposta, a resposta aparece na cena`}`)), ...(noDeal && held.length === 0 ? (rulings ?? []).filter((r) => r.goldSpent > 0 || r.offersItem).map((r) => heroName(r.character)) : []).map((n) => `As moedas de ${n} continuam com ${n}`), ...sure, ...unhurt(), ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), [...told(toolExecutions, false), ...imagined()], audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0, blows.length > 0 && waiting.length === 0) }];
       shownBefore.push(...instructionsIn(script[0].content));
       // A imagem parte do que foi decidido: esperar o texto só a atrasaria.
       delivery.sketch([...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), ...tries, brief.hook].filter(Boolean).join('\n'));
@@ -1678,6 +1689,7 @@ export class AIOrchestrator {
     const paidAlready = (hero: string, amount: number | undefined) =>
       unmet.has(hero) ||
       (paidBefore.some((k) => k.startsWith(`${heroOf(hero)}|gold|lose|${amount ?? ''}`)) && Boolean(seekers) && !spenders.has(hero));
+    const inUse = (hero: string, item: string) => cited(hero, item) && !(rulings ?? []).some((r) => heroOf(r.character) === heroOf(hero) && r.itemLost);
     const notNew = (hero: string, item: string) => claimed(hero, item) || (Boolean(seekers) && boughtBefore(hero, item));
     /** A conferência que passou do prazo da cena e ainda está respondendo. */
     let reading: { answer: Promise<AIGenerateResult>; listed: ToolExecutionRecord[] } | undefined;
@@ -1701,7 +1713,7 @@ export class AIOrchestrator {
       await giveBack(res, listed, scene);
       // O árbitro que se atrasou ainda sabe quanto o jogador disse que pagava.
       const spoken = rulings ?? (await judging.catch(() => undefined));
-      const late = await applyNarratedChanges({ db: this.db, world: this.world, campaignId, narration: scene, changes, executions: [...before, ...toolExecutions], paidBefore: paidAlready, fight, late: true, spared, mild, notNew, offered: (hero) => spoken?.find((r) => heroOf(r.character) === heroOf(hero))?.goldSpent });
+      const late = await applyNarratedChanges({ db: this.db, world: this.world, campaignId, narration: scene, changes, executions: [...before, ...toolExecutions], paidBefore: paidAlready, fight, late: true, spared, mild, notNew, inUse, offered: (hero) => spoken?.find((r) => heroOf(r.character) === heroOf(hero))?.goldSpent });
       toolExecutions.push(...late.applied);
       if (isLatest()) await openRolls(parseSceneFacts(res, scene));
       return true;
@@ -1772,6 +1784,7 @@ export class AIOrchestrator {
           spared,
           mild,
           notNew,
+          inUse,
         });
         for (const record of outcome.applied) {
           toolExecutions.push(record);
@@ -1989,6 +2002,7 @@ export class AIOrchestrator {
         metadata: {
           ...(ready?.audioUrl ? { audioUrl: ready.audioUrl } : {}),
           deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
+          ...(unreal.size + compiled.unheard.length > 0 ? { imagined: [...unreal.values(), ...compiled.unheard] } : {}),
           ...(untoldNow().length ? { untold: untoldNow() } : {}),
           ...(ignored.length ? { unanswered: roundActions.filter((e) => ignored.includes(e.actorName ?? '')).map((e) => `${e.actorName}: ${e.content}`.slice(0, 400)) } : {}),
         },
@@ -2050,6 +2064,10 @@ export class AIOrchestrator {
         await paying;
         if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands, inFight).catch(() => false);
         if (changed) this.onMediaReady?.(campaignId);
+        // O que o jogador disse já está dito: não depende de a IA dos bastidores se lembrar de anotar.
+        if (stands())
+          for (const n of toRemember.filter((n) => !openDice().some((d) => heroOf(d.targetCharacterName) === heroOf(n.who)) && !unreal.has(n.who)))
+            addWorldFact(this.db, campaignId, { kind: 'note', text: n.text, people: [n.who], playerId: factOwner });
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         const res = await ask(
           'bastidores',

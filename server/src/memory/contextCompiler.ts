@@ -12,7 +12,7 @@ import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemo
 import { contentWords, excerpt } from '../ai/lexicon.js';
 import { compileNarrationContext, publicKnowledge } from './narrationContext.js';
 import { factsAbout, factsFor, MASTER_FACT_CHARS, worldFactLines } from '../world/worldFacts.js';
-import { recordLines, unheardNames } from './record.js';
+import { onSubject, recordLines, unheardNames } from './record.js';
 import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from './telemetry.js';
 
 export interface ContextCompilerOptions {
@@ -125,10 +125,12 @@ export function compileGMContext(
   known: string[];
   /** O registro mais próximo do que os jogadores acabaram de dizer. */
   record: string[];
+  /** Nomes próprios que só existem na fala do jogador. */
+  unheard: string[];
 } {
   const started = performance.now();
   const campaign = db.getCampaignById(campaignId);
-  if (!campaign) return { messages: [], telemetry: null, narrator: [], known: [], record: [] };
+  if (!campaign) return { messages: [], telemetry: null, narrator: [], known: [], record: [], unheard: [] };
 
   const maxContextTokens = options?.maxContextTokens ?? 9000;
   const recentLimit = options?.recentEventsLimit ?? 14;
@@ -187,6 +189,9 @@ export function compileGMContext(
   // Nível 2: Recuperação FTS5 + 1-hop apenas sobre histórico relevante e autorizado para a audiência
   const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience, spoken);
   const asked = spoken.join(' ') || ftsSourceText;
+  // Na luta ninguém pergunta pelo passado, e o pedido fica menor.
+  const recalls = spoken.length > 0 && !combat?.active && campaign.phase === 'active';
+  const close = recalls ? onSubject(retrieval.askedEvents, asked) : [];
 
   // Nível 1: Filtrar NPCs relevantes (na cena/local atual, citados recentemente, ou recuperados via FTS5/1-hop)
   const partyNodeName = worldMap.nodes.find((n) => n.id === worldMap.partyNodeId)?.name.toLowerCase();
@@ -300,6 +305,8 @@ export function compileGMContext(
       );
     }
     for (const ev of retrieval.historicalEvents) {
+      // Já vai no registro, perto da decisão: duas vezes só alongaria o pedido.
+      if (close.includes(ev)) continue;
       const vis =
         ev.visibility === 'private'
           ? `PRIVADO:${(ev.targetPlayerId && playerNamesById.get(ev.targetPlayerId)) || ev.actorName || 'Autor'}`
@@ -479,14 +486,14 @@ export function compileGMContext(
   });
   const known = publicKnowledge({ campaign, events: recentEvents, npcs: allNpcs, clues: plan.discoveredClues, facts: facts.map((f) => f.text) });
 
-  // Na luta ninguém pergunta pelo passado, e o pedido fica menor.
-  const record = spoken.length > 0 && !combat?.active
+  const unheard = recalls ? unheardNames(db, campaignId, spoken, [campaign, secrets, allNpcs, chars, players.map((p) => p.name), worldMap, quests, notes, facts, tacticalMap?.tokens ?? []]) : [];
+  const record = recalls
     ? recordLines({
         facts: factsAbout(facts, asked).slice(0, 4),
-        events: retrieval.askedEvents.slice(0, 4),
+        events: close,
         asked,
-        unheard: unheardNames(db, campaignId, spoken, [campaign, secrets, allNpcs, chars, players.map((p) => p.name), worldMap, quests, notes, facts, tacticalMap?.tokens ?? []]),
+        unheard,
       })
     : [];
-  return { messages, telemetry, retrieval, narrator, known, record };
+  return { messages, telemetry, retrieval, narrator, known, record, unheard };
 }

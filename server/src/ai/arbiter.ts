@@ -1,6 +1,6 @@
 import type { Character, NPCEntity } from '@rpg/shared';
 import { findByName } from '../engine/transactions.js';
-import { contentStems } from './lexicon.js';
+import { contentStems, contentWords, stem } from './lexicon.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 
 const KINDS = ['faz', 'ataca', 'procura', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'];
@@ -28,16 +28,17 @@ export const ARBITER_TOOL: AIToolDefinition = {
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
             e_fall_meters: { type: 'number', description: 'Metros que o corpo de QUEM FAZ cai. Queda de outra pessoa não conta. 0 se não há, ou se corda, água ou magia segura.' },
             f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
-            g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
+            g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra, vai embora ou fica guardado em outro lugar. Usar uma arma ou ferramenta não a gasta. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
             h_opposed: { type: 'string', description: 'Em um ataque, o inimigo golpeado, com o nome igual ao da lista NA LUTA; vazio se o jogador não disse quem. No resto, quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
             h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que resiste. Porta, parede, corda e fechadura são coisa.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
-            l_already_had: { type: 'string', description: 'Objeto que a pessoa diz que já tinha, ganhou ou guardou antes, e agora só mostra, usa, esconde, lembra ou pergunta por ele. Pedir, comprar ou pegar agora não conta. Vazio se nenhum.' },
+            l_already_had: { type: 'string', description: 'Só o nome do objeto que a pessoa diz que já tinha, ganhou ou guardou antes, e agora só mostra, usa, esconde, lembra ou pergunta por ele. Pedir, comprar ou pegar agora não conta. Vazio se nenhum.' },
+            m_remember: { type: 'string', description: 'O que esta fala deixa para alguém perguntar muitas cenas depois: o que a pessoa confessou, jurou, combinou, marcou ou escondeu. Uma frase com o nome dela e o lugar ou a palavra exata. Quase sempre vazio.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
           },
-          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed', 'l_already_had'],
+          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed', 'l_already_had', 'm_remember'],
         },
       },
     },
@@ -241,16 +242,33 @@ export function parseSeekers(res: AIGenerateResult, characters: Character[]): st
   });
 }
 
+/** O que cada fala deixa para ser lembrado, desde que esteja mesmo na fala. */
+export function parseRemember(res: AIGenerateResult, actions: Action[], characters: Character[]): Array<{ who: string; text: string }> {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  return ((Array.isArray(raw) ? raw : []) as Array<Record<string, unknown>>).flatMap((r) => {
+    const found = findByName(characters, str(r?.a_character));
+    const note = named(r?.m_remember);
+    if (found.status !== 'found' || !note || ['pensa', 'desiste', 'ataca'].includes(str(r.b_kind))) return [];
+    const who = found.entry.name;
+    const mine = contentStems(actions.filter((a) => a.actor === who).map((a) => a.text).join(' '));
+    const names = contentStems(characters.map((c) => c.name).join(' '));
+    const ideas = [...contentStems(note)].filter((w) => !names.has(w));
+    if (ideas.length < 2 || ideas.filter((w) => mine.has(w)).length / ideas.length <= 0.5) return [];
+    return [{ who, text: [...contentStems(who)].some((w) => contentStems(note).has(w)) ? note : `${who}: ${note}` }];
+  });
+}
+
 /** Objetos de que cada um falou como já seus: falar deles não faz aparecer outro. */
 export function parseAlreadyHad(res: AIGenerateResult, actions: Action[], characters: Character[]): Map<string, string> {
   const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
   const out = new Map<string, string>();
   for (const r of (Array.isArray(raw) ? raw : []) as Array<Record<string, unknown>>) {
     const found = findByName(characters, str(r?.a_character));
-    const thing = named(r?.l_already_had);
+    // "Anel que Iracema me deu": o objeto é o anel, não quem o deu.
+    const thing = named(str(r?.l_already_had).split(/\s(?:que|onde|com que)\s/)[0]);
     if (found.status !== 'found' || !thing) continue;
     const said = contentStems(actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' '));
-    const own = [...contentStems(thing)].filter((w) => said.has(w));
+    const own = contentWords(thing).filter((w) => said.has(stem(w)));
     if (own.length > 0) out.set(found.entry.name, `${out.get(found.entry.name) ?? ''} ${own.join(' ')}`.trim());
   }
   return out;

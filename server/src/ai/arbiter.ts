@@ -31,6 +31,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
             g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
             h_opposed: { type: 'string', description: 'Quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
+            h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que resiste. Porta, parede, corda e fechadura são coisa.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
@@ -56,6 +57,10 @@ export interface Ruling {
   itemLost?: string;
   /** Colega que recebe o item. */
   itemTo?: string;
+  /** O item foi oferecido a alguém do mundo, que pode não querer. */
+  offersItem?: boolean;
+  /** O que resiste é um objeto: nunca vira inimigo. */
+  thing?: boolean;
   /** Alguém resiste: o resultado é do dado. */
   opposed?: string;
   /** A ação tenta ferir alguém: nunca se resolve sem dado. */
@@ -108,7 +113,8 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const itemTo = receiver.status === 'found' ? receiver.entry.name : !str(r.g_item_to) && spoken.length === 1 ? spoken[0].name : undefined;
     // O ferimento de um golpe é de quem o leva, e a arma usada não se perde. Quem só examina também não gasta nada.
     // Golpe sem alvo não é golpe: quem atira a adaga no mar só fica sem ela.
-    const target = r.b_kind === 'ataca' ? named(r.h_opposed) : undefined;
+    const thing = r.h_opposed_is === 'coisa';
+    const target = r.b_kind === 'ataca' && !thing ? named(r.h_opposed) : undefined;
     const costs = !target;
     // Quem paga para descobrir também paga.
     const spends = costs;
@@ -120,6 +126,8 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       // Ninguém perde um item de que não falou.
       itemLost: spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
       itemTo,
+      offersItem: !itemTo && Boolean(named(r.g_item_to)),
+      thing,
       opposed: named(r.h_opposed),
       attacks: target,
       attribute: str(r.i_attribute) || undefined,
@@ -136,13 +144,13 @@ export function parseCertain(res: AIGenerateResult, actions: Action[], character
   const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
   return (Array.isArray(raw) ? raw : []).flatMap((r: Record<string, unknown>) => {
     if (!r || (r.k_can_fail !== false && r.k_can_fail !== 'false') || !['faz', 'ataca', 'pensa', 'so_fala'].includes(kindOf(r))) return [];
-    if (named(r.h_opposed)) return [];
+    // Quem se machuca por escolha própria não depende de quem está olhando.
+    const hurtsSelf = ['minor', 'moderate', 'severe', 'deadly'].includes(String(r.d_harm)) && kindOf(r) === 'faz';
+    if (named(r.h_opposed) && !hurtsSelf) return [];
     const found = findByName(characters, String(r.a_character ?? ''));
     if (found.status !== 'found') return [];
     const said = contentStems(actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' '));
     const withSomeone = npcs.some((n) => [...contentStems(n.name)].some((w) => said.has(w)));
-    // Quem se machuca por escolha própria não depende de quem está olhando.
-    const hurtsSelf = ['minor', 'moderate', 'severe', 'deadly'].includes(String(r.d_harm));
     return withSomeone && !hurtsSelf && !(Number(r.f_gold_spent) > 0) ? [] : [found.entry.name];
   });
 }

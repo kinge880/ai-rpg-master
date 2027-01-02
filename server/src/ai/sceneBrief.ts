@@ -17,6 +17,7 @@ const SCENE_TOOL: AIToolDefinition = {
   parameters: {
     type: 'object',
     properties: {
+      deal: { type: 'string', enum: ['sem_oferta', 'aceita', 'recusada', 'em_aberto'], description: 'Alguém do grupo ofereceu moedas ou objeto a outra pessoa? O que ela fez com a oferta. Recusada ou em aberto: nada muda de mãos.' },
       beats: {
         type: 'array',
         maxItems: 3,
@@ -60,12 +61,11 @@ const SCENE_TOOL: AIToolDefinition = {
           required: ['earnedBy', 'how', 'secret'],
         },
       },
-      declined: { type: 'array', items: { type: 'string' }, description: 'Personagens de jogador que ofereceram dinheiro ou objeto nesta cena e ninguém aceitou: fica com eles. Quase sempre vazio.' },
       place: { type: 'string', description: 'Só se o grupo mudou de lugar: o nome do lugar novo.' },
       hook: { type: 'string', description: 'A situação em aberto que pede uma decisão dos jogadores.' },
       pace: { type: 'string', enum: ['rapido', 'normal', 'lento'], description: 'rapido em luta e fuga, lento em mistério e conversa.' },
     },
-    required: ['beats', 'hook'],
+    required: ['deal', 'beats', 'hook'],
   },
 };
 
@@ -90,7 +90,7 @@ export const briefTool = (rules: string[]): AIToolDefinition => ({
       },
       ...(SCENE_TOOL.parameters.properties as object),
     },
-    required: ['a_rules', 'beats', 'hook'],
+    required: ['a_rules', 'deal', 'beats', 'hook'],
   },
 });
 /** Só a cena, para quando ela faltou. */
@@ -129,8 +129,8 @@ const text = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, 
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? [v] : []);
 const objects = (v: unknown) => list(v).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
 
-/** Quem ofereceu algo e ouviu não. */
-export const declinedIn = (args: Record<string, unknown> | undefined): string[] => list(args?.declined).map(text).filter(Boolean);
+/** A oferta desta cena não foi aceita: nada sai da ficha de quem ofereceu. */
+export const dealOff = (args: Record<string, unknown> | undefined): boolean => args?.deal === 'recusada' || args?.deal === 'em_aberto';
 
 export function readBrief(args: Record<string, unknown> | undefined): SceneBrief | undefined {
   if (!args) return undefined;
@@ -287,7 +287,10 @@ export function repeatedSentences(narration: string, before: string[]): string[]
     return w.slice(0, Math.max(0, w.length - 3)).map((_, i) => w.slice(i, i + 4).join(' '));
   };
   const old = new Set(before.flatMap(grams));
+  const whole = new Set(before.flatMap(sentences).map(normalizeText));
   return sentences(narration).filter((s) => {
+    const plain = normalizeText(s);
+    if (plain.split(' ').length >= 3 && whole.has(plain)) return true;
     const now = grams(s);
     return now.length >= 2 && now.filter((g) => old.has(g)).length / now.length >= 0.5;
   });
@@ -309,6 +312,7 @@ export const inWords = (line: string): string =>
     .replace(/\+Condição: /g, 'fica ')
     .replace(/-Condição: ([^,.]+)/g, 'não está mais $1')
     .replace(/\+Item: /g, 'fica com ')
+    .replace(/-Item: ([^,(]+?)(?: \(x(\d+)\))? \(resta (\d+)\)/g, (_, item, n, rest) => `usa ou entrega ${n ?? 1} de ${item}, e ainda tem ${rest}`)
     .replace(/-Item: /g, 'já não tem ');
 
 /** Frases que mostram a ficha: siglas e contas do jogo nunca são fala de narrador. */

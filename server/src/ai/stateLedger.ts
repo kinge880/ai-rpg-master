@@ -118,7 +118,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
 const LEDGER_SYSTEM_PROMPT = `Você confere a narração de um RPG contra a ficha. Liste SOMENTE mudanças que a narração afirma terem ACONTECIDO agora.
 - Inclua ferimentos descritos sem número (um corte leve é minor, um golpe forte é moderate, um golpe quase fatal é severe), curas, mortes, pagamentos, compras, itens recebidos, perdidos ou consumidos e condições.
 - NÃO inclua: ameaças, tentativas, ofertas, preços apenas anunciados, falas hipotéticas, lembranças de cenas anteriores, ações que ainda dependem de um dado.
-- NÃO repita o que já está em MUDANÇAS JÁ REGISTRADAS.
+- NÃO repita o que já está em MUDANÇAS JÁ REGISTRADAS. Exceção: se a narração mostra um desses pagamentos ou entregas recusado ou devolvido, liste com a_status nao_concluido.
 - Uma compra é um único "purchase" com item e amount (preço total). Use o preço dito pelo jogador ou pelo vendedor. Não liste também gold_spend e item_gain.
 - evidence deve ser copiado literalmente da narração.
 Em agency, aponte só vontade inventada: fala, escolha, sentimento ou ato que não está em AÇÕES DOS JOGADORES. Não aponte o resultado da ação declarada, o que o personagem percebe, nem reflexo do corpo (cair, tremer, recuar com o golpe).
@@ -289,10 +289,19 @@ export const parseUntold = (res: AIGenerateResult, executions: ToolExecutionReco
 export function parseUndone(res: AIGenerateResult, executions: ToolExecutionRecord[], narration: string): ToolExecutionRecord[] {
   const raw = readPayload(res)?.undone;
   const committed = executions.filter((t) => t.committed);
-  return (Array.isArray(raw) ? raw : []).flatMap((u) => {
+  const numbered = (Array.isArray(raw) ? raw : []).flatMap((u) => {
     const done = committed[Number(u?.number) - 1];
     return done && isGrounded(String(u?.evidence ?? ''), narration) ? [done] : [];
   });
+  // Muitas vezes a recusa vem só como um pagamento "não concluído" na lista de mudanças.
+  const changes = readPayload(res)?.changes;
+  const undone = (Array.isArray(changes) ? changes : []).flatMap((c) => {
+    if (c?.a_status !== 'nao_concluido' || !/^(?:gold_spend|give|purchase|item_loss)$/.test(String(c.kind)) || !isGrounded(String(c.evidence ?? ''), narration)) return [];
+    const what = c.item && !isMoney(String(c.item)) && c.kind !== 'purchase' ? 'item' : 'gold';
+    const paid = [...committed].reverse().find((t) => ((Array.isArray(t.args.effects) ? t.args.effects : []) as Effect[]).some((e) => e.change === 'lose' && e.what === what && normalizeText(e.who).split(' ')[0] === normalizeText(String(c.character ?? '')).split(' ')[0]));
+    return paid ? [paid] : [];
+  });
+  return [...new Set([...numbered, ...undone])];
 }
 
 /** O que pede outra redação. Vontade inventada não entra: a frase é cortada no fim, sem nova ida à IA. */
@@ -657,6 +666,10 @@ export async function applyNarratedChanges(params: {
         const spending = change.kind === 'gold_spend';
         if (spending && params.paidBefore?.(char.name, change.amount)) break;
         if (!pending('gold', `${char.name} não ${spending ? 'gastou' : 'recebeu'} dinheiro.`)) break;
+        // As moedas que um colega acabou de entregar a alguém do mundo não aparecem no bolso de outro.
+        const first = (n: string) => normalizeText(n).split(' ')[0];
+        const fromMate = !spending && params.executions.some((t) => t.committed && ((Array.isArray(t.args.effects) ? t.args.effects : []) as Effect[]).some((e) => e.what === 'gold' && e.change === 'lose' && first(e.who) !== first(char.name) && Number(e.amount) === change.amount));
+        if (fromMate && !normalizeText(change.evidence).split(' ').includes(first(char.name))) break;
         if (!change.amount) {
           mismatches.push(`Diga quantas PO ${char.name} ${spending ? 'gastou' : 'recebeu'}: nada foi registrado.`);
           break;
@@ -683,6 +696,8 @@ export async function applyNarratedChanges(params: {
         if (!change.condition) break;
         const named = readCondition(change.condition);
         if (!named) break;
+        // Na luta, o que o golpe causa é do combate: o texto costuma trocar quem bateu por quem apanhou.
+        if (fight && adding) break;
         const cond = normalizeText(named);
         // Morte, desmaio e sangramento decorrem dos PV, nunca só do texto.
         if (['morto', 'inconsciente', 'sangrando'].includes(cond)) break;

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
+import { AIOrchestrator, SCENE_CUT } from '../server/src/ai/orchestrator.js';
+import { repeatedSentences } from '../server/src/ai/sceneBrief.js';
+import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
@@ -303,7 +305,7 @@ describe('O que a mesa de verdade mostrou', () => {
         late,
         judge: () => [judged('Brida', 'faz', { f_gold_spent: 5, k_can_fail: false })],
         rules: () => [['apply_consequences', { cause: 'Pagamento', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }] }]],
-        brief: () => (late ? {} : { declined: ['Brida'] }),
+        brief: () => (late ? {} : { deal: 'recusada' }),
         story: () => 'Anselmo empurra as moedas de volta para Brida e vira o rosto para o mar.',
         read: () => (late ? { undone: [{ number: 1, evidence: 'Anselmo empurra as moedas de volta' }] } : {}),
       });
@@ -363,4 +365,101 @@ it('quem agarra a brasa se queima sem dado, e segurar alguém que resiste pede u
   hold.act('Brida', 'Seguro Aldric pelo braço');
   await hold.turn();
   expect(hold.pending()).toHaveLength(1);
+});
+
+describe('Terceira medição na mesa de verdade', () => {
+  const gives = (who: string, what: string, change: string, extra: Row = {}): Row => ({ who, what, change, ...extra });
+  const potions = (t: ReturnType<typeof table>, who: string) => t.hero(who).inventory.filter((i) => /poção/i.test(i.name)).reduce((n, i) => n + i.quantity, 0);
+  const sheet = (effects: Row[], cause = 'Cena'): Tool => ['apply_consequences', { cause, effects }];
+
+  it('a entrega contada dos dois lados vale uma vez, junta ou separada', async () => {
+    const lose = gives('Brida', 'item', 'lose', { name: 'Poção de Cura Menor', to: 'Teodoro' });
+    const gain = gives('Teodoro', 'item', 'gain', { name: 'poção de cura' });
+    for (const rules of [[sheet([lose, gain])], [sheet([lose]), sheet([gain])], [sheet([gain]), sheet([lose])]]) {
+      const t = table({ rules: () => rules });
+      const had = [potions(t, 'Brida'), potions(t, 'Teodoro')];
+      t.act('Brida', 'Entrego minha poção a Teodoro');
+      await t.turn();
+      expect(potions(t, 'Brida') + potions(t, 'Teodoro'), JSON.stringify(rules)).toBe(had[0] + had[1]);
+      expect(potions(t, 'Brida')).toBe(had[0] - 1);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a recusa aparece como pagamento não concluído, e as moedas voltam', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'faz', { f_gold_spent: 5, k_can_fail: false })],
+      story: () => 'Iracema fecha os dedos de Brida sobre as moedas e balança a cabeça em silêncio.',
+      read: () => ({ changes: [{ a_status: 'nao_concluido', b_nature: 'numero_da_ficha', c_wound: 'nenhum_ferimento', kind: 'gold_spend', character: 'Brida', evidence: 'Iracema fecha os dedos de Brida sobre as moedas' }] }),
+    });
+    const gold = t.hero('Brida').gold;
+    t.act('Brida', 'Ofereço cinco moedas a Iracema');
+    await t.turn();
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+
+  it('o pagamento a alguém do mundo não cai no bolso do colega', async () => {
+    const t = table({ rules: () => [sheet([gives('Brida', 'gold', 'lose', { amount: 5, to: 'Teodoro' })])] });
+    const gold = [t.hero('Brida').gold, t.hero('Teodoro').gold];
+    t.act('Brida', 'Pago cinco moedas a Iracema');
+    await t.turn();
+    expect([t.hero('Brida').gold, t.hero('Teodoro').gold]).toEqual([gold[0] - 5, gold[1]]);
+  });
+
+  it('erguer a própria lanterna não cria outra', async () => {
+    const t = table({ rules: () => [sheet([gives('Brida', 'item', 'gain', { name: 'Lanterna', nature: 'coisa_que_se_guarda' })])] });
+    t.world.applyConsequences({ campaignId: t.id, effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Lanterna' }] });
+    t.act('Brida', 'Ergo minha lanterna');
+    await t.turn();
+    expect(t.hero('Brida').inventory.find((i) => i.name === 'Lanterna')?.quantity).toBe(1);
+  });
+
+  it('explorar custa pouco: falhar já teve seu preço, e a causa diz quem escorregou', async () => {
+    const harm = (who: string, cause: string) => sheet([gives(who, 'hp', 'lose', { amount: 6, by: 'ambiente' })], cause);
+    const t = table({ judge: () => [judged('Teodoro', 'procura'), judged('Brida', 'faz')], rules: () => [harm('Brida', 'Teodoro escorrega nas tábuas')] });
+    const life = ['Brida', 'Teodoro'].map((n) => t.hero(n).hpCurrent);
+    t.act('Brida', 'Sigo adiante');
+    t.act('Teodoro', 'Procuro pegadas');
+    await t.turn();
+    expect(['Brida', 'Teodoro'].map((n) => t.hero(n).hpCurrent)).toEqual([life[0], life[1] - 2]);
+    db.close();
+
+    const u = table({ rules: () => [harm('Brida', 'Brida escorrega')] });
+    db.addEvent({ campaignId: u.id, type: 'roll_result', visibility: 'public', actorName: 'Brida', content: 'Brida rolou.', metadata: { degree: 'failure', reason: 'Procurar pegadas' } });
+    const full = u.hero('Brida').hpCurrent;
+    await u.turn();
+    expect(u.hero('Brida').hpCurrent).toBe(full);
+  });
+
+  it('porta trancada pede um teste e não abre luta', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'porta trancada', h_opposed_is: 'coisa' })], rules: () => [['resolve_attack', { attackerName: 'Brida', targetName: 'porta trancada' }]] });
+    t.act('Brida', 'Arrombo a porta com o ombro');
+    await t.turn();
+    expect(db.getCombat(t.id)?.active ?? false).toBe(false);
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].attack).toBeUndefined();
+  });
+
+  it('"o guarda" é o Guarda hostil, e com ele de pé a luta não acaba por ordem do Mestre', async () => {
+    const t = table({ rules: () => [['resolve_attack', { attackerName: 'Brida', targetName: 'o guarda' }], ['end_combat', { how: 'derrotados' }]] });
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Porto', enemies: [{ name: 'Guarda hostil', hp: 14 }] });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === 'Brida') });
+    t.act('Brida', 'Golpeio o guarda');
+    await t.ai.runGMTurn(t.id, 'Turno de Brida.');
+    expect(t.pending()[0]?.attack?.targetName).toBe('Guarda hostil');
+    expect(db.getCombat(t.id)?.active).toBe(true);
+    await t.ai.runGMTurn(t.id, `${SCENE_CUT} A mesa pediu para mudar de assunto.`);
+    expect(db.getCombat(t.id)?.active).toBe(false);
+  });
+
+  it('a fala que perde uma frase continua entre aspas', () => {
+    db = new GameDatabase(':memory:');
+    const text = '"Ladrões! Não levem o selo! Fora daqui!", grita o guarda. A maré sobe.';
+    expect(sentences('"Parem!", grita ele. A maré sobe.')).toEqual(['"Parem!", grita ele.', 'A maré sobe.']);
+    expect(dropSentences(text, ['Não levem o selo!'])).toBe('"Ladrões! Fora daqui!", grita o guarda. A maré sobe.');
+    expect(dropSentences(text, ['"Ladrões!'])).toBe('"Não levem o selo! Fora daqui!", grita o guarda. A maré sobe.');
+    expect(dropSentences(text, ['Fora daqui!", grita o guarda.'])).toBe('"Ladrões! Não levem o selo!" A maré sobe.');
+    expect(repeatedSentences('"Não levem o selo!" O vento muda.', ['O guarda cospe. "Não levem o selo!"'])).toHaveLength(1);
+  });
 });

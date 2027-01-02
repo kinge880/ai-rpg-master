@@ -356,7 +356,7 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
  */
 export function registeredSinceLastScene(db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] {
   const events = db.listStoryEvents(campaignId, 200);
-  return registeredIn(events.slice(scenesIn(events, playerId).at(-1)! + 1), playerId);
+  return registeredIn(sinceScene(events, scenesIn(events, playerId).at(-1)!), playerId);
 }
 
 /** O que as últimas três cenas registraram, com o acerto que veio logo depois de cada uma. */
@@ -364,6 +364,15 @@ export function lossesInLastScene(db: GameDatabase, campaignId: string, playerId
   const events = db.listStoryEvents(campaignId, 200);
   return registeredIn(events.slice((scenesIn(events, playerId).at(-4) ?? -1) + 1), playerId);
 }
+
+/**
+ * O que veio depois de uma cena, e também o que caiu na mesa enquanto ela era escrita: o jogador pode rolar antes de o
+ * texto sair, e esse resultado ainda precisa ser contado.
+ */
+export const sinceScene = (events: GameEvent[], at: number): GameEvent[] => {
+  const untold = (events[at]?.metadata?.untold as string[] | undefined) ?? [];
+  return [...events.slice(0, Math.max(0, at)).filter((e) => untold.includes(e.id)), ...events.slice(at + 1)];
+};
 
 const scenesIn = (events: GameEvent[], playerId?: string): number[] => [
   -1,
@@ -478,7 +487,7 @@ export async function applyNarratedChanges(params: {
   late?: boolean;
   /** O dado desta pessoa já cobrou o preço, ou ainda vai cobrar: o texto não fere por cima. */
   spared?: (hero: string) => boolean;
-  /** A ação não era perigosa: um susto custa pouco. */
+  /** A ação não era perigosa: o texto sozinho não fere. */
   mild?: (hero: string) => boolean;
   /** Quantas moedas o jogador disse que pagava. */
   offered?: (hero: string) => number | undefined;
@@ -567,6 +576,8 @@ export async function applyNarratedChanges(params: {
         const hitter = change.hitBy ? world.findCharacter(campaignId, change.hitBy) : undefined;
         if (hitter?.id === char.id) break;
         if (change.kind === 'damage' && params.spared?.(char.name)) break;
+        // O árbitro leu a ação como segura e o Mestre não feriu ninguém: uma frase da cena não decide o contrário.
+        if (change.kind === 'damage' && params.mild?.(char.name)) break;
         if (fight && change.kind === 'damage' && !lookup(marks, char.name, 'damage')) {
           // Em cena de luta, ler quem bateu em quem é incerto demais para mexer na ficha: o combate e o Mestre já registraram.
           const foe = change.hitBy ? findByName(db.getTacticalMap(campaignId)?.tokens ?? [], change.hitBy) : undefined;
@@ -585,7 +596,7 @@ export async function applyNarratedChanges(params: {
             await run('resolve_hazard', {
               characterName: char.name,
               hazardType: 'other',
-              severity: change.kind === 'death' ? 'severe' : params.mild?.(char.name) ? 'minor' : change.severity,
+              severity: change.kind === 'death' ? 'severe' : change.severity,
               reason: change.evidence.slice(0, 120),
             });
           }

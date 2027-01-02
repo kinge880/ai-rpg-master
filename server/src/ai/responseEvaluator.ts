@@ -154,6 +154,8 @@ export function evaluateGMResponse(params: {
   directives: string[];
   characters: Character[];
   npcs?: NPCEntity[];
+  /** Inimigos de pé na luta. */
+  standing?: string[];
   secretStrings?: string[];
   recentEvents?: GameEvent[];
   retrievedEvents?: GameEvent[];
@@ -481,6 +483,8 @@ export function evaluateGMResponse(params: {
     if (npc.status !== 'dead') continue;
     const npcTokens = npc.name.trim().split(/\s+/).filter((t) => t.length >= 4);
     const lastToken = (npcTokens[npcTokens.length - 1] || npc.name).toLowerCase();
+    // "Guarda da Ponte 1" morreu e o 2 está vivo: pelo sobrenome não dá para saber de quem o texto fala.
+    if ((params.npcs ?? []).some((n) => n.status !== 'dead' && normalizeText(n.name).split(' ').includes(normalizeText(lastToken))) || (params.standing ?? []).some((n) => normalizeText(n).split(' ').includes(normalizeText(lastToken)))) continue;
     const deadNpcAliveRegex = new RegExp(
       `\\b${escapeRegExp(lastToken)}\\b${SAME_SUBJECT}\\b(?:diz|responde|fala|grita|caminha|sorri|ataca|entrega|observa|pergunta)\\b`,
       'gi'

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
+import { effectsOfRuling, parseRulings } from '../server/src/ai/arbiter.js';
+import { findLeaks } from '../server/src/ai/secrets.js';
 import { GameDatabase } from '../server/src/db/database.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 import { retrieveCampaignMemory } from '../server/src/memory/memoryEngine.js';
@@ -363,4 +365,98 @@ describe('Quem está morto pode estar na cena', () => {
     expect(content).not.toContain('serve uma cerveja');
     expect(content).toContain('uma sombra passa pela janela');
   });
+});
+
+describe('O dado decide, e a cena obedece', () => {
+  const rolls = (id: string) => db.listPendingDiceRequests(id).filter((d) => !d.resolved);
+  const told = (t: ReturnType<typeof table>, nth = -1) => t.asked.filter((a) => a.stage === 'narracao').at(nth)!.req.messages.at(-1)!.content;
+  const judge = (b_kind: string, extra = {}) => ({ args: { actions: [{ a_character: 'Kael', b_kind, c_body: '', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: '', ...extra }] } });
+
+  it('efeito mal escrito não impede o teste, e o que é válido continua em jogo', async () => {
+    const t = table((s) => (s === 'direcao' ? { tools: [['request_roll', { targetCharacterName: 'Kael', reason: 'Examinar o píer', dc: 13, failHarm: 'minor', onFailure: [{ what: 'medo' }], onSuccess: [{ who: 'Kael', what: 'item', change: 'gain', name: 'Pista', nature: 'o_que_viu_ou_sabe' }, { who: 'Kael', what: 'gold', change: 'gain', amount: 2 }] }]] } : {}));
+    await t.act('Examino o píer');
+    const [roll] = rolls(t.id);
+    expect(roll.reason).toBe('Examinar o píer');
+    expect(roll.stakes!.success).toMatchObject([{ what: 'gold', amount: 2 }]);
+    expect(roll.stakes!.failure).toMatchObject([{ who: 'Kael', what: 'hp', change: 'lose', intensity: 'minor' }]);
+  });
+
+  it('numa troca, um lado mal escrito continua cancelando tudo', async () => {
+    const t = table((s) => (s === 'direcao' ? { tools: [['apply_consequences', { cause: 'Compra', effects: [{ who: 'Kael', what: 'item', change: 'gain', name: 'Espada' }, { who: 'Kael', what: 'preço' }] }]] } : {}));
+    await t.act('Compro a espada');
+    expect(db.listCharacters(t.id)[0].inventory.some((i) => i.name === 'Espada')).toBe(false);
+  });
+
+  it('o narrador fica sabendo quem acertou, quem errou e que a luta acabou', async () => {
+    const t = table((s) => (s === 'direcao' ? { args: { npcs: [{ name: 'Criatura', cause: 'mundo', reaction: 'salta sobre o grupo' }], hook: 'Quem ataca primeiro?' } } : {}));
+    db.addEvent({ campaignId: t.id, type: 'roll_result', visibility: 'public', actorName: 'Kael', content: 'Kael rolou D20 para "Golpe": 19 (Natural 15)', metadata: { degree: 'success', reason: 'Golpe contra a criatura' } });
+    db.addEvent({ campaignId: t.id, type: 'system', visibility: 'public', content: 'Vitória em 1 rodada', metadata: { card: 'fight', detail: 'Kael: 1 golpe' } });
+    await t.ai.runGMTurn(t.id);
+    expect(told(t)).toContain('Kael CONSEGUIU: Golpe contra a criatura');
+    expect(told(t)).toContain('A luta ACABOU: Vitória em 1 rodada');
+    expect(told(t)).not.toMatch(/salta sobre|Quem ataca primeiro/);
+    expect(t.asked.find((a) => a.stage === 'direcao')!.req.messages.some((m) => m.content.includes('Kael CONSEGUIU'))).toBe(true);
+  });
+
+  it('a cobrança da cena anterior não volta sozinha, mas pagar de novo vale', async () => {
+    let spent = 5;
+    const pay: [string, Record<string, unknown>] = ['apply_consequences', { cause: 'Pagamento', effects: [{ who: 'Kael', what: 'gold', change: 'lose', amount: 5, nature: 'numero_da_ficha' }] }];
+    const t = table((s) => (s === 'direcao' ? { tools: [pay] } : s === 'judge_actions' ? judge('faz', { f_gold_spent: spent }) : {}));
+    const gold = () => db.listCharacters(t.id)[0].gold;
+    const start = gold();
+    await t.act('Dou cinco moedas a Iracema');
+    expect(gold()).toBe(start - 5);
+    spent = 0;
+    await t.act('Pergunto a Iracema sobre o farol');
+    expect(gold()).toBe(start - 5);
+    spent = 5;
+    await t.act('Dou mais cinco moedas a Iracema');
+    expect(gold()).toBe(start - 10);
+  });
+
+  it('o segredo só sai para quem o procurou', async () => {
+    const reveal = { reveals: [{ earnedBy: 'Kael', how: 'olhou em volta', secret: SECRET }], beats: [{ cause: 'mundo', text: SECRET }, { cause: 'Kael', text: 'A taverna brinda a Kael.' }] };
+    let kind = 'faz';
+    const t = table((s) => (s === 'direcao' ? { args: reveal } : s === 'judge_actions' ? judge(kind) : {}));
+    await t.act('Pago uma rodada para a taverna inteira');
+    expect(told(t)).not.toContain('Lua Pálida');
+    kind = 'procura';
+    await t.act('Leio as cartas na gaveta');
+    expect(told(t)).toContain('Lua Pálida');
+  });
+
+  it('ficar alerta não entra na ficha, e ficar com medo entra', async () => {
+    const felt = (name: string, nature: string): [string, Record<string, unknown>] => ['apply_consequences', { cause: 'O barulho', effects: [{ who: 'Kael', what: 'condition', change: 'gain', name, nature }] }];
+    const t = table((s) => (s === 'direcao' ? { tools: [felt('Alerta Máximo', 'humor_ou_atencao'), felt('Apavorado', 'estado_que_atrapalha')] } : {}));
+    await t.act();
+    expect(db.listCharacters(t.id)[0].conditions).toEqual(['Apavorado']);
+  });
+
+  it('resposta de ferramenta nunca vira cena, mesmo quando o texto do narrador é barrado', async () => {
+    const t = table((s) =>
+      s === 'direcao' ? { tools: [['request_roll', { targetCharacterName: 'Kael', reason: 'Forçar a porta', dc: 13 }]] } : s === 'narracao' ? { text: 'request_roll enviado para Kael. tool_calls.' } : {}
+    );
+    const { narrationEvent } = await t.act();
+    expect(narrationEvent!.content).not.toMatch(/rolagem|CD 13|request_roll|servidor|validado/i);
+    expect(narrationEvent!.content).toContain('Kael');
+  });
+});
+
+it('pedaços de um segredo já contado também saem, e o que a mesa conhece fica', () => {
+  db = new GameDatabase(':memory:');
+  const secret = { from: 'ameaça' as const, text: 'Um vigia do culto observa o grupo do telhado da capela' };
+  const scene = 'A taverna brinda. Algo se mexe no telhado da capela, um vigia observa o grupo. O vigia no telhado aguarda. A capela toca o sino.';
+  expect(findLeaks(scene, [secret], ['A capela fica na praça.']).map((l) => l.sentence)).toEqual(['Algo se mexe no telhado da capela, um vigia observa o grupo.', 'O vigia no telhado aguarda.']);
+  expect(findLeaks('Uma sombra cruza o telhado. A capela toca o sino.', [secret])).toEqual([]);
+});
+
+it('quem golpeia não perde a arma nem se fere com o próprio golpe, e quem examina não gasta o que examina', () => {
+  db = new GameDatabase(':memory:');
+  const hero = createCharacterFromInput({ campaignId: 'c', playerId: 'p', name: 'Kael', archetypeId: 'vanguard', race: 'Humano' });
+  const weapon = hero.inventory.find((i) => i.type === 'weapon')!.name;
+  for (const b_kind of ['ataca', 'procura']) {
+    const call = { a_character: 'Kael', b_kind, d_harm: b_kind === 'ataca' ? 'moderate' : 'none', e_fall_meters: 0, f_gold_spent: 3, g_item_lost: weapon, h_opposed: '' };
+    const [r] = parseRulings({ text: '', inputTokens: 0, outputTokens: 0, toolCalls: [{ id: 'a', name: 'judge_actions', arguments: { actions: [call] } }] }, [{ actor: 'Kael', text: `Uso ${weapon}` }], [hero])!;
+    expect(effectsOfRuling(r)).toEqual([]);
+  }
 });

@@ -14,7 +14,7 @@ import type { AIToolDefinition } from './types.js';
 import { GameDatabase } from '../db/database.js';
 import type { Effect, Intensity, Stat } from '@rpg/shared';
 import { WorldManager } from '../world/worldManager.js';
-import { NATURES, readEffects } from '../engine/consequences.js';
+import { INTENSITIES, NATURES, readEffects } from '../engine/consequences.js';
 import type { EnemySetup } from '../engine/combat.js';
 
 /** Obriga a dizer o que a coisa é antes de ela entrar na ficha: o servidor recusa o que não cabe lá. */
@@ -22,7 +22,7 @@ export const NATURE_SCHEMA = {
   type: 'string',
   enum: [...NATURES],
   description:
-    'O que isto é de verdade. coisa_que_se_guarda: cabe na mochila e pode ser entregue a outra pessoa. estado_da_pessoa: como o corpo ou a mente dela ficou, e que atrapalha ou ajuda o que ela faz. numero_da_ficha: vida, energia, moedas, XP, habilidade. marca_ou_parte_de_algo: mancha, pegada, rastro, pedaço preso a outra coisa. o_que_viu_ou_sabe: percepção, pista, suspeita, perigo por perto. cenario_ou_ideia: luz, som, lugar, passagem, informação, favor, promessa.',
+    'O que isto é de verdade. coisa_que_se_guarda: cabe na mochila e pode ser entregue a outra pessoa. estado_que_atrapalha: ferimento, doença, medo ou magia que faz a pessoa agir pior. humor_ou_atencao: alerta, atento, desconfiado, calmo, decidido. numero_da_ficha: vida, energia, moedas, XP, habilidade. marca_ou_parte_de_algo: mancha, pegada, rastro, pedaço preso a outra coisa. o_que_viu_ou_sabe: percepção, pista, suspeita, perigo por perto. cenario_ou_ideia: luz, som, lugar, passagem, informação, favor, promessa.',
 };
 
 /** Uma mudança de ficha, igual em toda ferramenta que mexe em ficha. */
@@ -57,6 +57,23 @@ const EFFECT_SCHEMA = {
   required: ['who', 'what', 'change', 'nature'],
 };
 
+/** O dado pedido junto com a cena: só o que decide o teste. O resto é resolvido quando o resultado chega, e escrever menos adianta a cena. */
+export const QUICK_ROLL: AIToolDefinition = {
+  name: 'request_roll',
+  description: 'Pede um d20 quando alguém ou algo resiste e a falha mudaria a cena. Nunca invente o resultado.',
+  parameters: {
+    type: 'object',
+    properties: {
+      targetCharacterName: { type: 'string' },
+      reason: { type: 'string', description: 'O que o teste decide, em até 6 palavras, sem segredo.' },
+      attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'] },
+      dc: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
+      failHarm: { type: 'string', enum: ['minor', 'moderate', 'severe', 'deadly'], description: 'Só se falhar machuca o corpo de quem rola.' },
+    },
+    required: ['targetCharacterName', 'reason', 'dc'],
+  },
+};
+
 /** Nomes antigos. Continuam aceitos e vão para o mesmo motor, mas o Mestre só recebe apply_consequences. */
 const FORMER_TOOLS = new Set(['update_character', 'resolve_hazard', 'trade', 'consume_item']);
 
@@ -85,7 +102,7 @@ const ALL_TOOLS: AIToolDefinition[] = [
   {
     name: 'apply_consequences',
     description:
-      'Registra o que QUALQUER acontecimento muda em alguém: vida, energia, dinheiro, itens, condições, habilidades, XP. Serve para queda, fogo, veneno, magia, suborno, roubo, compra, presente, maldição, bênção ou o que mais surgir. Tudo na mesma chamada acontece junto ou nada acontece: em uma compra, liste o dinheiro que sai e o item que entra. Use quando o resultado é certo. Se é incerto, use request_roll com onFailure e onSuccess.',
+      'Registra o que QUALQUER acontecimento muda em alguém: vida, energia, dinheiro, itens, condições, habilidades, XP. Serve para queda, fogo, veneno, magia, suborno, roubo, compra, presente, maldição, bênção ou o que mais surgir. Tudo na mesma chamada acontece junto ou nada acontece: em uma compra, liste o dinheiro que sai e o item que entra. Use quando o resultado é certo. Se é incerto, use request_roll.',
     parameters: {
       type: 'object',
       properties: {
@@ -460,7 +477,8 @@ function unknownCharacter(db: GameDatabase, campaignId: string, name: unknown): 
 const GRANT_LIMIT: Partial<Record<Stat, number>> = { xp: 250, gold: 500 };
 
 /** Lê os efeitos pedidos pela IA e recusa o que nem a história pode dar. */
-function readGrants(world: WorldManager, campaignId: string, raw: unknown): { effects: Effect[]; error?: string } {
+function readGrants(world: WorldManager, campaignId: string, raw: unknown, tolerant = false): { effects: Effect[]; error?: string } {
+  if (tolerant) return { effects: readEffects(raw, true).effects.filter((e) => !readGrants(world, campaignId, [e]).error) };
   const read = readEffects(raw);
   if (read.error) return read;
   for (const e of read.effects) {
@@ -599,11 +617,12 @@ async function runGMTool(
     }
 
     case 'request_roll': {
-      const side = (raw: unknown) => (raw === undefined ? { effects: [] } : readGrants(world, campaignId, raw));
+      // O teste vale mais que o preço dele: um efeito mal escrito sai, e o dado abre do mesmo jeito.
+      const side = (raw: unknown) => readGrants(world, campaignId, raw, true);
       const failure = side(args.onFailure);
       const success = side(args.onSuccess);
-      const wrong = failure.error ?? success.error;
-      if (wrong) return { output: `Operação rejeitada: ${wrong}`, stateChanged: false, failed: true };
+      const harm = INTENSITIES.find((x) => x === args.failHarm);
+      if (harm && !failure.effects.some((e) => e.what === 'hp')) failure.effects.push({ who: String(args.targetCharacterName || ''), what: 'hp', change: 'lose', intensity: harm });
       const req = world.createRollRequest({
         campaignId,
         targetCharacterName: String(args.targetCharacterName || ''),

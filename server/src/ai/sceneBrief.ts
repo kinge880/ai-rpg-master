@@ -19,9 +19,9 @@ const SCENE_TOOL: AIToolDefinition = {
     properties: {
       beats: {
         type: 'array',
-        maxItems: 4,
+        maxItems: 3,
         description:
-          'De 1 a 4 acontecimentos novos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Nunca explique o motivo escondido.',
+          'De 1 a 3 acontecimentos novos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Nunca explique o motivo escondido.',
         items: {
           type: 'object',
           properties: {
@@ -117,6 +117,8 @@ export interface SceneBrief {
   causes?: string[];
   npcs: Array<{ name: string; cause?: string; reaction: string; says?: string; tell?: string }>;
   reveals: string[];
+  /** Quem descobriu cada segredo, na mesma ordem. Vazio se o Mestre não disse. */
+  finders?: string[];
   hook: string;
   place?: string;
   pace: 'rapido' | 'normal' | 'lento';
@@ -132,6 +134,11 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     .map((b) => (b && typeof b === 'object' ? { cause: text((b as Record<string, unknown>).cause), text: text((b as Record<string, unknown>).text) } : { cause: '', text: text(b) }))
     .filter((b) => b.text)
     .slice(0, 8);
+  // Segredo que ninguém procurou continua segredo.
+  const found = list(args.reveals)
+    .map((r) => (r && typeof r === 'object' ? { by: text((r as Record<string, unknown>).earnedBy) || 'ninguém', secret: text((r as Record<string, unknown>).secret) } : { by: '', secret: text(r) }))
+    .filter((r) => r.secret && !/^(?:ningu[eé]m|mundo|none)$/i.test(r.by))
+    .slice(0, 3);
   const brief: SceneBrief = {
     intents: objects(args.intents).map((i) => ({ actor: text(i.actor), action: text(i.action), modality: text(i.modality) })),
     beats: beats.map((b) => b.text),
@@ -140,11 +147,8 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
       .map((n) => ({ name: text(n.name), cause: text(n.cause), reaction: text(n.reaction), says: text(n.says) || undefined, tell: text(n.tell) || undefined }))
       .filter((n) => n.name)
       .slice(0, 6),
-    reveals: list(args.reveals)
-      // Segredo que ninguém procurou continua segredo.
-      .map((r) => (r && typeof r === 'object' ? (/^(?:|ningu[eé]m|mundo|none)$/i.test(text((r as Record<string, unknown>).earnedBy)) ? '' : text((r as Record<string, unknown>).secret)) : text(r)))
-      .filter(Boolean)
-      .slice(0, 3),
+    reveals: found.map((r) => r.secret),
+    finders: found.map((r) => r.by),
     hook: text(args.hook),
     place: text(args.place) || undefined,
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
@@ -209,14 +213,22 @@ export const briefFrom = (res: AIGenerateResult): SceneBrief | undefined =>
 export function sanitizeBrief(brief: SceneBrief, secrets: Secret[], known: string[]): { brief: SceneBrief; removed: string[] } {
   const removed: string[] = [];
   const open = [...known, ...brief.reveals];
+  const all = [...brief.beats, ...brief.npcs.flatMap((n) => [n.reaction, n.says ?? '', n.tell ?? '']), brief.hook];
+  const hot = [...new Set(all.flatMap((s) => findLeaks(s, secrets, open).map((l) => l.secret)))];
   const clean = (s: string) => {
-    const bad = findLeaks(s, secrets, open).map((l) => l.sentence);
+    const bad = findLeaks(s, secrets, open, hot).map((l) => l.sentence);
     removed.push(...bad);
     return bad.length ? dropSentences(s, bad) : s;
   };
   const kept = brief.beats.map((b, i) => ({ text: clean(b), cause: brief.causes?.[i] ?? '' })).filter((b) => b.text);
   const npcs = brief.npcs.map((n) => ({ ...n, reaction: clean(n.reaction), says: n.says && (clean(n.says) || undefined), tell: n.tell && (clean(n.tell) || undefined) }));
   return { brief: { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs, hook: clean(brief.hook) }, removed: [...new Set(removed)] };
+}
+
+/** Só fica a revelação de quem fez por merecer: o Mestre às vezes entrega o segredo a quem só estava por perto. */
+export function keepEarned(brief: SceneBrief, earned: (finder: string, secret: string) => boolean): SceneBrief {
+  const kept = brief.reveals.map((secret, i) => ({ secret, by: brief.finders?.[i] ?? '' })).filter((r) => earned(r.by, r.secret));
+  return { ...brief, reveals: kept.map((r) => r.secret), finders: kept.map((r) => r.by) };
 }
 
 /**
@@ -293,9 +305,9 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
-      ? [`DADO PENDENTE:\n${waiting.map((w) => `- ${w}`).join('\n')}\nMostre só a tentativa começando e pare no instante antes do resultado. Ninguém consegue, falha, descobre, recebe, aceita nem recusa nada por causa dela ainda. Termine nesse suspense, sem contar o que virá.`]
+      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nEscreva só o instante ANTES disso: a distância, o preparo, o que está em volta. O golpe não chega, a mão não alcança, a resposta não vem: nada toca, cede, acerta nem muda de lugar. Pare aí.`]
       : []),
-    waiting.length ? 'Cena curta: de 40 a 70 palavras.' : pace,
+    waiting.length ? 'Cena curta: de 30 a 50 palavras.' : pace,
     ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),
     'Escreva agora a narração, e só ela.',
   ].join('\n');

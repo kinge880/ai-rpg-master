@@ -49,7 +49,7 @@ ${
 - No dano, diga a gravidade (\`intensity\`) ou a altura da queda (\`fallMeters\`); o servidor rola. Valor exato só quando a história já o definiu.
 - Um item novo pode trazer em \`use\` o que faz quando usado, e uma condição pode ter qualquer nome: a mesa não está presa a uma lista.
 - O servidor aplica sozinho o sangramento a cada rodada e decide a morte pelos PV. Nunca declare uma morte que a ferramenta não confirmou.
-- **Com dado em jogo:** em \`request_roll\`, diga em \`onFailure\` e \`onSuccess\` o que acontece na ficha em cada caso. O servidor aplica assim que o dado cai.
+- **Com dado em jogo:** se falhar machuca, diga isso em \`request_roll\`. O resto do resultado entra na ficha quando o dado cair.
 
 ## RIGOR DE MESTRAGEM (CONTINUIDADE + LIBERDADE + INTENÇÕES)
 - **Como julgar qualquer ação:** pergunte, nesta ordem: o jogador fez mesmo isso, ou só pensou, perguntou, ameaçou ou desistiu? É possível aqui, com o que ele tem? Alguém ou algo resiste, e a falha muda a cena? Então é dado. O que isso causa com certeza no corpo, nos objetos, no bolso e nas pessoas em volta? Então registre. Não suavize o que machucaria de verdade.

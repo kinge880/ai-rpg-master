@@ -251,7 +251,8 @@ export function evaluateGMResponse(params: {
   );
   if (
     reserve &&
-    (hadHostileDirective || claimsCombatOutcome) &&
+    // Com o dado do ataque ainda na mesa, nada foi resolvido.
+    ((hadHostileDirective && !params.waitingCharacters?.length) || claimsCombatOutcome) &&
     !params.combatActive &&
     !tools.has('start_combat') &&
     !tools.has('resolve_attack')

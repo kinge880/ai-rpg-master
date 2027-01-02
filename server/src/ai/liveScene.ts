@@ -23,8 +23,16 @@ export class LiveScene {
     private send: (text: string) => void
   ) {}
 
+  /** O texto acabou: a última frase não tem nada depois dela. */
+  public finish(text: string): void {
+    this.show(text.trim());
+  }
+
   public push(soFar: string): void {
-    const cut = wholeSentences(soFar);
+    this.show(wholeSentences(soFar));
+  }
+
+  private show(cut: string): void {
     // Um segundo pedido à IA pode recomeçar o texto: o novo só aparece quando alcança o que já foi lido.
     if (cut.length <= this.cut.length) return;
     this.cut = cut;

@@ -24,11 +24,11 @@ export interface EffectsResult {
   skipped: string[];
 }
 
-/** O que uma coisa pode ser para a mesa. Só as duas primeiras cabem na mochila ou no corpo de alguém. */
-export const NATURES = ['coisa_que_se_guarda', 'estado_da_pessoa', 'numero_da_ficha', 'marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia'] as const;
+/** O que uma coisa pode ser para a mesa. Só as duas primeiras cabem na mochila ou no corpo de alguém: estar atento não muda ficha nenhuma. */
+export const NATURES = ['coisa_que_se_guarda', 'estado_que_atrapalha', 'humor_ou_atencao', 'numero_da_ficha', 'marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia'] as const;
 const NEEDS: Partial<Record<Stat, string>> = { item: NATURES[0], condition: NATURES[1] };
 /** Não estão em ficha nenhuma: quem só viu, ouviu ou achou algo não ganha nem perde vida por isso. */
-const OUTSIDE = new Set<string>(['marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia']);
+const OUTSIDE = new Set<string>(['humor_ou_atencao', 'marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia']);
 /** Quem descreveu a mudança disse que ela não é do tipo que a ficha guarda ali. Sem essa resposta, vale o pedido. */
 export const isMisfiled = (what: Stat, nature: unknown): boolean => typeof nature === 'string' && nature !== '' && (NEEDS[what] ? nature !== NEEDS[what] : OUTSIDE.has(nature));
 
@@ -268,8 +268,11 @@ function readItem(r: Record<string, unknown>): Partial<InventoryItem> {
   };
 }
 
-/** Lê o que a IA mandou. Aceita número em texto e nome de campo em português; o que não der para entender vira recusa. */
-export function readEffects(raw: unknown): { effects: Effect[]; error?: string } {
+/**
+ * Lê o que a IA mandou. Aceita número em texto e nome de campo em português; o que não der para entender vira recusa.
+ * `tolerant`: descarta só o efeito ruim. Serve para o que talvez aconteça, como o preço de um dado; numa troca, perder um lado daria algo de graça.
+ */
+export function readEffects(raw: unknown, tolerant = false): { effects: Effect[]; error?: string } {
   let list = raw;
   if (typeof list === 'string') {
     try {
@@ -292,6 +295,7 @@ export function readEffects(raw: unknown): { effects: Effect[]; error?: string }
     const what = (said in HANDLERS ? said : WORDS[said]) as Stat | undefined;
     const who = str(r.who);
     const amount = num(r.amount);
+    if (tolerant && (!who || !what || Number.isNaN(amount))) continue;
     if (!who || !what) return { effects: [], error: `cada efeito precisa de who e what (${Object.keys(HANDLERS).slice(0, 8).join(', ')}).` };
     if (Number.isNaN(amount)) return { effects: [], error: `"${String(r.amount)}" não é um número.` };
     // Comprar uma informação gasta o ouro, mas não põe nada na mochila.

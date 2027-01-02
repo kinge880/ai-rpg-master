@@ -260,7 +260,7 @@ export function parseLedgerNews(
   // Um fato só se encerra com a cena que o encerra: o trecho existe e fala da mesma coisa, além do nome das pessoas.
   const promised = list(payload.a_promises)
     .filter((p) => p.status === 'ja_cumprida' || p.status === 'impossivel_agora')
-    .map((p): Record<string, unknown> => ({ number: p.number, evidence: p.evidence, outcome: p.status === 'ja_cumprida' ? 'cumprido' : 'desfeito', asked: true }));
+    .map((p): Record<string, unknown> => ({ number: p.number, evidence: p.evidence || p.description, outcome: p.status === 'ja_cumprida' ? 'cumprido' : 'desfeito', asked: true }));
   const settled = [...promised, ...list(payload.settled)].flatMap((s) => {
     const fact = scene.facts[Number(s.number) - 1];
     if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito')) return [];

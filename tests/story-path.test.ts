@@ -34,7 +34,8 @@ function table(playMode: PlayMode) {
   db.updateAIConfig({ voiceProvider: 'off', imageProvider: 'off', defaultProvider: 'teste' as never });
   const p = db.joinPlayer(id, 'J');
   db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: p.id, name: 'Brida', archetypeId: 'vanguard', race: 'Humano' }));
-  const say = { story: 'O mar bate nas pedras.', back: {} as Row };
+  const say = { story: 'O mar bate nas pedras.', back: {} as Row, recap: '', fails: false };
+  const summaries: string[] = [];
   const asked: string[] = [];
   const schemas: Row[] = [];
   ai.registerCustomProvider('teste', {
@@ -49,12 +50,18 @@ function table(playMode: PlayMode) {
       }
       if (req.toolChoice === 'direct_scene') return call({ a_rules: [], beats: [{ cause: 'mundo', text: say.story }], hook: 'O vento muda.' });
       if (req.toolChoice) return call({});
+      const system = req.messages[0].content;
+      if (system.startsWith('Você é o RESUMIDOR')) {
+        summaries.push(req.messages[1].content);
+        if (say.fails) throw new Error('429');
+        return { ...base, text: system.includes('Um capítulo terminou') ? say.recap : 'Resumo comum da cena no cais.' };
+      }
       return { ...base, text: say.story };
     },
   } as never);
-  const play = async (story: string, back: Row = {}) => {
+  const play = async (story: string, back: Row = {}, content = 'Sigo em frente.') => {
     Object.assign(say, { story, back });
-    db.addEvent({ campaignId: id, type: 'player_action', visibility: 'public', actorName: 'Brida', content: 'Sigo em frente.' });
+    db.addEvent({ campaignId: id, type: 'player_action', visibility: 'public', actorName: 'Brida', content });
     const res = await ai.runGMTurn(id);
     await ai.backstageDone(id);
     return res;
@@ -62,7 +69,7 @@ function table(playMode: PlayMode) {
   const path = (): StoryPath => db.getCampaignSecrets(id).narrativePlan.path!;
   const hero = () => world.findCharacter(id, 'Brida')!;
   const cards = () => db.listEvents(id, 100).filter((e) => e.metadata?.card === 'chapter_done');
-  return { id, world, play, path, hero, cards, asked, schemas };
+  return { id, world, play, path, hero, cards, asked, schemas, say, summaries, ai };
 }
 const step = (number: number, evidence: string, status = 'ja_aconteceu') => ({ number, status, evidence });
 
@@ -120,6 +127,16 @@ describe('Caminho da história', () => {
     expect(t.path().chapter?.milestones[0].steps[0].status).not.toBe('done');
   });
 
+  it('o trecho que o jogador conta vale como prova no modo história, e a fala dele no RPG não', async () => {
+    for (const mode of ['story', 'rpg'] as const) {
+      const t = table(mode);
+      await t.play('O mar bate.', { c_chapter: chapter() });
+      await t.play('O vento sopra.', { b_steps: [step(2, 'a barqueira aceita falar comigo')] }, 'Conto: a barqueira aceita falar comigo.');
+      expect(t.path().chapter!.milestones[0].steps[1].status).toBe(mode === 'story' ? 'done' : 'open');
+      if (mode === 'story') db.close();
+    }
+  });
+
   it('sem avanço, avisa o Mestre e depois troca o capítulo pelo que a mesa quer', async () => {
     const t = table('story');
     await t.play('O mar bate.', { c_chapter: chapter() });
@@ -157,5 +174,45 @@ describe('Caminho da história', () => {
     expect(t.path()).not.toEqual(before);
     turns.revert(t.id);
     expect(t.path()).toEqual(before);
+  });
+
+  it('o capítulo encerrado vira uma lembrança só, e a antiga volta inteira quando se fala dela', async () => {
+    const t = table('story');
+    const live = async (n: number, recap: string) => {
+      await t.play('O dia nasce.', { c_chapter: chapter(`Parte ${n}`, [{ change: `O sino ${n} volta a tocar`, steps: [] }]) });
+      t.say.recap = recap;
+      const end = `O sino ${n} volta a tocar na torre.`;
+      await t.play(end, { b_steps: [step(1, end)] });
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    await live(1, 'O sino voltou à torre. Mirela guardou o medalhão azul debaixo do altar.');
+    expect(t.path().past[0].summary).toContain('medalhão azul');
+    expect(t.summaries.at(-1)).toContain('O sino 1 volta a tocar na torre.');
+    await live(2, 'A ponte foi refeita. Dario ficou com a barca.');
+    await live(3, 'O inverno acabou. Os lobos foram embora.');
+    const context = (said: string) => {
+      db.addEvent({ campaignId: t.id, type: 'player_action', visibility: 'public', actorName: 'Brida', content: said });
+      return compileGMContext(db, t.id).messages[0].content;
+    };
+    const plain = context('Espero a chuva passar.');
+    expect(plain).toContain('Capítulo 1, "Parte 1": O sino voltou à torre.');
+    expect(plain).not.toContain('Mirela guardou');
+    expect(plain).toContain('Os lobos foram embora.');
+    expect(context('Onde está o medalhão azul?')).toContain('Mirela guardou o medalhão azul debaixo do altar.');
+  });
+
+  it('capítulo que o provedor não resumiu tenta de novo depois, sem perder os resumos comuns', async () => {
+    const t = table('rpg');
+    await t.play('O dia nasce.', { c_chapter: chapter('Torre', [{ change: 'O sino volta a tocar', steps: [] }]) });
+    t.say.fails = true;
+    const end = 'O sino volta a tocar na torre.';
+    await t.play(end, { b_steps: [step(1, end)] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.path().past[0].summary).toBeUndefined();
+    Object.assign(t.say, { fails: false, recap: 'O sino voltou.' });
+    for (let i = 0; i < 6; i++) await t.play('Chove no telhado.');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(t.path().past[0].summary).toBe('O sino voltou.');
+    expect(db.listMemorySummaries(t.id, 9).length).toBeGreaterThan(0);
   });
 });

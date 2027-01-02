@@ -117,6 +117,14 @@ Compacte os eventos recentes em 1 parágrafo denso e objetivo em Português (Bra
 Diga sempre quem fez, prometeu ou recebeu cada coisa, pelo nome: o texto de cada linha é de quem está entre colchetes.
 Não invente nada que não esteja nos eventos.`;
 
+/** Um capítulo acabou, e vira uma lembrança só. */
+export const CHAPTER_SYSTEM_PROMPT = `Você é o RESUMIDOR de memória da campanha de RPG.
+Um capítulo terminou. Conte em 1 parágrafo de até 150 palavras, em Português (Brasil), o que fica dele:
+- A primeira frase diz, sozinha, o que o capítulo mudou.
+- Depois: as escolhas dos jogadores e o que custaram, quem virou aliado, inimigo ou devedor de quem, o que foi descoberto e o que ficou em aberto.
+- Nomes, objetos, números e lugares exatos.
+Não invente nada que não esteja no texto e não diga o que virá.`;
+
 /** Quem escreve a cena. Recebe só o que a mesa pode saber e o roteiro do Mestre. */
 export const NARRATOR_SYSTEM_PROMPT = `Você é o NARRADOR de uma mesa de RPG em Português (Brasil). O Mestre já decidiu o que acontece; você transforma o roteiro em cena.
 - Escreva de 2 a 3 parágrafos curtos, para ler no celular e ouvir em voz alta. Frases de tamanhos variados, sem listas, títulos nem linguagem de regra.

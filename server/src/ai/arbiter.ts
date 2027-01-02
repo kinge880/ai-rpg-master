@@ -111,17 +111,29 @@ const entriesOf = (res: AIGenerateResult): Array<Record<string, unknown>> => {
   const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
   return Array.isArray(raw) ? raw.filter((r) => r && typeof r === 'object') : [];
 };
-/** Golpes sem tipo de alvo: o árbitro disse "ataca" e, ao mesmo tempo, que nada é golpeado. */
+/** Golpe sem tipo de alvo: o árbitro disse "ataca" e, ao mesmo tempo, que nada é golpeado, ou que a pessoa golpeia a si mesma. */
+const untyped = (r: Record<string, unknown>) => r.b_kind === 'ataca' && (r.h_opposed_is === 'nada' || hitsSelf(r));
+const hitsSelf = (r: Record<string, unknown>) => Boolean(str(r.h_opposed)) && findByName([{ name: str(r.a_character) }], str(r.h_opposed)).status === 'found';
 export const untypedBlows = (res: AIGenerateResult, actions: Action[]): Action[] => {
-  const who = entriesOf(res).filter((r) => r.b_kind === 'ataca' && r.h_opposed_is === 'nada').map((r) => findByName(actions.map((a) => ({ name: a.actor })), str(r.a_character)));
+  const who = entriesOf(res).filter(untyped).map((r) => findByName(actions.map((a) => ({ name: a.actor })), str(r.a_character)));
   return actions.filter((a) => who.some((w) => w.status === 'found' && w.entry.name === a.actor));
 };
 /** Devolve a leitura do árbitro com o tipo que faltava. */
-export function withTargets(res: AIGenerateResult, answer: AIGenerateResult): AIGenerateResult {
-  const blows = answer.toolCalls.find((t) => t.name === TARGET_TOOL.name)?.arguments?.blows;
-  const things = (Array.isArray(blows) ? blows : []).filter((b) => b?.c_alive === 'objeto_ou_construcao').map((b) => ({ name: str(b.a_character) }));
-  const actions = entriesOf(res).map((r) => (r.b_kind === 'ataca' && r.h_opposed_is === 'nada' && findByName(things, str(r.a_character)).status === 'found' ? { ...r, h_opposed_is: 'coisa' } : r));
+export function withTargets(res: AIGenerateResult, types: Map<string, boolean>): AIGenerateResult {
+  const things = [...types].filter(([, thing]) => thing).map(([name]) => ({ name }));
+  const actions = entriesOf(res).map((r) => (untyped(r) ? { ...r, ...(hitsSelf(r) ? { h_opposed: '' } : {}), h_opposed_is: findByName(things, str(r.a_character)).status === 'found' ? 'coisa' : 'nada' } : r));
   return { ...res, toolCalls: res.toolCalls.map((t) => (t.name === ARBITER_TOOL.name ? { ...t, arguments: { ...t.arguments, actions } } : t)) };
+}
+
+/** Quem golpeia, e se o alvo é uma coisa. */
+export function parseTargets(answer: AIGenerateResult | undefined, actions: Action[]): Map<string, boolean> {
+  const blows = answer?.toolCalls.find((t) => t.name === TARGET_TOOL.name)?.arguments?.blows;
+  const out = new Map<string, boolean>();
+  for (const b of Array.isArray(blows) ? blows : []) {
+    const who = findByName(actions.map((a) => ({ name: a.actor })), str(b?.a_character));
+    if (who.status === 'found' && ['objeto_ou_construcao', 'ser_vivo_ou_criatura'].includes(b.c_alive)) out.set(who.entry.name, b.c_alive === 'objeto_ou_construcao');
+  }
+  return out;
 }
 
 /** O jogador atacou sem dizer quem: o servidor escolhe o inimigo mais próximo. */

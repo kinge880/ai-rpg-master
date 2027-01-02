@@ -58,6 +58,11 @@ const EFFECT_SCHEMA = {
   required: ['who', 'what', 'change', 'nature'],
 };
 
+/** O Mestre conhece a cena: ao pedir o dado ou o golpe, diz também contra o que é. Assim uma porta não vira inimigo, sem outra pergunta à IA. */
+const AGAINST = {
+  against: { type: 'string', enum: ['ser_vivo_ou_criatura', 'objeto_ou_construcao', 'nada'], description: 'O que esta ação enfrenta. Porta, parede, baú, corda e estátua parada são objeto_ou_construcao. nada: procurar, lembrar, escutar.' },
+};
+
 /** O dado pedido junto com a cena: só o que decide o teste. O resto é resolvido quando o resultado chega, e escrever menos adianta a cena. */
 export const QUICK_ROLL: AIToolDefinition = {
   name: 'request_roll',
@@ -70,9 +75,17 @@ export const QUICK_ROLL: AIToolDefinition = {
       attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'] },
       dc: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
       failHarm: { type: 'string', enum: ['minor', 'moderate', 'severe', 'deadly'], description: 'Só se falhar machuca o corpo de quem rola.' },
+      ...AGAINST,
     },
-    required: ['targetCharacterName', 'reason', 'dc'],
+    required: ['targetCharacterName', 'reason', 'dc', 'against'],
   },
+};
+/** As ferramentas como o Mestre as recebe junto com a cena. */
+export const sceneVersion = (tool: AIToolDefinition): AIToolDefinition => {
+  if (tool.name === QUICK_ROLL.name) return QUICK_ROLL;
+  if (tool.name !== 'resolve_attack' && tool.name !== 'start_combat') return tool;
+  const p = tool.parameters as { properties: object; required?: string[] };
+  return { ...tool, parameters: { ...p, properties: { ...p.properties, ...AGAINST }, required: [...(p.required ?? []), 'against'] } };
 };
 
 /** Nomes antigos. Continuam aceitos e vão para o mesmo motor, mas o Mestre só recebe apply_consequences. */

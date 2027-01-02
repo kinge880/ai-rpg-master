@@ -1992,3 +1992,71 @@ it('sem o árbitro, só paga quem disse o valor', async () => {
   await t.ai.backstageDone(t.id);
   expect([t.hero('Brida').gold, t.hero('Teodoro').gold]).toEqual([had[0] - 5, had[1]]);
 });
+
+describe('Décima nona medição na mesa de verdade', () => {
+  const nothing = { h_opposed: '', h_opposed_is: 'nada' };
+  const roll = (against: string): Tool => ['request_roll', { targetCharacterName: 'Brida', reason: 'Arrombar a porta', attribute: 'FOR', dc: 13, against }];
+  const fight = (against: string): Tool[] => [['start_combat', { mapTitle: 'Armazém', enemies: [{ name: 'Porta', hp: 14 }], against }], ['resolve_attack', { attackerName: 'Brida', targetName: 'Porta', against }]];
+
+  it('o Mestre diz contra o que é o golpe, e nenhum outro pedido sai para isso', async () => {
+    for (const rules of [() => [roll('objeto_ou_construcao')], () => fight('objeto_ou_construcao')]) {
+      for (const row of [nothing, { h_opposed: 'Brida', h_opposed_is: 'pessoa_ou_criatura' }]) {
+        const t = table({ rules, judge: () => [judged('Brida', 'ataca', row)] });
+        const seen = nvidia(t, () => undefined);
+        t.act('Brida', 'Ataco a porta trancada da capela');
+        await t.turn();
+        await t.ai.backstageDone(t.id);
+        expect(Boolean(db.getCombat(t.id)?.active)).toBe(false);
+        expect(t.pending()).toMatchObject([{ targetCharacterName: 'Brida' }]);
+        expect(t.pending()[0].attack).toBeFalsy();
+        expect(seen.judge_targets).toBeUndefined();
+        db.close();
+      }
+    }
+    const t = table({ rules: () => [roll('ser_vivo_ou_criatura')], judge: () => [judged('Brida', 'ataca', nothing)] });
+    t.act('Brida', 'Ataco o guarda do armazém');
+    await t.turn();
+    expect(t.foes()).toHaveLength(1);
+  });
+
+  it('com o árbitro recusado, a porta ainda não vira inimigo, e o guarda vira', async () => {
+    for (const rules of [() => [roll('objeto_ou_construcao')], () => fight('objeto_ou_construcao')]) {
+      const t = table({ rules });
+      t.act('Brida', 'Ataco a porta trancada da capela');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(Boolean(db.getCombat(t.id)?.active)).toBe(false);
+      expect(t.pending()).toHaveLength(1);
+      expect(t.pending()[0].attack).toBeFalsy();
+      db.close();
+    }
+    const t = table({ rules: () => [roll('ser_vivo_ou_criatura')] });
+    t.act('Brida', 'Ataco o guarda do armazém');
+    await t.turn();
+    expect(t.foes()).toHaveLength(1);
+  });
+
+  it('ninguém soube dizer o que é golpeado: abre um teste, a menos que o roteiro mostre um inimigo', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', nothing)] });
+    t.act('Brida', 'Ataco a porta trancada da capela');
+    await t.turn();
+    expect(Boolean(db.getCombat(t.id)?.active)).toBe(false);
+    expect(t.pending()).toHaveLength(1);
+    db.close();
+    const foe = table({ judge: () => [judged('Brida', 'ataca', nothing)], brief: () => ({ beats: [{ cause: 'Vulto', text: 'O vulto avança com um gancho.' }] }) });
+    foe.act('Brida', 'Ataco a ameaça mais próxima');
+    await foe.turn();
+    expect(foe.foes().map((f) => f.name)).toEqual(['Vulto']);
+  });
+
+  it('o que se larga sai da ficha mesmo que o Mestre só o tenha guardado', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'faz', { g_item_lost: 'Espada Longa', g_item_to: 'ninguém', g_item_to_is: 'ninguem' })],
+      rules: () => [['apply_consequences', { cause: 'Brida guarda a espada', effects: [{ who: 'Brida', what: 'equipped', change: 'lose', name: 'Espada Longa', nature: 'coisa_que_se_guarda' }] }]],
+    });
+    t.act('Brida', 'Largo minha Espada Longa no chão e sigo sem ela');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').inventory.map((i) => i.name)).not.toContain('Espada Longa');
+  });
+});

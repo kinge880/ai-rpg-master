@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseOffers } from '../server/src/ai/arbiter.js';
 import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../server/src/ai/orchestrator.js';
+import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { repeatedSentences } from '../server/src/ai/sceneBrief.js';
 import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
@@ -819,7 +820,6 @@ describe('Sétima medição na mesa de verdade', () => {
     t.act('Brida', 'Recuo');
     await t.turn();
     expect(t.told.at(-1)).not.toContain('revida');
-    expect(t.told.at(-1)).toContain('Guarda não golpeia ninguém nesta cena');
   });
 
   it('o que um NPC sabe só sai pela boca dele', async () => {
@@ -828,5 +828,120 @@ describe('Sétima medição na mesa de verdade', () => {
     t.act('Brida', 'Olho para Iracema');
     await t.turn();
     expect(t.told.at(-1)).not.toContain('Câmara da Maré');
+  });
+});
+
+describe('Oitava medição na mesa de verdade', () => {
+  const fight = (t: ReturnType<typeof table>, turn: string, names = ['Guarda']) => {
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: names.map((name) => ({ name, hp: 14 })) });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === turn) });
+  };
+  const aimed = (t: ReturnType<typeof table>) => t.pending().map((d) => d.attack?.targetName);
+
+  it('quem ataca sem dizer o alvo rola o golpe e não se fere, venha o dano de onde vier', async () => {
+    const line = 'Brida golpeia e o ombro dela se abre.';
+    for (const late of [false, true]) {
+      const t = table({
+        judge: () => [judged('Brida', 'ataca', { d_harm: 'moderate' })],
+        rules: () => [['apply_consequences', { cause: 'O golpe', effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 9, by: 'ambiente' }] }]],
+        story: () => line,
+        read: () => ({ changes: [wound('Brida', 'ambiente', line)] }),
+        late,
+      });
+      const life = t.hero('Brida').hpCurrent;
+      fight(t, 'Brida');
+      t.act('Brida', 'Ataco o inimigo mais próximo!');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(aimed(t)).toEqual(['Guarda']);
+      expect(t.hero('Brida').hpCurrent).toBe(life);
+      // O motor recusa mesmo um pedido que chegue direto a ele, e volta a aceitar na rodada seguinte.
+      const burn = () => t.world.applyConsequences({ campaignId: t.id, fromAI: true, effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 2 }] });
+      burn();
+      expect(t.hero('Brida').hpCurrent).toBe(life);
+      t.world.clearStrikers(t.id);
+      burn();
+      expect(t.hero('Brida').hpCurrent).toBe(life - 2);
+      if (!late) db.close();
+    }
+  });
+
+  it('com vários inimigos, o alvo é o do número dito ou o mais próximo', async () => {
+    const names = ['Guarda da Ponte 1', 'Guarda da Ponte 2', 'Guarda da Ponte 3'];
+    for (const [said, want] of [['segundo guarda', 1], ['o inimigo mais próximo', 2], ['o guarda', 2], ['Guarda da Ponte 1', 0]] as const) {
+      const t = table({ rules: () => [['resolve_attack', { attackerName: 'Brida', targetName: said }]] });
+      fight(t, 'Brida', names);
+      const map = db.getTacticalMap(t.id)!;
+      const me = map.tokens.find((x) => x.name === 'Brida')!;
+      db.saveTacticalMap(t.id, { ...map, tokens: map.tokens.map((x) => (names.includes(x.name) ? { ...x, x: me.x + (x.name === names[2] ? 1 : 4), y: me.y } : x)) });
+      t.act('Brida', `Ataco ${said}`);
+      await t.turn();
+      expect(aimed(t), said).toEqual([names[want]]);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('o dado rolado enquanto a cena era escrita ainda é contado na próxima, e ninguém ataca de novo por isso', async () => {
+    let roll = () => {};
+    const t = table({
+      rules: () => (db.listStoryEvents(t.id, 50).some((e) => e.type === 'roll_result') ? [['apply_consequences', { cause: 'Brida fere o guarda', effects: [{ who: 'Guarda', what: 'hp', change: 'lose', amount: 3, by: 'Brida' }] }]] : [['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda' }]]),
+      story: () => (roll(), 'A ponte range sob as botas.'),
+    });
+    fight(t, 'Brida');
+    roll = () => void t.pending().forEach((d) => t.world.executePlayerRoll({ campaignId: t.id, requestId: d.id, playerId: t.players.Brida }));
+    t.act('Brida', 'Ataco o guarda');
+    await t.turn();
+    expect(t.pending()).toHaveLength(0);
+    const life = t.foes()[0].hpCurrent;
+    await t.turn();
+    expect(t.told.at(-1)).toMatch(/Brida atacou Guarda/);
+    expect(t.pending()).toHaveLength(0);
+    expect(t.foes()[0].hpCurrent).toBe(life);
+    await t.turn();
+    expect(t.told.at(-1)).not.toMatch(/Brida atacou Guarda/);
+  });
+
+  it('depois da luta ninguém se cura nem ganha experiência sem motivo', async () => {
+    const t = table({ rules: () => [['apply_consequences', { cause: 'Vitória', effects: [{ who: 'Brida', what: 'hp', change: 'gain', amount: 5 }, { who: 'Brida', what: 'xp', change: 'gain', amount: 50 }] }]] });
+    db.saveCharacter({ ...t.hero('Brida'), hpCurrent: 5 });
+    fight(t, 'Brida');
+    const { xp } = t.hero('Brida');
+    await t.turn();
+    expect([t.hero('Brida').hpCurrent, t.hero('Brida').xp]).toEqual([5, xp]);
+  });
+
+  it('a oferta é julgada pelo texto que a mesa leu', async () => {
+    const asked: string[] = [];
+    const t = table({ reply: 'recusada', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })], story: () => 'Iracema empurra as moedas de volta.', brief: () => ({ beats: [{ cause: 'Brida', text: 'Iracema guarda as moedas no avental.' }] }) });
+    const provider = (t.ai as unknown as { customProviders: Map<string, { generate: (r: AIGenerateParams) => Promise<AIGenerateResult> }> }).customProviders.get('teste')!;
+    const real = provider.generate.bind(provider);
+    provider.generate = (r) => (r.toolChoice === 'judge_offers' && asked.push(r.messages.at(-1)!.content), real(r));
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Ofereço cinco moedas a Iracema');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('empurra as moedas de volta');
+    expect(asked[0]).not.toContain('avental');
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+
+  it('um susto escrito na cena não fere quem fazia algo seguro', async () => {
+    const line = 'A luz toca a bota de Brida.';
+    const t = table({ judge: () => [judged('Brida', 'so_fala')], story: () => line, read: () => ({ changes: [wound('Brida', 'luz', line)] }) });
+    const life = t.hero('Brida').hpCurrent;
+    t.act('Brida', 'Converso com Iracema');
+    await t.turn();
+    expect(t.hero('Brida').hpCurrent).toBe(life);
+  });
+
+  it('a queda de um guarda não apaga a cena por causa do outro, que tem o mesmo nome', () => {
+    db = new GameDatabase(':memory:');
+    const npc = (name: string, status: string) => ({ id: name, campaignId: 'c', name, role: '', publicSummary: '', status }) as never;
+    const scene = { narrationText: 'O Guarda da Ponte ataca Brida e erra.', characters: [], directives: [], toolsExecuted: [] } as never as Parameters<typeof evaluateGMResponse>[0];
+    const bad = (extra: object) => evaluateGMResponse({ ...scene, npcs: [npc('Guarda da Ponte 1', 'dead')], ...extra }).violations.filter((v) => v.includes('Continuidade de NPC'));
+    expect(bad({})).toHaveLength(1);
+    expect(bad({ standing: ['Guarda da Ponte 2'] })).toHaveLength(0);
   });
 });

@@ -347,9 +347,9 @@ export const instructionsIn = (script: string): string[] => script.split('\n').f
 /** O registro da ficha dito como na mesa: quem escreve a cena não vê números de regra, então não os copia. */
 export const inWords = (line: string): string =>
   line
-    .replace(/ \(d20 [^)]*\): (?:CRÍTICO! )?ACERTO \([^)]*\)/g, ' e ACERTOU, com um golpe só')
-    .replace(/ \(d20 [^)]*\): ERROU/g, ' e ERROU, com um golpe só')
-    .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave' : 'leva um ferimento'))
+    .replace(/ \(d20 [^)]*\): (?:CRÍTICO! )?ACERTO \([^)]*\)/g, ' e ACERTOU um golpe')
+    .replace(/ \(d20 [^)]*\): ERROU/g, ' e ERROU: a arma não chega a tocar o corpo, e ninguém se fere')
+    .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave e continua de pé' : 'leva um ferimento e continua de pé'))
     .replace(/HP \+\d+ \([^)]*\)/g, 'recupera parte das forças')
     .replace(/HP -?\d+\/\d+/g, 'morre')
     .replace(/PE -\d+ \([^)]*\)/g, 'gasta energia')
@@ -383,7 +383,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
-    ...(blow ? ['Este golpe é o centro da cena: de 60 a 100 palavras. Dê a ele corpo e consequência, com a arma, o chão, o som e o rosto de quem o recebeu ou escapou.'] : []),
+    ...(blow ? ['Tamanho: de 60 a 100 palavras, com a arma, o chão, o som e o rosto de quem recebeu o golpe ou escapou. Outro movimento e outra parte do corpo, diferentes das cenas anteriores. Só os golpes do resultado oficial existem.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
       ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina antes do contato, com a distância ainda aberta: mostre o lugar e como os outros reagem ao primeiro movimento. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]

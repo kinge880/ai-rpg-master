@@ -30,7 +30,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
             f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
             g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
-            h_opposed: { type: 'string', description: 'Quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
+            h_opposed: { type: 'string', description: 'Em um ataque, o inimigo golpeado, com o nome igual ao da lista NA LUTA. No resto, quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
             h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que resiste. Porta, parede, corda e fechadura são coisa.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
@@ -76,14 +76,17 @@ const kindOf = (r: Record<string, unknown>): string => (KINDS.includes(str(r.b_k
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
 
+/** O jogador atacou sem dizer quem: o servidor escolhe o inimigo mais próximo. */
+export const ANY_FOE = 'o inimigo mais próximo';
+
 type Action = { actor: string; text: string };
 
-export const buildArbiterMessages = (actions: Action[], characters: Character[], scene: string, npcs: NPCEntity[]): AIMessage[] => [
+export const buildArbiterMessages = (actions: Action[], characters: Character[], scene: string, npcs: NPCEntity[], foes: string[] = []): AIMessage[] => [
   { role: 'system', content: SYSTEM },
   {
     role: 'user',
     content: [
-      `LUGAR: ${scene || 'não informado'}${npcs.length ? `\nPESSOAS CONHECIDAS: ${npcs.filter((n) => n.status !== 'dead').slice(-12).map((n) => n.name).join(', ')}` : ''}`,
+      `LUGAR: ${scene || 'não informado'}${npcs.length ? `\nPESSOAS CONHECIDAS: ${npcs.filter((n) => n.status !== 'dead').slice(-12).map((n) => n.name).join(', ')}` : ''}${foes.length ? `\nNA LUTA, de pé: ${foes.join(', ')}` : ''}`,
       `FICHAS\n${characters
         .filter((c) => actions.some((a) => a.actor === c.name))
         .map((c) => `- ${c.name}: ${c.gold} moedas; itens: ${c.inventory.map((i) => i.name).join(', ') || 'nenhum'}; poderes: ${c.abilities.map((a) => a.name).join(', ') || 'nenhum'}`)
@@ -116,7 +119,8 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     // O ferimento de um golpe é de quem o leva, e a arma usada não se perde. Quem só examina também não gasta nada.
     // Golpe sem alvo não é golpe: quem atira a adaga no mar só fica sem ela.
     const thing = r.h_opposed_is === 'coisa';
-    const target = r.b_kind === 'ataca' && !thing ? named(r.h_opposed) : undefined;
+    // Quem ataca está em um ataque mesmo sem dizer contra quem: o risco dele é do combate, nunca um ferimento à parte.
+    const target = r.b_kind === 'ataca' && !thing ? named(r.h_opposed) ?? (named(r.g_item_lost) ? undefined : ANY_FOE) : undefined;
     const costs = !target;
     // Quem paga para descobrir também paga.
     const spends = costs;
@@ -125,7 +129,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const itemLost = spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined;
     const offersItem = Boolean(itemLost) && !itemTo && Boolean(named(r.g_item_to));
     // Oferecer algo não machuca: o perigo que a conversa cita é de outra pessoa.
-    const bodily = costs && goldSpent === 0 && !offersItem;
+    const bodily = costs && (r.b_kind !== 'ataca' || thing) && goldSpent === 0 && !offersItem;
     const canFail = r.k_can_fail === true || r.k_can_fail === 'true';
     return [{
       character: found.entry.name,

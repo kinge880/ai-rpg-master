@@ -609,6 +609,7 @@ describe('Fase B — B-02: Auditoria AST Fail-Closed em server/src/', () => {
       'themeVotes', // indexado por campaignId
       'explorationActed', // indexado por campaignId
       'explorationRoundNum', // indexado por campaignId
+      'strikers', // indexado por campaignId, esvaziado a cada rodada nova (clearStrikers)
       'secretTurns', // indexado por campaignId, removido ao fim de cada turno secreto (withSecretTurn)
       'narrationJobs', // VoiceGenerator: só vozes em produção, indexadas pelo hash do texto público da narração e removidas ao terminar
       'entries', // ActionDeduplicator indexado por (campaignId, actorType, actorId, actionId)

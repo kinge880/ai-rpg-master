@@ -614,7 +614,7 @@ async function runGMTool(
     case 'apply_consequences': {
       const read = readGrants(world, campaignId, args.effects);
       if (read.error) return { output: `Operação rejeitada: ${read.error}`, stateChanged: false, failed: true };
-      const res = world.applyConsequences({ campaignId, effects: read.effects, cause: String(args.cause ?? '').trim().slice(0, 160) || undefined });
+      const res = world.applyConsequences({ campaignId, fromAI: true, effects: read.effects, cause: String(args.cause ?? '').trim().slice(0, 160) || undefined });
       return { output: res.summary, stateChanged: res.changed, failed: !res.changed };
     }
 
@@ -676,6 +676,7 @@ async function runGMTool(
         };
       }
       const res = world.updateCharacterState({
+        fromAI: true,
         campaignId,
         characterName: String(args.characterName || ''),
         hpDelta: typeof args.hpDelta === 'number' ? args.hpDelta : undefined,
@@ -776,6 +777,7 @@ async function runGMTool(
 
       const res = world.applyConsequences({
         campaignId,
+        fromAI: true,
         cause: reason,
         effects: [
           {

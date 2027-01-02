@@ -386,6 +386,7 @@ export class WorldManager {
     addCondition?: string;
     removeCondition?: string;
     stance?: CombatStance;
+    fromAI?: boolean;
     tickBleeding?: boolean;
     firstAidRoll?: number;
     healerLevel?: number;
@@ -422,9 +423,21 @@ export class WorldManager {
       if (aid.success) effects.push({ who, what: 'hp', change: 'gain', amount: aid.healed, label: `Primeiros Socorros (+${aid.healed} PV, Sangramento estancado)` });
       else if (effects.length === 0) return { ok: true, updated: char, changed: true, summary: `${char.name}: Primeiros Socorros falhou (CD 15)` };
     }
-    const res = this.applyConsequences({ campaignId: params.campaignId, effects, origin: 'update_character' });
+    const res = this.applyConsequences({ campaignId: params.campaignId, effects, origin: 'update_character', fromAI: params.fromAI });
     const updated = this.findCharacter(params.campaignId, char.name);
     return { ok: res.ok, ...(res.ok ? { updated } : { failed: true }), changed: res.changed, summary: res.ok && !res.changed ? `${char.name}: sem alterações` : res.summary };
+  }
+
+  /** Quem está atacando nesta rodada, por mesa. */
+  private strikers = new Map<string, Set<string>>();
+  /** Uma rodada nova começou: ninguém atacou ainda. */
+  public clearStrikers(campaignId: string): void {
+    this.strikers.delete(campaignId);
+  }
+  /** Este personagem ataca nesta rodada: até a próxima, só o dado do combate pode feri-lo. */
+  public markStriker(campaignId: string, name: string): void {
+    const hero = this.findCharacter(campaignId, name);
+    if (hero) this.strikers.set(campaignId, (this.strikers.get(campaignId) ?? new Set()).add(hero.id));
   }
 
   /**
@@ -434,6 +447,8 @@ export class WorldManager {
   public applyConsequences(params: {
     campaignId: string;
     effects: Effect[];
+    /** Pedido de uma IA, e não de um dado, de uma habilidade ou do anfitrião. */
+    fromAI?: boolean;
     cause?: string;
     /** Nome do pedido que aparece na conferência da narração. */
     origin?: string;
@@ -450,7 +465,14 @@ export class WorldManager {
     const heroes: Effect[] = [];
     const foes: Array<{ token: TacticalToken; effect: Effect }> = [];
     const others: Array<{ npc: NPCEntity; effect: Effect }> = [];
+    // Atacar nunca fere quem ataca, venha o pedido de onde vier. Uma queda é outra coisa.
+    const striking = params.fromAI ? this.strikers.get(campaignId) : undefined;
+    const spared = (e: Effect) => {
+      const hero = striking && e.what === 'hp' && e.change === 'lose' && !e.fallMeters ? findByName(party, e.who) : undefined;
+      return hero?.status === 'found' && striking!.has(hero.entry.id);
+    };
     for (const effect of params.effects) {
+      if (spared(effect)) continue;
       const foe = isHero(effect.who) ? undefined : findByName((map?.tokens ?? []).filter((t) => !t.characterId), effect.who);
       const npc = isHero(effect.who) || foe?.status === 'found' ? undefined : findByName(this.db.listNPCs(campaignId), effect.who);
       if (foe?.status === 'found') foes.push({ token: foe.entry, effect });
@@ -1026,6 +1048,7 @@ export class WorldManager {
     if (attackerToken.hpCurrent <= 0) return refuse(`${attackerToken.name} está fora de combate e não pode atacar.`);
     if (targetToken.hpCurrent <= 0) return refuse(`Alvo "${targetToken.name}" já foi derrotado (0 PV).`);
 
+    if (attackerChar) this.markStriker(params.campaignId, attackerChar.name);
     const foughtIn = this.db.getCombat(params.campaignId)!;
     if (!attackerChar && foughtIn.struckIn?.[attackerToken.id] === foughtIn.round) return refuse(`${attackerToken.name} já atacou nesta rodada.`);
 

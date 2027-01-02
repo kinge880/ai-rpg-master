@@ -80,6 +80,50 @@ const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|n
 /** "coisa" e "pessoa_ou_criatura" são o tipo repetido no lugar do nome: não dizem quem é. */
 const opponent = (r: Record<string, unknown>) => (['coisa', 'pessoa_ou_criatura', 'nada'].includes(str(r.h_opposed)) ? undefined : named(r.h_opposed));
 
+/** Uma pergunta só, para quando o árbitro viu um ataque e não soube dizer contra o quê: sem isto, a porta virava inimigo. */
+export const TARGET_TOOL: AIToolDefinition = {
+  name: 'judge_targets',
+  description: 'Uma entrada para cada golpe.',
+  parameters: {
+    type: 'object',
+    properties: {
+      blows: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            a_character: { type: 'string', description: 'Quem golpeia.' },
+            b_target: { type: 'string', description: 'O que a fala diz que é golpeado, com as palavras dela.' },
+            c_alive: { type: 'string', enum: ['ser_vivo_ou_criatura', 'objeto_ou_construcao'], description: 'Porta, parede, baú, corda e estátua parada são objeto_ou_construcao. Inimigo, ameaça, guarda, fera e fantasma são ser_vivo_ou_criatura.' },
+          },
+          required: ['a_character', 'b_target', 'c_alive'],
+        },
+      },
+    },
+    required: ['blows'],
+  },
+};
+export const buildTargetMessages = (blows: Action[]): AIMessage[] => [
+  { role: 'system', content: `Diga o que cada golpe acerta. Responda chamando ${TARGET_TOOL.name}.` },
+  { role: 'user', content: `GOLPES\n${blows.map((a) => `- ${a.actor}: ${a.text}`).join('\n')}` },
+];
+const entriesOf = (res: AIGenerateResult): Array<Record<string, unknown>> => {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  return Array.isArray(raw) ? raw.filter((r) => r && typeof r === 'object') : [];
+};
+/** Golpes sem tipo de alvo: o árbitro disse "ataca" e, ao mesmo tempo, que nada é golpeado. */
+export const untypedBlows = (res: AIGenerateResult, actions: Action[]): Action[] => {
+  const who = entriesOf(res).filter((r) => r.b_kind === 'ataca' && r.h_opposed_is === 'nada').map((r) => findByName(actions.map((a) => ({ name: a.actor })), str(r.a_character)));
+  return actions.filter((a) => who.some((w) => w.status === 'found' && w.entry.name === a.actor));
+};
+/** Devolve a leitura do árbitro com o tipo que faltava. */
+export function withTargets(res: AIGenerateResult, answer: AIGenerateResult): AIGenerateResult {
+  const blows = answer.toolCalls.find((t) => t.name === TARGET_TOOL.name)?.arguments?.blows;
+  const things = (Array.isArray(blows) ? blows : []).filter((b) => b?.c_alive === 'objeto_ou_construcao').map((b) => ({ name: str(b.a_character) }));
+  const actions = entriesOf(res).map((r) => (r.b_kind === 'ataca' && r.h_opposed_is === 'nada' && findByName(things, str(r.a_character)).status === 'found' ? { ...r, h_opposed_is: 'coisa' } : r));
+  return { ...res, toolCalls: res.toolCalls.map((t) => (t.name === ARBITER_TOOL.name ? { ...t, arguments: { ...t.arguments, actions } } : t)) };
+}
+
 /** O jogador atacou sem dizer quem: o servidor escolhe o inimigo mais próximo. */
 export const ANY_FOE = 'o inimigo mais próximo';
 
@@ -145,7 +189,8 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const canFail = r.k_can_fail === true || r.k_can_fail === 'true';
     return [{
       character: found.entry.name,
-      harm: !bodily ? undefined : (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
+      // Golpear um objeto é um teste: o preço de falhar é do dado, não um ferimento certo.
+      harm: !bodily || (thing && r.b_kind === 'ataca') ? undefined : (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
       fallMeters: bodily && fall >= 3 ? Math.min(60, fall) : undefined,
       goldSpent,
       itemLost,

@@ -20,7 +20,7 @@ beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
 
 /** Uma mesa com IA roteirizada: cada etapa responde o que o teste mandar, inclusive os erros vistos com a IA de verdade. */
-function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => Row; recallMs?: number; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
+function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => Row; recallMs?: number; read?: () => Row; story?: () => string; brief?: () => Row; target?: string; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
   db = new GameDatabase(':memory:');
   const world = new WorldManager(db);
   const ai = new AIOrchestrator(db, world);
@@ -43,6 +43,7 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => 
       const call = (args: Row) => ({ ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] });
       if (req.toolChoice === 'judge_actions' && ai_.judgeMs) await new Promise((r) => setTimeout(r, ai_.judgeMs));
       if (req.toolChoice === 'judge_actions') return ai_.judge ? call({ actions: ai_.judge() }) : base;
+      if (req.toolChoice === 'judge_targets') return ai_.target ? call({ blows: [{ a_character: 'Brida', b_target: '', c_alive: ai_.target }] }) : base;
       if (req.toolChoice === 'read_memories' && ai_.recallMs) await new Promise((r) => setTimeout(r, ai_.recallMs));
       if (req.toolChoice === 'read_memories') return ai_.recall ? call({ speeches: [{ a_character: 'Brida', b_old_thing: '', c_to_remember: '', ...ai_.recall() }] }) : base;
       if (req.toolChoice === 'judge_offers') {
@@ -1902,5 +1903,51 @@ describe('Décima sétima medição na mesa de verdade', () => {
     vi.restoreAllMocks();
     expect(seen.read_memories).toBe(2);
     expect(db.getWorldFacts(t.id).map((f) => f.text)).toEqual(['Brida: Escondo a corda atrás do barril de sal']);
+  });
+});
+
+describe('Décima oitava medição na mesa de verdade', () => {
+  const nothing = { h_opposed: '', h_opposed_is: 'nada' };
+  const opens: Array<Tool | undefined> = [undefined, ['start_combat', { mapTitle: 'Armazém', enemies: [{ name: 'Porta', hp: 14 }] }], ['resolve_attack', { attackerName: 'Brida', targetName: 'Porta' }]];
+
+  it('o árbitro não soube dizer o que é golpeado: a pergunta à parte separa a porta do guarda', async () => {
+    for (const tool of opens) {
+      const t = table({ target: 'objeto_ou_construcao', judge: () => [judged('Brida', 'ataca', { ...nothing, d_harm: 'moderate' })], rules: () => (tool ? [tool] : []) });
+      const { hpCurrent } = t.hero('Brida');
+      for (let i = 0; i < 2; i++) {
+        t.act('Brida', 'Ataco a porta trancada do armazém');
+        await t.turn();
+        await t.ai.backstageDone(t.id);
+        expect(Boolean(db.getCombat(t.id)?.active), `${tool?.[0]} ${i}`).toBe(false);
+      }
+      expect(new Set(t.pending().map((d) => Boolean(d.attack)))).toEqual(new Set([false]));
+      expect(t.hero('Brida').hpCurrent).toBe(hpCurrent);
+      expect(db.listStoryEvents(t.id, 50).filter((e) => e.type === 'narration').every((e) => !/permanece sob tensão/.test(e.content))).toBe(true);
+      db.close();
+    }
+    const t = table({ target: 'ser_vivo_ou_criatura', judge: () => [judged('Brida', 'ataca', nothing)] });
+    t.act('Brida', 'Ataco o guarda do armazém');
+    await t.turn();
+    // "Guarda do armazém" é um guarda só: "do" não é dois.
+    expect(t.foes()).toHaveLength(1);
+    db.close();
+    const two = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'guardas' })] });
+    two.act('Brida', 'Ataco os dois guardas do armazém');
+    await two.turn();
+    expect(two.foes()).toHaveLength(2);
+  });
+
+  it('a espada cravada no inimigo não vira uma segunda espada', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda' })],
+      rules: () => [['apply_consequences', { cause: 'Golpe', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Espada Longa (cravada no guarda)', nature: 'coisa_que_se_guarda' }] }]],
+    });
+    db.saveCharacter(withItem(t.hero('Brida'), { name: 'Espada Longa', type: 'weapon' }));
+    const before = t.hero('Brida').inventory.map((i) => [i.name, i.quantity]);
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 30 }] });
+    t.act('Brida', 'Cravo a espada no guarda');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').inventory.map((i) => [i.name, i.quantity])).toEqual(before);
   });
 });

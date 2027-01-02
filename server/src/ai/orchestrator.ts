@@ -19,7 +19,7 @@ import { isTold, owedFields, owedPrices, readOwed, type PriceShown, readTries, s
 import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, inWords, repeatedSentences, rulesIn, DIRECT_NOW, DIRECT_STORY, withPrices, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
-import { applyPathAnswer, rememberChapter, unwrittenChapter, pathBrief, pathQuestion, pathSchema, sceneHappened } from '../world/storyPath.js';
+import { applyPathAnswer, rememberChapter, unwrittenChapter, pathBrief, pathQuestion, plotInView, promiseDue, pullsBack, pathSchema, sceneHappened } from '../world/storyPath.js';
 import { deniedIn, BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
 import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
@@ -862,7 +862,12 @@ export class AIOrchestrator {
       ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })), decided.tries.filter((t) => heroOf(t.actor)).map((t) => ({ who: heroName(t.actor), text: t.text })))
       : [];
     const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...owedFields(openPrices), ...tryFields(tries) }, tripFields(trips, where.place, this.db.listNPCs(campaignId).filter((n) => n.status !== 'dead').map((n) => n.name).slice(0, 12)));
-    if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
+    /** O próximo lugar da história só aparece para quem ainda segue a história dele. */
+    const aheadFits = () => {
+      const next = nodeAhead(this.db.getWorldMap(campaignId));
+      return !next || plotInView(this.db.getCampaignSecrets(campaignId).narrativePlan)(`${next.name} ${next.description ?? ''}`);
+    };
+    if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_, aheadFits())] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
     let paidBefore: string[] = [];
     let gainedBefore: Array<Record<string, unknown>> = [];
@@ -1967,7 +1972,7 @@ export class AIOrchestrator {
         let still = reached || newcomer || changed || fought() || brief.reveals.some((r) => !toldBefore.has(normalizeText(r))) ? 0 : where.still + 1;
         // Avisado, o Mestre ainda deixou tudo igual, e não há ninguém com quem conversar: o caminho da própria história se abre, e o grupo decide se segue.
         const next = nodeAhead(map);
-        const opens = next && still > 0 && isStalled(where) && stands.here.length === 0 ? [`Uma passagem se abre, e do outro lado está ${next.name}${next.description ? `: ${next.description}` : ''}`, `Uma passagem se abre para ${next.name}`].find((s) => findLeaks(s, secrets, known).length === 0) : undefined;
+        const opens = next && aheadFits() && still > 0 && isStalled(where) && stands.here.length === 0 ? [`Uma passagem se abre, e do outro lado está ${next.name}${next.description ? `: ${next.description}` : ''}`, `Uma passagem se abre para ${next.name}`].find((s) => findLeaks(s, secrets, known).length === 0) : undefined;
         if (opens) {
           brief = { ...brief, beats: [...brief.beats, opens], causes: [...(brief.causes ?? []), 'mundo'], hook: '' };
           this.world.updateWorldMap({ campaignId, addOrUpdateNodes: [{ ...next!, discovered: true }] });
@@ -1983,6 +1988,25 @@ export class AIOrchestrator {
       } else if (audience.mode === 'public' && waitsDice) {
         // O dado segura o passo, mas o caminho que se abriu não se perde.
         this.db.saveWhereabouts(campaignId, { ...where, heading: route.heading });
+      }
+      if (audience.mode === 'public' && roundActions.length > 0 && !this.db.getCombat(campaignId)?.active) {
+        // O grupo largou um caminho: o mundo não o traz de volta por conta própria.
+        const { narrativePlan } = this.db.getCampaignSecrets(campaignId);
+        const ahead = nodeAhead(map);
+        const scene_ = { actions: roundActions.map((e) => e.content), place, names: [...characters.map((c) => c.name), ...this.db.listNPCs(campaignId).map((n) => n.name)], ...(ahead ? { ahead: `${ahead.name} ${ahead.description ?? ''}` } : {}) };
+        const pulls = (text: string) => pullsBack(narrativePlan, text, scene_);
+        const kept = brief.beats.map((text, i) => ({ text, cause: brief!.causes?.[i] ?? '' })).filter((b) => heroOf(b.cause) || !pulls(b.text));
+        const dropped = [...brief.beats.filter((b) => !kept.some((k) => k.text === b)), ...(pulls(brief.hook) ? [brief.hook] : [])];
+        if (dropped.length > 0) {
+          brief = { ...brief, ...(kept.length > 0 ? { beats: kept.map((k) => k.text), causes: kept.map((k) => k.cause) } : {}), ...(pulls(brief.hook) ? { hook: '' } : {}) };
+          trace.steps.push({ stage: 'avaliacao', ms: 0, notes: dropped.map((d) => `Puxava o grupo para o que ele largou: ${d}`) });
+        }
+        // Só um aviso não trazia a promessa de volta. O que está no roteiro, quem escreve conta.
+        const due = waiting.length === 0 ? promiseDue(this.db, campaignId, [...brief.beats, brief.hook, ...brief.npcs.flatMap((n) => [n.reaction, n.says ?? ''])].join(' '), stands.here) : undefined;
+        if (due && findLeaks(due, secrets, known).length === 0) {
+          brief = { ...brief, beats: [...brief.beats, due], causes: [...(brief.causes ?? brief.beats.map(() => '')), 'mundo'] };
+          trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`Promessa esquecida no roteiro: ${due}`] });
+        }
       }
       await recall(MEMORY_GRACE_MS);
       // A lembrança inventada entra no roteiro como acontecimento: só como aviso, quem escreve a confirmava. O que o Mestre escreveu tratando-a como verdade sai.
@@ -2623,13 +2647,17 @@ export class AIOrchestrator {
         // O caminho da história anda com o que o servidor sabe, mesmo que a IA dos bastidores não responda.
         const mode = storyMode ? 'story' : 'rpg';
         const onPath = audience.mode === 'public' && !isPrivateDelivery && this.db.getCampaignById(campaignId)?.phase === 'active';
-        if (onPath && stands()) sceneHappened(this.db, campaignId, { narration: cleanNarration, actions: roundActions.map((e) => e.content) });
-        const question = onPath ? pathQuestion(this.db, campaignId, cleanNarration) : undefined;
+        // O que o provedor recusou nas cenas anteriores se lê agora, no mesmo pedido.
+        const missed = onPath ? this.db.getEventsByIds(campaignId, this.db.getCampaignSecrets(campaignId).narrativePlan.path?.unread ?? []).filter((e) => e.id !== scene.id) : [];
+        const actions = roundActions.map((e) => e.content);
+        const unwritten = [...missed.map((e) => e.content), cleanNarration].join('\n');
+        if (onPath && stands()) sceneHappened(this.db, campaignId, { id: scene.id, narration: cleanNarration, actions });
+        const question = onPath ? pathQuestion(this.db, campaignId, unwritten) : undefined;
         const res = await ask(
           'bastidores',
           {
             model,
-            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, spoken: justSaid.map((n) => n.text), where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId), path: question && pathBrief(this.db, campaignId, question, mode) }),
+            messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, spoken: justSaid.map((n) => n.text), where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId), path: question && pathBrief(this.db, campaignId, question, mode, { actions, missed }) }),
             tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6), question && pathSchema(question), justSaid.length)],
             toolChoice: BACKSTAGE_TOOL_NAME,
             temperature: 0.7,
@@ -2637,14 +2665,14 @@ export class AIOrchestrator {
           30000
         );
         if (!stands()) return;
-        const { news } = parseLedgerNews(res, { narration: cleanNarration, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId), since: (f) => this.db.listStoryEvents(campaignId, 200).filter((e) => e.type === 'narration' && e.visibility === 'public' && e.createdAt > f.createdAt).map((e) => e.content).join('\n'), heroes: this.db.listCharacters(campaignId).map((c) => c.name) });
+        const { news } = parseLedgerNews(res, { narration: unwritten, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId), since: (f) => this.db.listStoryEvents(campaignId, 200).filter((e) => e.type === 'narration' && e.visibility === 'public' && e.createdAt > f.createdAt).map((e) => e.content).join('\n'), heroes: this.db.listCharacters(campaignId).map((c) => c.name) });
         // Quem escreve aqui conhece os segredos, e isto chega às telas: só passa o que a mesa já pode saber.
         const hidden = [...secrets, ...secretsNow()];
         // O que foi pago nesta cena não é dívida, mesmo que o texto ainda fale no preço.
         const paid = toolExecutions.filter((t) => t.committed).flatMap((t) => effectsOf(t.args)).filter((e) => isLoss(e) && e.what === 'gold').map((e) => Number(e.amount));
         const settledNow = (f: { kind: string; text: string }) => f.kind === 'debt' && normalizeText(f.text).split(' ').some((w) => paid.includes(Number(w) || counted(w)));
         // O que o próprio jogador disse à mesa não é segredo para ela, mesmo que o plano já fale disso.
-        const tableKnows = [...known, cleanNarration, ...roundActions.map((e) => e.content)];
+        const tableKnows = [...known, unwritten, ...roundActions.map((e) => e.content)];
         // O que a história desmentiu não fica guardado, nem como fala nem reescrito como fato.
         const denied = [...deniedIn(res)].flatMap((i) => justSaid[i] ?? []);
         if (denied.length > 0) this.db.saveWorldFacts(campaignId, this.db.getWorldFacts(campaignId).filter((f) => !denied.some((d) => d.id === f.id)));
@@ -2691,7 +2719,7 @@ export class AIOrchestrator {
           toolExecutions.push({ toolName: name, args, authorized: !done.failed, executed: !spoiler, committed: !done.failed, output: done.output });
         }
         const told_ = res.toolCalls.find((t) => t.name === BACKSTAGE_TOOL_NAME)?.arguments;
-        const closing = Boolean(question && told_) && applyPathAnswer(this.db, this.world, campaignId, told_!, { question: question!, narration: cleanNarration, results: told(toolExecutions, true), mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 });
+        const closing = Boolean(question && told_) && applyPathAnswer(this.db, this.world, campaignId, told_!, { question: question!, narration: cleanNarration, results: told(toolExecutions, true), actions, mode, isSecret: (text) => findLeaks(text, hidden, [...known, cleanNarration]).length > 0 });
         if (closing) {
           changed = true;
           void this.summarizeChapter(campaignId).catch(() => {});

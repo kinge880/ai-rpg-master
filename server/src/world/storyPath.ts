@@ -1,4 +1,4 @@
-import type { NarrativePlan, PlayMode, StoryChapter, StoryMilestone, StoryPath, StoryStep, StoryStepKind } from '@rpg/shared';
+import type { GameEvent, NarrativePlan, PlayMode, StoryChapter, StoryMilestone, StoryPath, StoryStep, StoryStepKind } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import { closeness, contentStems, contentWords, excerpt } from '../ai/lexicon.js';
 import { isTold } from '../ai/storyWeight.js';
@@ -23,7 +23,10 @@ const NUDGE_AFTER = 4;
 const REPLAN_AFTER = 10;
 /** Cenas seguidas em outro rumo até o capítulo sair da frente do Mestre, e até dar lugar ao que o grupo escolheu. */
 const AWAY_HIDES = 2;
-const AWAY_REPLANS = 4;
+const AWAY_REPLANS = 3;
+/** Cenas perdidas que os bastidores ainda leem depois. */
+const MAX_UNREAD = 4;
+const NO_STEP = 'nenhum';
 /** Cenas até um mistério, consequência ou promessa contar como esquecido. */
 const FORGOTTEN_AFTER = 8;
 /** Cenas em que o lembrete fica, e a pausa até o próximo: sempre presente, viraria o assunto de todas. */
@@ -91,7 +94,7 @@ const threadsNow = (db: GameDatabase, campaignId: string, plan: NarrativePlan): 
 ];
 
 /** Uma cena foi publicada. Conta a cena, marca o que o registro já mostra e anota quais fios ela tocou. */
-export function sceneHappened(db: GameDatabase, campaignId: string, scene: { narration: string; actions: string[] }): void {
+export function sceneHappened(db: GameDatabase, campaignId: string, scene: { id?: string; narration: string; actions: string[] }): void {
   const plan = db.getCampaignSecrets(campaignId).narrativePlan;
   const path = read(db, campaignId);
   // Uma luta pode tomar muitas cenas sem a história estar parada.
@@ -104,30 +107,68 @@ export function sceneHappened(db: GameDatabase, campaignId: string, scene: { nar
     return about.length > 0 && about.filter((w) => told.has(w)).length >= Math.min(2, about.length);
   };
   path.threads = Object.fromEntries(threadsNow(db, campaignId, plan).map((t) => [t, touched(t) ? path.scenes : path.threads[t] ?? path.scenes]));
-  // Até a leitura da cena dizer o contrário, quem não fala de nada do capítulo cuida de outra coisa.
-  if (counts && path.chapter) {
-    const open = openOf(path.chapter);
-    const about = contentStems([path.chapter.goal, ...open.flatMap((m) => [m.change, ...m.steps.map((s) => `${s.target} ${s.text}`)])].join(' '));
-    const does = contentStems(scene.actions.join(' '));
-    path.awayBefore = path.away ?? 0;
-    path.away = [...does].some((w) => about.has(w) && !folk.has(w)) ? 0 : path.awayBefore + 1;
-  }
-  remind(path, [...plan.openMysteries, ...plan.pendingConsequences]);
+  if (scene.id) path.unread = [...(path.unread ?? []), scene.id].slice(-MAX_UNREAD);
+  remind(path, [...plan.openMysteries, ...plan.pendingConsequences], plotInView({ ...plan, path }));
   tickRegistered(db, campaignId, path);
   save(db, campaignId, path);
 }
 
 /** Um fio esquecido por vez. Depois de lembrado, ele vai para o fim da fila: o mais antigo não pode calar os outros. */
-function remind(path: StoryPath, plotted: string[]): void {
+function remind(path: StoryPath, plotted: string[], inView: (text: string) => boolean): void {
   const now = path.reminder;
   if (now && path.scenes - now.since < REMINDER_LASTS && (path.threads[now.text] ?? path.scenes) < now.since) return;
   if (now && now.text in path.threads) path.threads[now.text] = Math.max(path.threads[now.text], now.since);
   if (now && path.scenes - now.since < REMINDER_LASTS + REMINDER_GAP) return;
   path.reminder = undefined;
   // Em outro rumo, só volta o que o próprio grupo prometeu: mistério do enredo o puxaria de volta.
-  const due = Object.entries(path.threads).filter(([text, last]) => path.scenes - last >= FORGOTTEN_AFTER && ((path.away ?? 0) < AWAY_HIDES || !plotted.includes(text)));
+  const due = Object.entries(path.threads).filter(([text, last]) => path.scenes - last >= FORGOTTEN_AFTER && (!plotted.includes(text) || inView(text)));
   const [text] = due.sort((a, b) => Number(plotted.includes(a[0])) - Number(plotted.includes(b[0])) || a[1] - b[1])[0] ?? [];
   if (text) path.reminder = { text, since: path.scenes };
+}
+
+const chapterText = (c: StoryChapter): string => [c.title, c.goal, ...c.milestones.flatMap((m) => [m.change, ...m.steps.map((s) => `${s.target} ${s.text}`)])].join(' ');
+const stepText = (c: StoryChapter, a: { milestone: string; step?: string; text: string }): string => `${a.text} ${c.milestones.find((m) => m.id === a.milestone)?.steps.find((s) => s.id === a.step)?.target ?? ''}`;
+const isAway = (path: StoryPath | undefined): boolean => (path?.away ?? 0) >= AWAY_HIDES;
+
+/**
+ * O que do enredo o Mestre vê. Um mistério, uma missão ou um lugar à vista puxa a cena para si: depois que o grupo larga um
+ * capítulo, só fica o que combina com o que ele faz agora.
+ */
+export function plotInView(plan: NarrativePlan): (text: string) => boolean {
+  const path = plan.path;
+  if (isAway(path)) return () => false;
+  if (!path?.shelved) return () => true;
+  const now = path.chapter ? contentStems(chapterText(path.chapter)) : new Set<string>();
+  const before = contentStems(path.shelved);
+  return (text) => {
+    const words = [...contentStems(text)];
+    const fits = words.filter((w) => now.has(w)).length;
+    return fits > 0 && fits >= words.filter((w) => before.has(w)).length;
+  };
+}
+
+/** Um acontecimento do mundo que traz de volta o que o grupo largou, sem que ninguém tenha falado disso. */
+export function pullsBack(plan: NarrativePlan, text: string, scene: { actions: string[]; place: string; names: string[]; ahead?: string }): boolean {
+  const path = plan.path;
+  const left = isAway(path) && path?.chapter ? chapterText(path.chapter) : path?.shelved;
+  if (!left) return false;
+  const inView = plotInView(plan);
+  const danger = plan.approachingDanger;
+  const plot = [...plan.openMysteries, ...plan.pendingConsequences, ...(danger ? [`${danger.title} ${danger.description}`] : []), ...(scene.ahead ? [scene.ahead] : [])].filter((t) => !inView(t));
+  const fine = contentStems([...scene.actions, scene.place, ...scene.names, ...(path?.chapter && !isAway(path) ? [chapterText(path.chapter)] : [])].join(' '));
+  const back = contentStems([left, ...plot].join(' '));
+  return [...contentStems(text)].filter((w) => back.has(w) && !fine.has(w)).length >= 2;
+}
+
+/** A promessa esquecida que o Mestre viu por uma cena e não trouxe: entra no roteiro, por quem a ouviu ou pelo que está à vista. */
+export function promiseDue(db: GameDatabase, campaignId: string, script: string, here: string[]): string | undefined {
+  const path = read(db, campaignId);
+  const r = path.reminder;
+  if (!r || path.scenes - r.since < REMINDER_LASTS - 1 || path.scenes - r.since >= REMINDER_LASTS || (path.threads[r.text] ?? 0) >= r.since) return undefined;
+  const fact = factsFor(db.getWorldFacts(campaignId)).find((f) => f.kind === 'promise' && f.status === 'open' && f.text === r.text);
+  if (!fact || closeness(fact.text, script) > 1) return undefined;
+  const who = fact.people.find((p) => here.some((h) => normalizeText(h) === normalizeText(p)));
+  return who ? `${who} cobra, em voz alta: ${fact.text}` : `Uma coisa no lugar onde estão, ou alguém de passagem, traz o assunto de volta: ${fact.text}`;
 }
 
 const leftBehind = (path: StoryPath): boolean => (path.away ?? 0) >= AWAY_REPLANS || path.scenes - path.lastStep >= REPLAN_AFTER;
@@ -159,7 +200,7 @@ export function pathSchema(q: PathQuestion): Record<string, unknown> {
   return {
     ...(numbers.length
       ? {
-          b_course: { type: 'string', enum: ['segue_o_capitulo', 'cuida_de_outra_coisa'], description: 'O que o grupo escolheu fazer nesta cena, pelas ações dos jogadores.' },
+          b_serves: { type: 'string', enum: [NO_STEP, ...numbers.map(String)], description: `A qual item do CAMINHO DA HISTÓRIA serve o que os jogadores fizeram, pelas ações deles e não pelo que o mundo mostrou. ${NO_STEP}: cuidam de outro assunto, mesmo que no mesmo lugar ou com as mesmas pessoas.` },
           b_steps: {
             type: 'array',
             description: `Uma entrada para cada item do CAMINHO DA HISTÓRIA: ${numbers.join(', ')}.`,
@@ -181,6 +222,7 @@ export function pathSchema(q: PathQuestion): Record<string, unknown> {
             type: 'object',
             description: 'O próximo capítulo, a partir do que o grupo está fazendo e quer agora. Usa as missões, os mistérios e as consequências abertas que combinam com isso.',
             properties: {
+              a_doing: { type: 'string', description: 'O que os jogadores escolheram fazer por último, em uma frase. O capítulo inteiro trata disto, e não do que eles deixaram.' },
               title: { type: 'string', description: 'De 2 a 6 palavras. Os jogadores leem: não conta segredo.' },
               goal: { type: 'string', description: 'O que o grupo tenta conseguir neste capítulo, em uma frase.' },
               milestones: {
@@ -209,7 +251,7 @@ export function pathSchema(q: PathQuestion): Record<string, unknown> {
                 },
               },
             },
-            required: ['title', 'goal', 'milestones'],
+            required: ['a_doing', 'title', 'goal', 'milestones'],
           },
         }
       : {}),
@@ -217,9 +259,11 @@ export function pathSchema(q: PathQuestion): Record<string, unknown> {
 }
 
 /** O que a IA lê antes de responder a essas perguntas. */
-export function pathBrief(db: GameDatabase, campaignId: string, q: PathQuestion, mode: PlayMode): string[] {
+export function pathBrief(db: GameDatabase, campaignId: string, q: PathQuestion, mode: PlayMode, scene: { actions: string[]; missed: GameEvent[] } = { actions: [], missed: [] }): string[] {
   const path = read(db, campaignId);
   return [
+    ...(scene.missed.length ? [`CENAS ANTERIORES AINDA NÃO ANOTADAS. Tudo abaixo vale também para elas, e a prova pode vir daqui:\n${scene.missed.map((e) => `- ${e.content.replace(/\s+/g, ' ').slice(0, 900)}`).join('\n')}`] : []),
+    ...(scene.actions.length ? [`O QUE OS JOGADORES FIZERAM NESTA CENA:\n${scene.actions.map((a) => `- ${a}`).join('\n')}`] : []),
     ...(q.asked.length ? [`CAMINHO DA HISTÓRIA, a conferir em b_steps:\n${q.asked.map((a, i) => `${i + 1}. ${a.text}`).join('\n')}`] : []),
     ...(q.plan
       ? [
@@ -290,7 +334,7 @@ export function applyPathAnswer(
   world: WorldManager,
   campaignId: string,
   answer: Record<string, unknown>,
-  scene: { question: PathQuestion; narration: string; /** O que o servidor registrou nesta cena. */ results?: string[]; mode: PlayMode; isSecret: (text: string) => boolean }
+  scene: { question: PathQuestion; narration: string; /** O que o servidor registrou nesta cena. */ results?: string[]; actions?: string[]; mode: PlayMode; isSecret: (text: string) => boolean }
 ): boolean {
   const path = read(db, campaignId);
   // Os acertos da ficha e do mapa chegaram com esta mesma resposta.
@@ -298,8 +342,13 @@ export function applyPathAnswer(
   const chapter = path.chapter;
   let closed = false;
   if (chapter) {
-    if (answer.b_course === 'segue_o_capitulo') path.away = 0;
-    if (answer.b_course === 'cuida_de_outra_coisa') path.away = (path.awayBefore ?? 0) + 1;
+    const served = scene.question.asked[Number(answer.b_serves) - 1];
+    const away = path.away ?? 0;
+    if (!inFight(db, campaignId) && scene.actions?.length) {
+      if (answer.b_serves === NO_STEP) path.away = away + 1;
+      // A fala e o passo tratam da mesma coisa: voltaram. Só a palavra da IA aproxima, mas não apaga o afastamento.
+      else if (served) path.away = scene.actions.some((a) => closeness(stepText(chapter, served), a) > 0) ? 0 : Math.max(0, away - 1);
+    }
     // Vale desde o fim do capítulo anterior: a cena em que este nasceu já pode ter dado um passo dele.
     // No modo história, o trecho que o jogador conta também já aconteceu.
     const from = path.past.at(-1)?.endedAt ?? '';
@@ -333,13 +382,16 @@ export function applyPathAnswer(
     }
     closed = openOf(chapter).length === 0 && !inFight(db, campaignId);
   }
+  path.unread = [];
   const next = scene.question.plan ? readChapter(db, campaignId, answer.c_chapter, path, scene.isSecret) : undefined;
   const leaving = Boolean(path.chapter && next && leftBehind(path));
+  if (leaving) path.shelved = chapterText(path.chapter!);
+  else if (closed) path.shelved = undefined;
   if (closed || leaving) closeChapter(db, world, campaignId, path, scene.mode);
   if (next && !path.chapter) {
     path.chapter = { ...next, number: (path.past.at(-1)?.number ?? 0) + 1 };
     path.lastStep = path.scenes;
-    path.away = path.awayBefore = 0;
+    path.away = 0;
   }
   save(db, campaignId, path);
   return closed || leaving;
@@ -352,7 +404,7 @@ export function pathLines(plan: NarrativePlan, fighting: boolean): string[] {
   const lines: string[] = [];
   const away = path.away ?? 0;
   // Um objetivo à vista puxa a cena para ele. Quem mudou de rumo encontra o mundo de onde está.
-  if (path.chapter && away >= AWAY_HIDES) lines.push('O grupo escolheu outro rumo, e a história é o que ele faz agora. Os lugares e as pessoas que ele deixou ficam onde estão.');
+  if (isAway(path)) lines.push('O grupo escolheu outro rumo, e a história é o que ele faz agora. Os lugares e as pessoas que ele deixou ficam onde estão.');
   else if (path.chapter) {
     const [now, then] = openOf(path.chapter);
     const left = now?.steps.filter((s) => s.status === 'open').map((s) => s.text) ?? [];

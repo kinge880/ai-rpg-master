@@ -760,6 +760,7 @@ export class GameDatabase {
         pendingConsequences: parsedPlan.pendingConsequences || [],
         openMysteries: parsedPlan.openMysteries || [],
         discoveredClues: parsedPlan.discoveredClues || [],
+        ...(parsedPlan.path ? { path: parsedPlan.path } : {}),
       },
     };
   }

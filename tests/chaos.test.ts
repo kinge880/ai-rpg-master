@@ -80,7 +80,8 @@ for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
       return { text: pick(['A ponte range sob os pés de vocês. O vento sopra frio entre as tábuas soltas. O que vocês fazem?', 'O goblin recua e rosna, com a lâmina erguida. A névoa cobre o rio. O que vocês fazem?']), toolCalls, inputTokens: 1, outputTokens: 1 };
     };
     vi.spyOn(app.ai, 'resolveProvider').mockReturnValue({ provider: { name: 'caos', generate }, providerName: 'mock' } as never);
-    const id = app.db.createCampaign({ title: 'Caos', playMode: seed % 4 === 0 ? 'story' : 'rpg' }).id;
+    const id = app.db.createCampaign({ title: 'Caos' }).id;
+    app.db.updateCampaignMeta(id, { playMode: seed % 4 === 0 ? 'story' : 'rpg' });
     app.db.updateCampaignMeta(id, { phase: 'active' });
     await app.fastify.listen({ port: 0, host: '127.0.0.1' });
     const base = `http://127.0.0.1:${(app.fastify.server.address() as AddressInfo).port}`;

@@ -108,6 +108,8 @@ export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]
   return { place, trail: (moved ? [...w.trail.filter((p) => !same(p, place)), w.place] : w.trail).filter(Boolean).slice(-MAX_PLACES), here, with: follows.filter((n) => !gone(n)), away, still: w.still };
 }
 
+/** O mesmo lugar, com ou sem artigo e título de cena. */
+export const samePlace = same;
 /** O lugar do mapa que tem este nome. */
 export const nodeAt = (map: WorldMapState, place: string) => map.nodes.find((n) => same(n.name, place));
 /** O próximo lugar da história que o grupo ainda não viu. */

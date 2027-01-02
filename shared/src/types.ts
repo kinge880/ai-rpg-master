@@ -41,6 +41,8 @@ export interface Effect {
   ability?: Partial<Ability>;
   /** O que `who` perde vai para esta ficha. */
   to?: string;
+  /** Em dano: quem golpeou, ou "ambiente". */
+  by?: string;
   /** Queda: a regra do jogo dá um dado a cada 3 metros. */
   fallMeters?: number;
   /** Passou no teste de reação: metade do dano. */

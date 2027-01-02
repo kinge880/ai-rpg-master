@@ -53,13 +53,20 @@ export type NameLookup<T> = { status: 'found'; entry: T } | { status: 'ambiguous
  * Resolve um nome citado pelo Mestre para uma entrada real: ignora acentos e maiúsculas; o nome exato vence;
  * nome parcial só vale por palavras inteiras e quando corresponde a uma única entrada.
  */
+/** Cada palavra no singular, para comparar nomes já sem acento. */
+const singular = (text: string): string =>
+  text.split(' ').map((w) => (w.length < 4 ? w : w.replace(/[oa]es$/, 'ao').replace(/ns$/, 'm').replace(/s$/, ''))).join(' ');
+
 export function findByName<T extends { name: string }>(entries: T[], query: string): NameLookup<T> {
   const target = normalizeText(query);
   if (!target) return { status: 'missing' };
   const exact = entries.find((e) => normalizeText(e.name) === target);
   if (exact) return { status: 'found', entry: exact };
   if (target.length < 3) return { status: 'missing' };
-  const partial = entries.filter((e) => ` ${normalizeText(e.name)} `.includes(` ${target} `));
+  const has = (fit: (s: string) => string) => entries.filter((e) => ` ${fit(normalizeText(e.name))} `.includes(` ${fit(target)} `));
+  const written = has((s) => s);
+  // "Adaga" também acha "Adagas Gêmeas", e "poções" acha "Poção de Cura".
+  const partial = written.length > 0 ? written : has(singular);
   if (partial.length === 1) return { status: 'found', entry: partial[0] };
   return partial.length > 1 ? { status: 'ambiguous', options: partial } : { status: 'missing' };
 }

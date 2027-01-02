@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AIOrchestrator } from '../server/src/ai/orchestrator.js';
+import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
+import { GameDatabase } from '../server/src/db/database.js';
+import { createCharacterFromInput } from '../server/src/engine/rules.js';
+import { WorldManager } from '../server/src/world/worldManager.js';
+
+type Tool = [string, Record<string, unknown>];
+type Row = Record<string, unknown>;
+let db: GameDatabase;
+beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
+afterEach(() => (vi.restoreAllMocks(), db.close()));
+
+/** Uma mesa com IA roteirizada: cada etapa responde o que o teste mandar, inclusive os erros vistos com a IA de verdade. */
+function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Row; story?: () => string; brief?: () => Row }) {
+  db = new GameDatabase(':memory:');
+  const world = new WorldManager(db);
+  const ai = new AIOrchestrator(db, world);
+  const id = db.createCampaign({ title: 'Farol' }).id;
+  world.advancePhase(id, 'active');
+  db.updateAIConfig({ voiceProvider: 'off', imageProvider: 'off', showSuggestedActions: false, defaultProvider: 'teste' as never });
+  world.updateNarrativePlan(id, { worldBible: 'O faroleiro Anselmo afundou o navio por ordem da guilda.' });
+  const players: Record<string, string> = {};
+  for (const name of ['Brida', 'Teodoro']) {
+    const p = db.joinPlayer(id, `J-${name}`);
+    players[name] = p.id;
+    db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: p.id, name, archetypeId: 'vanguard', race: 'Humano' }));
+  }
+  const told: string[] = [];
+  ai.registerCustomProvider('teste', {
+    name: 'teste',
+    async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
+      const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
+      const call = (args: Row) => ({ ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] });
+      if (req.toolChoice === 'judge_actions') return ai_.judge ? call({ actions: ai_.judge() }) : base;
+      if (req.toolChoice === 'direct_scene') return call({ a_rules: (ai_.rules?.() ?? []).map(([tool, args]) => ({ tool, args })), beats: [{ cause: 'mundo', text: 'A areia range.' }], hook: 'A luta segue.', ...ai_.brief?.() });
+      if (req.toolChoice === 'report_narrated_changes') return call({ changes: [], actors: [], rolls: [], early: [], untold: [], ...ai_.read?.() });
+      if (req.toolChoice) return call({});
+      if (!req.messages[0].content.startsWith('Você é o NARRADOR')) return { ...base, text: '[]' };
+      told.push(req.messages.at(-1)!.content);
+      return { ...base, text: ai_.story?.() ?? 'A areia range sob as botas de Brida e Teodoro, e o vento apaga a lanterna.' };
+    },
+  });
+  const hero = (name: string) => world.findCharacter(id, name)!;
+  const act = (who: string, content: string) => db.addEvent({ campaignId: id, type: 'player_action', visibility: 'public', actorName: who, targetPlayerId: undefined, content });
+  return { id, ai, world, hero, act, players, told, pending: () => db.listPendingDiceRequests(id).filter((r) => !r.resolved), foes: () => db.getTacticalMap(id)!.tokens.filter((t) => !t.characterId), turn: () => ai.runGMTurn(id) };
+}
+const judged = (who: string, b_kind: string, extra: Row = {}): Row => ({ a_character: who, b_kind, c_body: '', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: '', k_can_fail: true, ...extra });
+const wound = (character: string, hitBy: string, evidence: string): Row => ({ a_status: 'concluido', b_nature: 'numero_da_ficha', c_wound: 'ferimento_novo', d_hit_by: hitBy, kind: 'damage', character, severity: 'severe', evidence });
+
+describe('Luta completa', () => {
+  it('do primeiro golpe à vitória, cada um só perde a vida que o combate tirou', async () => {
+    for (let game = 0; game < 12; game++) {
+      const striking = { hero: 'Brida', foe: 'Guarda A', enemies: false };
+      const text = () => (striking.enemies ? `O ${striking.foe} acerta ${striking.hero} no ombro.` : `${striking.hero} crava a lâmina na coxa do ${striking.foe}.`);
+      const t = table({
+        // O Mestre repete o mesmo golpe por outro caminho, e a conferência troca quem bateu por quem apanhou.
+        rules: () => {
+          const { hero, foe, enemies } = striking;
+          return enemies
+            ? [['apply_consequences', { cause: `${foe} ataca ${hero} e acerta`, effects: [{ who: hero, what: 'hp', change: 'lose', amount: 4, by: foe }] }], ['resolve_attack', { attackerName: foe, targetName: hero }]]
+            : [['apply_consequences', { cause: 'Brida e Teodoro ferem o guarda', effects: ['Brida', 'Teodoro'].map((who) => ({ who, what: 'hp', change: 'lose', amount: 5 })) }]];
+        },
+        story: text,
+        read: () => ({ changes: [wound(striking.hero, striking.enemies ? striking.foe : striking.hero, text())] }),
+      });
+      t.world.startCombat({ campaignId: t.id, mapTitle: 'Praia', enemies: [{ name: 'Guarda A', hp: 12, defense: 8 }, { name: 'Guarda B', hp: 12, defense: 8 }] });
+      const start = Object.fromEntries(['Brida', 'Teodoro'].map((n) => [n, t.hero(n).hpCurrent]));
+      const taken: Record<string, number> = { Brida: 0, Teodoro: 0 };
+      const resolve = t.world.resolveCombatAttack.bind(t.world);
+      const blows: string[] = [];
+      vi.spyOn(t.world, 'resolveCombatAttack').mockImplementation((p) => {
+        const res = resolve(p);
+        if (res.ok) blows.push(p.attackerName);
+        if (res.hit && p.targetName in taken) taken[p.targetName] += res.damage ?? 0;
+        return res;
+      });
+      for (let i = 0; i < 80 && db.getCombat(t.id)?.active; i++) {
+        const fight = db.getCombat(t.id)!;
+        const now = fight.initiativeOrder[fight.currentTurnIndex];
+        const up = t.foes().filter((f) => f.hpCurrent > 0);
+        blows.length = 0;
+        striking.enemies = now.kind === 'enemy';
+        if (striking.enemies) Object.assign(striking, { foe: now.name, hero: ['Brida', 'Teodoro'].find((n) => t.hero(n).hpCurrent > 0)! });
+        else {
+          Object.assign(striking, { hero: now.name, foe: up[0].name });
+          t.world.resolveCombatAttack({ campaignId: t.id, attackerName: now.name, targetName: up[0].name });
+        }
+        await t.turn();
+        expect(blows.filter((b) => b === now.name).length, 'um golpe por vez').toBeLessThanOrEqual(1);
+        for (const n of ['Brida', 'Teodoro']) {
+          // Sangramento de quem caiu é regra à parte; aqui todos continuam de pé ou a luta acaba.
+          if (t.hero(n).hpCurrent > 0) expect(t.hero(n).hpCurrent, `${n} na rodada ${fight.round}`).toBe(start[n] - taken[n]);
+        }
+        if (db.getCombat(t.id)?.active) t.world.nextCombatTurn(t.id);
+      }
+      expect(db.getCombat(t.id)?.active ?? false).toBe(false);
+      const end = db.listStoryEvents(t.id, 400).filter((e) => e.metadata?.card === 'fight');
+      expect(end).toHaveLength(1);
+      if (/Vitória/.test(end[0].content)) expect(t.foes().every((f) => f.hpCurrent <= 0)).toBe(true);
+      await t.turn();
+      if (game < 11) db.close();
+    }
+  });
+
+  it('o ataque que abre a luta pede um dado só, e acertar fere o inimigo', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'ataca', { h_opposed: 'Guarda', d_harm: 'moderate' })],
+      rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Golpear o guarda', dc: 13 }]],
+    });
+    const life = t.hero('Brida').hpCurrent;
+    t.act('Brida', 'Golpeio o guarda com a espada');
+    await t.turn();
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].attack?.targetName).toBe('Guarda');
+    const { result } = t.world.executePlayerRoll({ campaignId: t.id, playerId: t.players.Brida, requestId: t.pending()[0].id });
+    const [foe] = t.foes();
+    if (result.degree === 'success' || result.degree === 'critical_success') expect(foe.hpCurrent).toBeLessThan(foe.hpMax);
+    await t.turn();
+    expect(t.pending()).toHaveLength(0);
+    expect(t.hero('Brida').hpCurrent).toBe(life);
+  });
+
+  it('o lugar ainda fere no meio da luta, e quem está de pé é dito ao narrador', async () => {
+    const t = table({ rules: () => [['apply_consequences', { cause: 'A escada cede', effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 3, by: 'ambiente' }] }]] });
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Praia', enemies: [{ name: 'Guarda', hp: 12, defense: 8 }] });
+    const life = t.hero('Brida').hpCurrent;
+    await t.turn();
+    expect(t.hero('Brida').hpCurrent).toBe(life - 3);
+    expect(t.told.at(-1)).toContain('Guarda está de pé');
+  });
+});
+
+describe('Cada coisa vale uma vez', () => {
+  it('a falha do dado já feriu: o Mestre não fere de novo', async () => {
+    const t = table({ rules: () => [['apply_consequences', { cause: 'O vidro corta', effects: [{ who: 'Brida', what: 'hp', change: 'lose', intensity: 'minor', by: 'ambiente' }, { who: 'Brida', what: 'item', change: 'gain', name: 'Caco de espelho', nature: 'coisa_que_se_guarda' }] }]] });
+    t.world.applyConsequences({ campaignId: t.id, cause: 'Falha', effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 2 }] });
+    const life = t.hero('Brida').hpCurrent;
+    await t.turn();
+    expect(t.hero('Brida').hpCurrent).toBe(life);
+    expect(t.hero('Brida').inventory.map((i) => i.name)).toContain('Caco de espelho');
+  });
+
+  it('o jogador diz quanto paga, e é isso que sai, cena após cena', async () => {
+    let asks = 5;
+    const pay = (amount: number): Tool => ['apply_consequences', { cause: 'Pagamento', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount }] }];
+    const t = table({
+      judge: () => [judged('Brida', 'faz', { f_gold_spent: 5, k_can_fail: false })],
+      rules: () => (asks === 5 ? [pay(5), pay(5)] : [pay(10)]),
+      story: () => 'Brida deixa as moedas na mão de Iracema, e o vento leva a resposta.',
+      read: () => ({ changes: [{ a_status: 'concluido', b_nature: 'numero_da_ficha', c_wound: 'nenhum_ferimento', kind: 'gold_spend', character: 'Brida', amount: 5, evidence: 'Brida deixa as moedas na mão de Iracema' }] }),
+    });
+    const gold = t.hero('Brida').gold;
+    t.act('Brida', 'Dou cinco moedas a Iracema');
+    await t.turn();
+    expect(t.hero('Brida').gold).toBe(gold - 5);
+    asks = 10;
+    t.act('Brida', 'Dou mais cinco moedas a Iracema');
+    await t.turn();
+    expect(t.hero('Brida').gold).toBe(gold - 10);
+  });
+
+  it('pagamento recusado em cena volta para quem pagou', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'faz', { f_gold_spent: 5, k_can_fail: false })],
+      story: () => 'Anselmo empurra as moedas de volta para Brida e vira o rosto para o mar.',
+      read: () => ({ undone: [{ number: 1, evidence: 'Anselmo empurra as moedas de volta' }] }),
+    });
+    const gold = t.hero('Brida').gold;
+    t.act('Brida', 'Dou cinco moedas a Anselmo');
+    await t.turn();
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+});
+
+describe('Itens que trocam de mãos', () => {
+  const potion = (t: ReturnType<typeof table>, who: string) => t.hero(who).inventory.filter((i) => /Poção/.test(i.name)).reduce((n, i) => n + i.quantity, 0);
+  const give = async (effect: Row | undefined, read?: Row) => {
+    const t = table({ rules: () => (effect ? [['apply_consequences', { cause: 'Entrega', effects: [effect] }]] : []), story: () => 'Brida passa a poção para Teodoro sem dizer nada, e ele a guarda no cinto.', read: () => read ?? {} });
+    db.saveCharacter({ ...t.hero('Teodoro'), inventory: t.hero('Teodoro').inventory.filter((i) => !/Poção/.test(i.name)) });
+    const had = potion(t, 'Brida');
+    expect(had).toBeGreaterThan(0);
+    t.act('Brida', 'Dou minha poção a Teodoro');
+    await t.turn();
+    expect([potion(t, 'Brida'), potion(t, 'Teodoro')]).toEqual([had - 1, 1]);
+  };
+  it('a poção chega ao colega, seja qual for o jeito de pedir', async () => {
+    await give({ who: 'Brida', what: 'item', change: 'lose', name: 'Poção', to: 'Teodoro' });
+    db.close();
+    await give({ who: 'Teodoro', what: 'item', change: 'lose', name: 'Poção', to: 'Teodoro' });
+    db.close();
+    await give(undefined, { changes: [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', c_wound: 'nenhum_ferimento', kind: 'give', character: 'Brida', item: 'poção', evidence: 'Brida passa a poção para Teodoro' }] });
+  });
+
+  it('jogar fora a adaga tira as Adagas Gêmeas, sem dado e sem luta', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { g_item_lost: 'adaga', k_can_fail: false })], rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Arremessar', dc: 13 }]] });
+    t.world.applyConsequences({ campaignId: t.id, effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Adagas Gêmeas' }] });
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'O mar bate nas pedras.' });
+    t.act('Brida', 'Jogo minha adaga no mar');
+    await t.turn();
+    expect(t.hero('Brida').inventory.map((i) => i.name)).not.toContain('Adagas Gêmeas');
+    expect(t.pending()).toHaveLength(0);
+    expect(db.getCombat(t.id)?.active ?? false).toBe(false);
+  });
+});
+
+it('o que qualquer pessoa consegue não pede dado, e a cena conta como feito', async () => {
+  const t = table({ judge: () => [judged('Teodoro', 'faz', { k_can_fail: false })], rules: () => [['request_roll', { targetCharacterName: 'Teodoro', reason: 'Ficar pronto', dc: 13 }]] });
+  t.act('Teodoro', 'Fico pronto ao lado de Brida');
+  await t.turn();
+  expect(t.pending()).toHaveLength(0);
+  expect(t.told.at(-1)).toContain('Teodoro consegue, sem dificuldade');
+});
+
+it('instrução ao narrador não aparece na cena', async () => {
+  const t = table({ rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Forçar a porta', dc: 13 }]], story: () => 'Brida firma o ombro contra a madeira úmida da porta. O leitor ainda não sabe se dará certo. A maresia entra pelas frestas.' });
+  t.act('Brida', 'Forço a porta');
+  const { narrationEvent } = await t.turn();
+  expect(narrationEvent!.content).toBe('Brida firma o ombro contra a madeira úmida da porta. A maresia entra pelas frestas.');
+});
+
+it('procurar pistas e segurar alguém continuam no dado, mesmo que o árbitro ache fácil', async () => {
+  for (const [kind, text] of [['procura', 'Examino o píer atrás de pegadas'], ['faz', 'Seguro Iracema pelo braço']]) {
+    const t = table({ judge: () => [judged('Brida', kind, { k_can_fail: false })], rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Tentar', dc: 13 }]] });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Iracema', role: 'faroleira', publicSummary: 'Mulher de capa azul.' });
+    t.act('Brida', text);
+    await t.turn();
+    expect(t.pending(), text).toHaveLength(1);
+    db.close();
+  }
+  db = new GameDatabase(':memory:');
+});

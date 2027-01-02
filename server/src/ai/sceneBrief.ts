@@ -226,8 +226,11 @@ export function sanitizeBrief(brief: SceneBrief, secrets: Secret[], known: strin
 }
 
 /** Só fica a revelação de quem fez por merecer: o Mestre às vezes entrega o segredo a quem só estava por perto. */
-export function keepEarned(brief: SceneBrief, earned: (finder: string, secret: string) => boolean): SceneBrief {
-  const kept = brief.reveals.map((secret, i) => ({ secret, by: brief.finders?.[i] ?? '' })).filter((r) => earned(r.by, r.secret));
+export function keepEarned(brief: SceneBrief, earned: (finder: string, secret: string) => boolean, secrets: Secret[] = [], sought: (finder: string) => boolean = () => false): SceneBrief {
+  // A resposta que alguém buscou às vezes vem na cena, e não em reveals: sem isto ele pagaria por nada.
+  const said = [...brief.beats.map((text, i) => ({ text, by: brief.causes?.[i] ?? '' })), ...brief.npcs.map((n) => ({ text: n.says ?? '', by: n.cause ?? '' }))];
+  const answers = said.filter((s) => s.by && sought(s.by)).flatMap((s) => findLeaks(s.text, secrets).map((l) => ({ secret: l.secret.text, by: s.by })));
+  const kept = [...brief.reveals.map((secret, i) => ({ secret, by: brief.finders?.[i] ?? '' })).filter((r) => earned(r.by, r.secret)), ...answers.slice(0, 1)];
   return { ...brief, reveals: kept.map((r) => r.secret), finders: kept.map((r) => r.by) };
 }
 
@@ -286,6 +289,9 @@ export function repeatedSentences(narration: string, before: string[]): string[]
   });
 }
 
+/** Instruções que só o narrador deve ler. Se uma delas volta no texto, a frase sai como qualquer repetição. */
+export const instructionsIn = (script: string): string[] => script.split('\n').filter((line) => !/^(?:- |Termine em: )/.test(line));
+
 /** O roteiro em linguagem de narrador. `waiting`: quem ainda vai rolar e o que tentou. */
 export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = [], rolled = false): string {
   const pace = { rapido: 'Ritmo rápido: frases curtas, de 50 a 80 palavras.', normal: 'Ritmo normal: de 70 a 120 palavras.', lento: 'Ritmo lento, de 90 a 150 palavras: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
@@ -305,7 +311,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
-      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nEscreva só o instante ANTES disso: a distância, o preparo, o que está em volta. O golpe não chega, a mão não alcança, a resposta não vem: nada toca, cede, acerta nem muda de lugar. Pare aí.`]
+      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina com o gesto apenas começado, no ambiente e na tensão em volta. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]
       : []),
     waiting.length ? 'Cena curta: de 30 a 50 palavras.' : pace,
     ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),

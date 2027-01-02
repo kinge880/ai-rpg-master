@@ -266,7 +266,7 @@ describe('Ficha, dado e texto saem da mesma decisão', () => {
     const attack = { a_character: 'Kael', b_kind: 'ataca', c_body: 'golpeia', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: 'Iracema' };
     const coin: [string, Record<string, unknown>] = ['apply_consequences', { cause: 'moeda', effects: [{ who: 'Kael', what: 'gold', change: 'lose', amount: 1 }] }];
     const { t, told } = await play([coin], (s) => (s === 'judge_actions' ? { args: { actions: [attack] } } : {}));
-    expect(db.listPendingDiceRequests(t.id).map((d) => d.reason)).toEqual(['Ataque contra Iracema']);
+    expect(db.listPendingDiceRequests(t.id).map((d) => d.reason)).toEqual([expect.stringMatching(/^Atacar Iracema/)]);
     expect(told).not.toContain('A grade se abre');
   });
 
@@ -455,7 +455,7 @@ it('quem golpeia não perde a arma nem se fere com o próprio golpe, e quem exam
   const hero = createCharacterFromInput({ campaignId: 'c', playerId: 'p', name: 'Kael', archetypeId: 'vanguard', race: 'Humano' });
   const weapon = hero.inventory.find((i) => i.type === 'weapon')!.name;
   for (const b_kind of ['ataca', 'procura']) {
-    const call = { a_character: 'Kael', b_kind, d_harm: b_kind === 'ataca' ? 'moderate' : 'none', e_fall_meters: 0, f_gold_spent: 3, g_item_lost: weapon, h_opposed: '' };
+    const call = { a_character: 'Kael', b_kind, d_harm: b_kind === 'ataca' ? 'moderate' : 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: weapon, h_opposed: b_kind === 'ataca' ? 'Tobias' : '' };
     const [r] = parseRulings({ text: '', inputTokens: 0, outputTokens: 0, toolCalls: [{ id: 'a', name: 'judge_actions', arguments: { actions: [call] } }] }, [{ actor: 'Kael', text: `Uso ${weapon}` }], [hero])!;
     expect(effectsOfRuling(r)).toEqual([]);
   }

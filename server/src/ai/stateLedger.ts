@@ -16,12 +16,12 @@ import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 export const LEDGER_NOTES_SCHEMA = {
   facts: {
     type: 'array',
-    description: 'Até 2 fatos que ainda vão importar daqui a várias cenas. Quase sempre vazio.',
+    description: 'Até 3 fatos que ainda vão importar daqui a várias cenas. Vazio se nenhum.',
     items: {
       type: 'object',
       properties: {
         kind: { type: 'string', enum: Object.keys(WORLD_FACT_LABELS) },
-        text: { type: 'string', description: 'Uma frase completa, com os nomes.' },
+        text: { type: 'string', description: 'Uma frase completa: quem fez, com o nome, e a palavra, o número ou o lugar exato.' },
         people: { type: 'array', items: { type: 'string' }, description: 'Envolvidos.' },
         witnesses: { type: 'array', items: { type: 'string' }, description: 'NPCs que viram ou ouviram na cena.' },
         evidence: { type: 'string', description: 'Trecho copiado literalmente da narração ou da ação.' },
@@ -29,7 +29,19 @@ export const LEDGER_NOTES_SCHEMA = {
       required: ['kind', 'text', 'evidence'],
     },
   },
-  settled: { type: 'array', items: { type: 'number' }, description: 'Números dos FATOS CONHECIDOS que a cena cumpriu ou encerrou.' },
+  settled: {
+    type: 'array',
+    description: 'FATOS CONHECIDOS que terminaram nesta cena. Quase sempre vazio.',
+    items: {
+      type: 'object',
+      properties: {
+        number: { type: 'number' },
+        evidence: { type: 'string', description: 'Trecho copiado da narração em que isso acontece.' },
+        outcome: { type: 'string', enum: ['cumprido', 'desfeito', 'so_citado'], description: 'cumprido ou desfeito: aconteceu agora, por inteiro. so_citado: falaram disso, prepararam ou tentaram, e continua valendo.' },
+      },
+      required: ['number', 'evidence', 'outcome'],
+    },
+  },
   search: {
     type: 'array',
     items: { type: 'string' },
@@ -214,8 +226,16 @@ export function parseLedgerNews(
       evidence: String(f.evidence ?? ''),
     }))
     .filter((f) => f.kind in WORLD_FACT_LABELS && f.text && isGrounded(f.evidence, told))
-    .slice(0, 2);
-  const settled = (Array.isArray(payload.settled) ? payload.settled : []).map((n) => scene.facts[Number(n) - 1]?.id).filter(Boolean);
+    .slice(0, 3);
+  // Um fato só se encerra com a cena que o encerra: o trecho existe e fala da mesma coisa, além do nome das pessoas.
+  const settled = list(payload.settled).flatMap((s) => {
+    const fact = scene.facts[Number(s.number) - 1];
+    const evidence = String(s.evidence ?? '');
+    if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito') || !isGrounded(evidence, scene.narration)) return [];
+    const who = contentStems([...fact.people, ...scene.npcs.map((n) => n.name)].join(' '));
+    const about = [...contentStems(fact.text)].filter((w) => !who.has(w));
+    return about.some((w) => contentStems(evidence).has(w)) ? [fact.id] : [];
+  });
   const leaks = list(payload.leaks).flatMap((l) => {
     const fact = scene.facts[Number(l.fact) - 1];
     const npc = scene.npcs.find((n) => normalizeText(n.name) === normalizeText(String(l.npc ?? '')));
@@ -489,6 +509,8 @@ export async function applyNarratedChanges(params: {
   spared?: (hero: string) => boolean;
   /** A ação não era perigosa: o texto sozinho não fere. */
   mild?: (hero: string) => boolean;
+  /** O jogador só falou dessa coisa como algo que já tinha, ou acabou de comprá-la em uma cena anterior. */
+  notNew?: (hero: string, item: string) => boolean;
   /** Quantas moedas o jogador disse que pagava. */
   offered?: (hero: string) => number | undefined;
 }): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
@@ -627,6 +649,7 @@ export async function applyNarratedChanges(params: {
         }
         break;
       case 'purchase':
+        if (item && params.notNew?.(char.name, item)) break;
         if (!item || !pending(`gain:${itemKey}`, `${char.name} não comprou ${item}.`)) break;
         if (!pending('gold', `${char.name} não tem dinheiro para comprar ${item}.`)) {
           // O pagamento já saiu por outra ferramenta; falta só entregar o item.
@@ -701,6 +724,7 @@ export async function applyNarratedChanges(params: {
         break;
       }
       case 'item_gain':
+        if (item && params.notNew?.(char.name, item)) break;
         if (!item || !pending(`gain:${itemKey}`, `${char.name} não recebeu ${item}.`)) break;
         // A mesma coisa já foi para a mochila de outra pessoa nesta cena: só entra em duas se o texto disser quem mais a recebeu.
         if (world.characterNames(campaignId).some((n) => n !== char.name && lookup(marks, n, `gain:${itemKey}`) === 'done') && !normalizeText(change.evidence).split(' ').includes(normalizeText(char.name).split(' ')[0])) break;

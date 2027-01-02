@@ -34,9 +34,10 @@ export const ARBITER_TOOL: AIToolDefinition = {
             h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que resiste. Porta, parede, corda e fechadura são coisa.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
+            l_already_had: { type: 'string', description: 'Objeto que a pessoa diz que já tinha, ganhou ou guardou antes, e agora só mostra, usa, esconde, lembra ou pergunta por ele. Pedir, comprar ou pegar agora não conta. Vazio se nenhum.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
           },
-          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed'],
+          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed', 'l_already_had'],
         },
       },
     },
@@ -233,6 +234,21 @@ export function parseSeekers(res: AIGenerateResult, characters: Character[]): st
     const found = r && (r.b_kind === 'procura' || r.b_kind === 'pergunta') ? findByName(characters, String(r.a_character ?? '')) : undefined;
     return found?.status === 'found' ? [found.entry.name] : [];
   });
+}
+
+/** Objetos de que cada um falou como já seus: falar deles não faz aparecer outro. */
+export function parseAlreadyHad(res: AIGenerateResult, actions: Action[], characters: Character[]): Map<string, string> {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  const out = new Map<string, string>();
+  for (const r of (Array.isArray(raw) ? raw : []) as Array<Record<string, unknown>>) {
+    const found = findByName(characters, str(r?.a_character));
+    const thing = named(r?.l_already_had);
+    if (found.status !== 'found' || !thing) continue;
+    const said = contentStems(actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' '));
+    const own = [...contentStems(thing)].filter((w) => said.has(w));
+    if (own.length > 0) out.set(found.entry.name, `${out.get(found.entry.name) ?? ''} ${own.join(' ')}`.trim());
+  }
+  return out;
 }
 
 /** Pedidos ao motor, iguais para qualquer causa: o corpo à parte, e o que sai do bolso e da mochila junto. */

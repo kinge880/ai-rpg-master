@@ -9,9 +9,10 @@ import { GM_TOOLS } from '../ai/tools.js';
 import type { GameDatabase } from '../db/database.js';
 import type { WikiEngine } from '../wiki/wikiEngine.js';
 import { retrieveCampaignMemory, type MemoryAudience, type RetrievedCampaignMemory } from './memoryEngine.js';
-import { contentWords } from '../ai/lexicon.js';
+import { contentWords, excerpt } from '../ai/lexicon.js';
 import { compileNarrationContext, publicKnowledge } from './narrationContext.js';
-import { factsFor, worldFactLines } from '../world/worldFacts.js';
+import { factsAbout, factsFor, MASTER_FACT_CHARS, worldFactLines } from '../world/worldFacts.js';
+import { recordLines, unheardNames } from './record.js';
 import { recordMemoryTelemetry, type MemoryRetrievalTelemetry } from './telemetry.js';
 
 export interface ContextCompilerOptions {
@@ -122,10 +123,12 @@ export function compileGMContext(
   narrator: AIMessage[];
   /** O que a mesa já sabe. */
   known: string[];
+  /** O registro mais próximo do que os jogadores acabaram de dizer. */
+  record: string[];
 } {
   const started = performance.now();
   const campaign = db.getCampaignById(campaignId);
-  if (!campaign) return { messages: [], telemetry: null, narrator: [], known: [] };
+  if (!campaign) return { messages: [], telemetry: null, narrator: [], known: [], record: [] };
 
   const maxContextTokens = options?.maxContextTokens ?? 9000;
   const recentLimit = options?.recentEventsLimit ?? 14;
@@ -176,12 +179,14 @@ export function compileGMContext(
   // Em grupo, cada ação nova cede palavras por vez: a última a chegar não pode gastar a consulta inteira.
   const newest = [...recentEvents].reverse().slice(0, 4).map((e) => e.content);
   const lastScene = recentEvents.map((e) => e.type === 'narration').lastIndexOf(true);
-  const freshActions = recentEvents.slice(lastScene + 1).filter((e) => e.type === 'player_action').map((e) => contentWords(e.content));
+  const spoken = recentEvents.slice(lastScene + 1).filter((e) => e.type === 'player_action').map((e) => e.content);
+  const freshActions = spoken.map(contentWords);
   const shared = Array.from({ length: 12 }, (_, i) => freshActions.map((words) => words[i] ?? '').join(' ')).join(' ');
   const ftsSourceText = `${freshActions.length > 1 ? shared : ''} ${newest.join(' ')} ${campaign.currentScene}`.trim();
 
   // Nível 2: Recuperação FTS5 + 1-hop apenas sobre histórico relevante e autorizado para a audiência
-  const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience);
+  const retrieval = retrieveCampaignMemory(db, campaignId, ftsSourceText, recentIds, 8, audience, spoken);
+  const asked = spoken.join(' ') || ftsSourceText;
 
   // Nível 1: Filtrar NPCs relevantes (na cena/local atual, citados recentemente, ou recuperados via FTS5/1-hop)
   const partyNodeName = worldMap.nodes.find((n) => n.id === worldMap.partyNodeId)?.name.toLowerCase();
@@ -241,7 +246,7 @@ export function compileGMContext(
       ? [`Missões abertas: ${quests.map((q) => `"${q.title}"${q.description ? ` (${q.description})` : ''}`).join(' | ')}`]
       : [`Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`]),
     ...(notes.length ? [`NOTAS FIXADAS PELOS JOGADORES: ${notes.map((n) => `${n.author}: ${n.text}`).join(' | ')}`] : []),
-    ...worldFactLines(factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId)),
+    ...worldFactLines(factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId), spoken.join(' '), MASTER_FACT_CHARS),
     `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
     ...autoPlayedLines(db, campaignId),
     '',
@@ -300,7 +305,7 @@ export function compileGMContext(
           ? `PRIVADO:${(ev.targetPlayerId && playerNamesById.get(ev.targetPlayerId)) || ev.actorName || 'Autor'}`
           : ev.visibility.toUpperCase();
       tier2Lines.push(
-        `- [evento_historico:${ev.id.slice(0, 8)} | ${vis} | ${ev.createdAt}] ${ev.actorName || 'Sistema'}: ${ev.content}`
+        `- [evento_historico:${ev.id.slice(0, 8)} | ${vis} | ${ev.createdAt}] ${ev.actorName || 'Sistema'}: ${excerpt(ev.content, asked, 420)}`
       );
     }
   }
@@ -457,14 +462,15 @@ export function compileGMContext(
     quiet: combat?.active || lastScene === recentEvents.length - 1 ? [] : chars.filter((c) => !recentEvents.slice(lastScene + 1).some((e) => e.actorName === c.name)).map((c) => c.name),
     npcs: npcsAround,
     combat,
-    factLines: worldFactLines(facts),
+    factLines: worldFactLines(facts, spoken.join(' ')),
     discoveredClues: plan.discoveredClues,
     notes,
     remembered: [
+      ...retrieval.askedEvents.filter((e) => e.visibility !== 'gm_only').slice(0, 4).map((e) => `${e.actorName ?? 'Mestre'}: ${excerpt(e.content, asked, 260)}`),
       ...retrieval.memories.filter((m) => !m.validTo && m.visibility !== 'gm_only').map((m) => `${m.status === 'confirmed' ? '' : 'Não confirmado: '}${m.content}`),
-      ...retrieval.historicalEvents.filter((e) => e.visibility !== 'gm_only').map((e) => `${e.actorName ?? 'Mestre'}: ${e.content}`),
+      ...retrieval.historicalEvents.filter((e) => e.visibility !== 'gm_only' && !retrieval.askedEvents.slice(0, 4).includes(e)).map((e) => `${e.actorName ?? 'Mestre'}: ${excerpt(e.content, asked, 260)}`),
       ...summaries.slice(-1).map((s) => s.summary),
-    ].slice(0, 9),
+    ].slice(0, 10),
     recent: recentEvents
       .map((ev, i) => ({ ev, message: formattedRecent[i] }))
       .filter(({ ev }) => ['narration', 'npc_dialogue', 'player_action', 'whisper', 'roll_result'].includes(ev.type) && ev.visibility !== 'gm_only')
@@ -473,5 +479,14 @@ export function compileGMContext(
   });
   const known = publicKnowledge({ campaign, events: recentEvents, npcs: allNpcs, clues: plan.discoveredClues, facts: facts.map((f) => f.text) });
 
-  return { messages, telemetry, retrieval, narrator, known };
+  // Na luta ninguém pergunta pelo passado, e o pedido fica menor.
+  const record = spoken.length > 0 && !combat?.active
+    ? recordLines({
+        facts: factsAbout(facts, asked).slice(0, 4),
+        events: retrieval.askedEvents.slice(0, 4),
+        asked,
+        unheard: unheardNames(db, campaignId, spoken, [campaign, secrets, allNpcs, chars, players.map((p) => p.name), worldMap, quests, notes, facts, tacticalMap?.tokens ?? []]),
+      })
+    : [];
+  return { messages, telemetry, retrieval, narrator, known, record };
 }

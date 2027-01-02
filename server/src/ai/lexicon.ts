@@ -66,6 +66,33 @@ const SAME_IDEA: string[][] = [
 
 const matches = (term: string, word: string) => (term.endsWith('*') ? word.startsWith(term.slice(0, -1)) : term === word);
 
+/** Quantos assuntos da pergunta aparecem no texto, mesmo ditos com outra terminação ou com um termo parecido. */
+export function closeness(asked: string, text: string): number {
+  const words = contentWords(text);
+  return [...new Set(contentWords(asked))].filter((w) => {
+    const terms = relatedTerms(w);
+    return words.some((x) => terms.some((t) => matches(t, x)));
+  }).length;
+}
+
+/** O pedaço do texto que mais fala do assunto, inteiro em frases. Cortar pelo começo perderia justamente a resposta. */
+export function excerpt(text: string, asked: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  const parts = clean.match(/[^.!?…]+[.!?…]+["”»]?\s*|[^.!?…]+$/g) ?? [clean];
+  const score = parts.map((p) => closeness(asked, p));
+  let from = score.indexOf(Math.max(...score));
+  let to = from + 1;
+  const size = (a: number, b: number) => parts.slice(a, b).join('').length;
+  // A frase de antes costuma dizer de quem se fala; a de depois completa a resposta.
+  for (let grew = true; grew; ) {
+    grew = false;
+    if (from > 0 && size(from - 1, to) <= max) { from -= 1; grew = true; }
+    if (to < parts.length && size(from, to + 1) <= max) { to += 1; grew = true; }
+  }
+  return parts.slice(from, to).join('').trim().slice(0, max);
+}
+
 /** Consulta ampla: começo das palavras e termos parecidos. Serve para achar o que a busca exata não acha. */
 export function relatedTerms(text: string, limit = 24): string[] {
   const out = new Set<string>();

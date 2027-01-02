@@ -180,9 +180,9 @@ export interface NPCEntity {
   portraitUrl?: string;
 }
 
-export type WorldFactKind = 'promise' | 'debt' | 'death' | 'alliance' | 'enemy' | 'secret' | 'rumor';
+export type WorldFactKind = 'promise' | 'debt' | 'death' | 'alliance' | 'enemy' | 'secret' | 'rumor' | 'note';
 export const WORLD_FACT_LABELS: Record<WorldFactKind, string> = {
-  promise: 'Promessa', debt: 'Dívida', death: 'Morte', alliance: 'Aliança', enemy: 'Inimizade', secret: 'Segredo', rumor: 'Boato',
+  promise: 'Promessa', debt: 'Dívida', death: 'Morte', alliance: 'Aliança', enemy: 'Inimizade', secret: 'Segredo', rumor: 'Boato', note: 'Anotação',
 };
 
 /** Algo que aconteceu e que o mundo leva adiante. O grupo pode corrigir, fixar ou apagar. */

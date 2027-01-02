@@ -51,6 +51,8 @@ export interface RetrievedCampaignMemory {
   ftsQuery: string;
   memories: CampaignMemoryRecord[];
   historicalEvents: GameEvent[];
+  /** Os que respondem ao que os jogadores disseram, do mais próximo ao mais distante. */
+  askedEvents: GameEvent[];
   expandedNpcs: NPCEntity[];
 }
 
@@ -110,7 +112,9 @@ export function retrieveCampaignMemory(
   queryText: string,
   recentEventIds: Set<string>,
   maxItems = 8,
-  audience?: MemoryAudience
+  audience?: MemoryAudience,
+  /** O que cada jogador acabou de dizer. Vem antes da cena: misturadas, as palavras da pergunta se perdem entre as dela. */
+  spoken: string[] = []
 ): RetrievedCampaignMemory {
   const ftsQuery = buildFtsQuery(queryText);
   const allNpcs = db.listNPCs(campaignId);
@@ -120,16 +124,24 @@ export function retrieveCampaignMemory(
   // A audiência e o que já está no contexto são filtrados na consulta, antes do limite.
   const wideQuery = relatedWords(queryText).join(' OR ');
   const recent = [...recentEventIds];
-  const queries = [ftsQuery, wideQuery].filter(Boolean);
-  const ftsMemories = fuse(queries.map((q) => db.searchCampaignMemoriesFts(campaignId, q, maxItems * 2, visFilter)))
-    .slice(0, maxItems)
-    .filter((m) => isMemoryAllowedForAudience(m, audience));
-  const ftsEvents = fuse([
-    ...queries.map((q) => db.searchEventsFts(campaignId, q, maxItems * 2, visFilter, recent)),
-    ...(wideQuery ? [db.searchEventsFts(campaignId, wideQuery, maxItems * 2, visFilter, recent, 'event_terms_fts')] : []),
-  ])
-    .slice(0, maxItems)
-    .filter((e) => isEventAllowedForAudience(e, audience));
+  const memoriesAbout = (exact: string, wide: string) => fuse([exact, wide].filter(Boolean).map((q) => db.searchCampaignMemoriesFts(campaignId, q, maxItems * 2, visFilter)));
+  const eventsAbout = (exact: string, wide: string) =>
+    fuse([
+      ...[exact, wide].filter(Boolean).map((q) => db.searchEventsFts(campaignId, q, maxItems * 2, visFilter, recent)),
+      ...(wide ? [db.searchEventsFts(campaignId, wide, maxItems * 2, visFilter, recent, 'event_terms_fts')] : []),
+    ]);
+  const asked = spoken.map((s) => [buildFtsQuery(s), relatedWords(s).join(' OR ')] as const).filter(([q, w]) => q || w);
+  /** Três de cada quatro vagas são do que os jogadores disseram, divididas entre eles; o resto é da cena. */
+  const share = <T extends { id: string }>(about: (exact: string, wide: string) => T[]): { all: T[]; mine: T[] } => {
+    const lists = asked.map(([q, w]) => about(q, w));
+    const turns = Array.from({ length: maxItems * 2 }, (_, i) => lists.flatMap((l) => l[i] ?? [])).flat();
+    const unique = (list: T[]) => [...new Map(list.map((x) => [x.id, x])).values()];
+    const mine = unique(turns).slice(0, Math.ceil(maxItems * 0.75));
+    return { mine, all: unique([...mine, ...about(ftsQuery, wideQuery)]).slice(0, maxItems) };
+  };
+  const ftsMemories = share(memoriesAbout).all.filter((m) => isMemoryAllowedForAudience(m, audience));
+  const found = share(eventsAbout);
+  const ftsEvents = found.all.filter((e) => isEventAllowedForAudience(e, audience));
 
   // 1-hop expansion: NPCs e entidades relacionadas (sujeito/objeto de memórias, locais, itens, facções)
   const retrievedHaystack = [
@@ -197,6 +209,7 @@ export function retrieveCampaignMemory(
     ftsQuery,
     memories: Array.from(memoryById.values()).slice(0, maxItems + 4),
     historicalEvents: ftsEvents,
+    askedEvents: found.mine.filter((e) => isEventAllowedForAudience(e, audience)),
     expandedNpcs,
   };
 }

@@ -1396,3 +1396,50 @@ describe('Décima terceira medição na mesa de verdade', () => {
     expect(t.hero('Brida').hpCurrent).toBe(hpCurrent);
   });
 });
+
+describe('Memória longa na mesa de verdade', () => {
+  const buy: Tool = ['apply_consequences', { cause: 'compra e marcações', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 2 }, { who: 'Brida', what: 'item', change: 'gain', name: 'Corda', nature: 'coisa_que_se_guarda' }] }];
+
+  it('esconder a corda comprada não é comprar outra, com ou sem árbitro', async () => {
+    for (const reads of [true, false]) {
+      let scene = 0;
+      const t = table({ reply: 'aceita', gets: 'corda', judge: () => (scene === 0 ? [judged('Brida', 'faz', { f_gold_spent: 2 })] : reads ? [judged('Brida', 'faz')] : (undefined as never)), rules: () => [buy] });
+      const { gold } = t.hero('Brida');
+      t.act('Brida', 'Compro a corda por duas moedas');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(t.hero('Brida').gold).toBe(gold - 2);
+      scene = 1;
+      t.act('Brida', 'Escondo a corda atrás do barril e marco a parede');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(t.hero('Brida').gold).toBe(gold - 2);
+      expect(t.hero('Brida').inventory.filter((i) => /corda/i.test(i.name)).map((i) => i.quantity)).toEqual([1]);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('mostrar um anel que ninguém deu não o põe na mochila, nem pelo Mestre nem pela conferência', async () => {
+    const story = 'Brida ergue o anel que Iracema lhe deu, e o metal brilha.';
+    for (const had of ['anel', '']) {
+      for (const late of [false, true]) {
+        for (const master of [true, false]) {
+          const t = table({
+            late,
+            judge: () => [judged('Brida', 'faz', { l_already_had: had })],
+            rules: () => (master ? [['apply_consequences', { cause: 'Anel', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Anel de prata', nature: 'coisa_que_se_guarda' }] }]] : []),
+            read: () => ({ changes: master ? [] : [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', c_wound: 'nenhum_ferimento', kind: 'item_gain', character: 'Brida', item: 'Anel de prata', evidence: 'Brida ergue o anel' }] }),
+            story: () => story,
+          });
+          t.act('Brida', had ? 'Mostro o anel que Iracema me deu' : 'Pego o anel do chão');
+          await t.turn();
+          await t.ai.backstageDone(t.id);
+          expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name)), `${had} ${late} ${master}`).toBe(!had);
+          db.close();
+        }
+      }
+    }
+    db = new GameDatabase(':memory:');
+  });
+});

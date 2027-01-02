@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, type Ruling } from './arbiter.js';
+import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, parseAlreadyHad, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
@@ -617,6 +617,7 @@ export class AIOrchestrator {
       messages.push({ role: 'user', content });
       narratorMessages.push({ role: 'user', content });
     }
+    if (compiled.record.length > 0 && camp?.phase === 'active') messages.push({ role: 'user', content: compiled.record.join('\n') });
     if (promptHint) {
       messages.push({ role: 'user', content: promptHint });
     }
@@ -657,6 +658,8 @@ export class AIOrchestrator {
     // Julga as ações enquanto o Mestre dirige: não acrescenta espera.
     let seekers: string[] | undefined;
     let certain: string[] = [];
+    /** O que cada herói disse que já tinha, em raízes de palavra. */
+    let alreadyHad = new Map<string, string>();
     /** Quem, nesta rodada, disse que paga. */
     const spenders = new Set<string>();
     /** Inimigos que ainda lutam. */
@@ -676,6 +679,7 @@ export class AIOrchestrator {
               for (const r of rulings ?? []) if (r.goldSpent > 0) spenders.add(heroName(r.character));
               if (!storyMode) for (const r of rulings ?? []) if (r.attacks) this.world.markStriker(campaignId, r.character);
               if (rulings) certain = parseCertain(res, declared, this.db.listCharacters(campaignId), this.db.listNPCs(campaignId));
+              if (rulings) alreadyHad = parseAlreadyHad(res, declared, this.db.listCharacters(campaignId));
               if (rulings) seekers = parseSeekers(res, this.db.listCharacters(campaignId));
               return rulings;
             })
@@ -703,6 +707,13 @@ export class AIOrchestrator {
       soreBefore = changed.filter(isHarm).map((e) => heroOf(e.who));
     };
     readBefore();
+    const sameThing = (x: unknown, y: unknown) => findByName([{ name: String(x ?? '') }], String(y ?? '')).status === 'found' || findByName([{ name: String(y ?? '') }], String(x ?? '')).status === 'found';
+    /** Falar de algo que já tinha não faz aparecer outro, e o que foi comprado há pouco não se compra de novo sem um novo pagamento. */
+    const claimed = (who: unknown, thing: unknown) => {
+      const words = contentStems(String(thing ?? ''));
+      return (alreadyHad.get(heroName(String(who ?? ''))) ?? '').split(' ').some((w) => w && words.has(w));
+    };
+    const boughtBefore = (who: unknown, thing: unknown) => !spenders.has(heroName(String(who ?? ''))) && gainedBefore.some((g) => heroOf(g.who) === heroOf(who) && sameThing(g.name, thing));
 
     /** Quem já foi ferido pelo dado ou pelo combate desde a última cena: o Mestre só conta, não fere de novo. */
     const hurtBefore = new Set(registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)).flatMap((t) => [...effectsOf(t.args).filter(isHarm).map((e) => heroOf(e.who)), t.toolName === 'resolve_attack' ? heroOf(t.args.targetName) : undefined]).filter(Boolean));
@@ -913,13 +924,12 @@ export class AIOrchestrator {
       readBefore();
       const saidBy = (id: string | undefined) => contentStems(roundActions.filter((e) => heroOf(e.actorName) === id).map((e) => e.content).join(' '));
       const speaksOf = (id: string | undefined, thing: unknown) => [...contentStems(String(thing ?? ''))].some((w) => saidBy(id).has(w));
-      const sameThing = (x: unknown, y: unknown) => findByName([{ name: String(x ?? '') }], String(y ?? '')).status === 'found' || findByName([{ name: String(y ?? '') }], String(x ?? '')).status === 'found';
       /** Tudo o que já mudou de mãos neste turno e logo antes dele. */
       const moved = [...registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)), ...toolExecutions.filter((t) => t.committed)].flatMap((t) => effectsOf(t.args));
       const charged = effectsOf(args).some((e) => e?.what === 'gold' && e.change === 'lose');
       // "Teodoro escorrega", com a vida saindo de Brida: a causa diz quem foi.
       const named = this.db.listCharacters(campaignId).filter((c) => normalizeText(String(args.cause ?? '')).split(' ').includes(normalizeText(c.name).split(' ')[0]));
-      const rulings = effectsOf(args).some((e) => isHarm(e) || isAfflict(e) || isLoss(e) || (isGain(e) && e.what === 'gold')) ? await judgment() : undefined;
+      const rulings = effectsOf(args).some((e) => isHarm(e) || isAfflict(e) || isLoss(e) || (isGain(e) && (e.what === 'gold' || e.what === 'item'))) ? await judgment() : undefined;
       const strikes = (by: unknown) => all.some((c) => c.name === 'resolve_attack' && normalizeText(String(c.arguments?.attackerName ?? '')) === normalizeText(String(by))) || toolExecutions.some((t) => t.toolName === 'resolve_attack' && normalizeText(String(t.args.attackerName)) === normalizeText(String(by)));
       /** Está trocando golpes nesta cena: o que fere esta pessoa ou criatura é o dado do ataque, seja qual for a causa escrita. */
       const same = (a: unknown, b: unknown) => normalizeText(String(a ?? '')) === normalizeText(String(b ?? '')) || (heroOf(a) !== undefined && heroOf(a) === heroOf(b));
@@ -943,7 +953,8 @@ export class AIOrchestrator {
       let blow: { attackerName: string; targetName: string } | undefined;
       // A compra da cena anterior voltando: o mesmo objeto, sem ninguém falar dele agora.
       const goods = effectsOf(args).filter((e) => isGain(e) && e.what === 'item' && heroOf(e.who));
-      if (charged && goods.length > 0 && goods.every((g) => !speaksOf(heroOf(g.who), g.name) && gainedBefore.some((b) => heroOf(b.who) === heroOf(g.who) && sameThing(b.name, g.name)))) return undefined;
+      // Ou com alguém falando só do que já comprou: esconder a corda não é pagar por ela outra vez.
+      if (charged && goods.length > 0 && goods.every((g) => claimed(g.who, g.name) || boughtBefore(g.who, g.name))) return undefined;
       const kept = new Set<unknown>();
       for (const e of effectsOf(args)) if (isLoss(e) && e.what === 'item' && !e.to && (await keepsWeapon(e.who, e.name))) kept.add(e);
       const effects = effectsOf(args).filter((e) => !kept.has(e)).flatMap((given) => {
@@ -952,6 +963,7 @@ export class AIOrchestrator {
         if (isHarm(e) && !fought() && named.length === 1 && heroOf(e.who) && named[0].id !== heroOf(e.who) && heroOf(e.by) !== named[0].id) e = { ...e, who: named[0].name };
         const hero = heroOf(e?.who);
         if (isGain(e) && hero) {
+          if (e.what === 'item' && claimed(e.who, e.name)) return [];
           // Recusou a troca: também não entrega o que venderia.
           if (turnedDown && charged) return [];
           // Devolver o que não chegou a sair do bolso seria dar dinheiro.
@@ -1021,6 +1033,8 @@ export class AIOrchestrator {
           const said = rulingOf(rulings, e.who)?.goldSpent ?? 0;
           // Quem pagou foi outra pessoa: o colega não paga junto.
           if (said === 0 && rulings?.some((r) => r.goldSpent > 0)) return [];
+          // O mesmo valor de há pouco, sem ninguém dizer que paga agora, é a cobrança antiga voltando.
+          if (said === 0 && paidBefore.includes(entryKey(e))) return [];
           if (said === 0) return [e];
           // O jogador disse quanto paga: o valor é esse, uma vez só.
           return [...toolExecutions.filter((t) => t.committed), ...held].some((t) => effectsOf(t.args).some((x) => x?.what === 'gold' && x.change === 'lose' && heroOf(x.who) === hero)) ? [] : [{ ...e, amount: said }];
@@ -1635,6 +1649,7 @@ export class AIOrchestrator {
     const paidAlready = (hero: string, amount: number | undefined) =>
       unmet.has(hero) ||
       (paidBefore.some((k) => k.startsWith(`${heroOf(hero)}|gold|lose|${amount ?? ''}`)) && Boolean(seekers) && !spenders.has(hero));
+    const notNew = (hero: string, item: string) => claimed(hero, item) || (Boolean(seekers) && boughtBefore(hero, item));
     /** A conferência que passou do prazo da cena e ainda está respondendo. */
     let reading: { answer: Promise<AIGenerateResult>; listed: ToolExecutionRecord[] } | undefined;
     /** O que a cena mostra recusado volta para quem pagou. */
@@ -1657,7 +1672,7 @@ export class AIOrchestrator {
       await giveBack(res, listed, scene);
       // O árbitro que se atrasou ainda sabe quanto o jogador disse que pagava.
       const spoken = rulings ?? (await judging.catch(() => undefined));
-      const late = await applyNarratedChanges({ db: this.db, world: this.world, campaignId, narration: scene, changes, executions: [...before, ...toolExecutions], paidBefore: paidAlready, fight, late: true, spared, mild, offered: (hero) => spoken?.find((r) => heroOf(r.character) === heroOf(hero))?.goldSpent });
+      const late = await applyNarratedChanges({ db: this.db, world: this.world, campaignId, narration: scene, changes, executions: [...before, ...toolExecutions], paidBefore: paidAlready, fight, late: true, spared, mild, notNew, offered: (hero) => spoken?.find((r) => heroOf(r.character) === heroOf(hero))?.goldSpent });
       toolExecutions.push(...late.applied);
       if (isLatest()) await openRolls(parseSceneFacts(res, scene));
       return true;
@@ -1727,6 +1742,7 @@ export class AIOrchestrator {
           fight: fought(),
           spared,
           mild,
+          notNew,
         });
         for (const record of outcome.applied) {
           toolExecutions.push(record);

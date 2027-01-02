@@ -224,7 +224,7 @@ describe('Autoridade do servidor — ataques e combate formal (F-04)', () => {
     let res = s.world.resolveCombatAttack({ campaignId: camp.id, attackerName: 'Osso-Vazio', targetName: 'Ilen' });
     for (let i = 0; i < 200 && !res.hit; i++) {
       // Rodada nova: quem ainda não alcançou o alvo volta a andar.
-      s.db.saveCombat(camp.id, { ...s.db.getCombat(camp.id)!, moved: {} });
+      s.db.saveCombat(camp.id, { ...s.db.getCombat(camp.id)!, moved: {}, struckIn: {} });
       res = s.world.resolveCombatAttack({ campaignId: camp.id, attackerName: 'Osso-Vazio', targetName: 'Ilen' });
     }
     expect(res.hit).toBe(true);

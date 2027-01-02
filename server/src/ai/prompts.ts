@@ -112,6 +112,8 @@ Compacte os eventos recentes em 1 parágrafo denso e objetivo em Português (Bra
 - Pistas descobertas e mistérios abertos
 - Mudanças de estado de NPCs, locais ou itens adquiridos
 - Consequências pendentes.
+- Nomes, palavras, números e lugares exatos do que foi combinado, prometido ou escondido.
+Diga sempre quem fez, prometeu ou recebeu cada coisa, pelo nome: o texto de cada linha é de quem está entre colchetes.
 Não invente nada que não esteja nos eventos.`;
 
 /** Quem escreve a cena. Recebe só o que a mesa pode saber e o roteiro do Mestre. */

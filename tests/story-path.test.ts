@@ -137,19 +137,70 @@ describe('Caminho da história', () => {
     }
   });
 
-  it('sem avanço, avisa o Mestre e depois troca o capítulo pelo que a mesa quer', async () => {
+  it('sem avanço, avisa o Mestre sem arrastar o grupo, e depois troca o capítulo', async () => {
     const t = table('story');
+    const follow = { b_course: 'segue_o_capitulo' };
     await t.play('O mar bate.', { c_chapter: chapter() });
-    for (let i = 0; i < 4; i++) await t.play('Chove no telhado.');
+    for (let i = 0; i < 4; i++) await t.play('Chove no telhado.', follow);
     const lines = () => pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).join('\n');
     expect(lines()).toContain('Há 4 cenas nada disso avança');
     expect(pathLines(db.getCampaignSecrets(t.id).narrativePlan, true).join('\n')).not.toContain('nada disso avança');
-    await t.play('Chove.', { c_chapter: chapter('Cedo demais') });
+    await t.play('Chove.', { ...follow, c_chapter: chapter('Cedo demais') });
     expect(t.path().chapter!.title).toBe('A rota perdida');
-    for (let i = 0; i < 4; i++) await t.play('Chove no telhado.');
-    await t.play('O grupo abre uma taverna.', { c_chapter: chapter('A taverna', [{ change: 'A taverna tem fregueses', steps: [] }]) });
+    for (let i = 0; i < 4; i++) await t.play('Chove no telhado.', follow);
+    await t.play('O grupo abre uma taverna.', { ...follow, c_chapter: chapter('A taverna', [{ change: 'A taverna tem fregueses', steps: [] }]) });
     expect(t.path()).toMatchObject({ chapter: { number: 2, title: 'A taverna' }, past: [{ title: 'A rota perdida', changes: [] }] });
     expect(t.cards()).toHaveLength(0);
+  });
+
+  it('quem muda de rumo não é puxado de volta, e um passo dado de passagem não segura o capítulo', async () => {
+    const t = table('rpg');
+    t.world.updateNarrativePlan(t.id, { openMysteries: ['Quem apaga a lanterna do cais?'] });
+    const away = { b_course: 'cuida_de_outra_coisa' };
+    const plan = () => pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).join('\n');
+    await t.play('O mar bate.', { c_chapter: chapter() });
+    // Falar de algo do capítulo não é segui-lo: vale a leitura da cena.
+    await t.play('O forno estala.', away, 'Esqueço a barqueira e vou à padaria.');
+    await t.play('O pão cresce.', { ...away, b_steps: [step(2, 'a barqueira aceita falar')] }, 'Peço pão.');
+    expect(plan()).toContain('escolheu outro rumo');
+    expect(plan()).not.toMatch(/chave de cobre|lanterna|contrabandista/);
+    const c = t.hero();
+    db.saveCharacter({ ...c, inventory: [...c.inventory, { ...c.inventory[0], id: 'k', name: 'Chave de cobre', quantity: 1 }] });
+    await t.play('Cheira a pão.', away, 'Como o pão.');
+    expect(t.path().lastStep).toBe(t.path().scenes);
+    for (let i = 0; i < 6; i++) await t.play('Cheira a pão.', away, 'Amasso o pão.');
+    expect(plan()).not.toContain('lanterna');
+    await t.play('Cheira a pão.', { ...away, c_chapter: chapter('A padaria', [{ change: 'A padaria prospera', steps: [] }]) }, 'Vendo pão.');
+    expect(t.path().chapter!.title).toBe('A padaria');
+  });
+
+  it('quem volta ao capítulo o encontra de novo, e a troca não acontece', async () => {
+    const t = table('story');
+    await t.play('O mar bate.', { c_chapter: chapter() });
+    for (let i = 0; i < 4; i++) await t.play('Cheira a pão.', {}, 'Amasso o pão.');
+    expect(t.path().away).toBe(4);
+    await t.play('O cais aparece na neblina.', { b_course: 'segue_o_capitulo', c_chapter: chapter('Outro') }, 'Desço de novo.');
+    expect(t.path().chapter!.title).toBe('A rota perdida');
+    expect(pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).join('\n')).toContain('Falta: Conseguir a chave de cobre');
+  });
+
+  it('o passo dado na cena em que o capítulo nasceu, ou registrado na ficha, vale quando a leitura chega tarde', async () => {
+    const t = table('rpg');
+    t.world.upsertNPC({ campaignId: t.id, name: 'Iracema', role: 'Barqueira', publicSummary: 'Uma barqueira.', location: 'Longe' });
+    await t.play('Iracema conta o que sabe da lanterna.', { c_chapter: chapter('Cais', [{ change: 'O grupo tem passagem para a ilha', steps: [{ kind: 'pessoa', target: 'Iracema', text: 'Conversar com Iracema', when: 'falta_fazer' }, { kind: 'cena', target: '', text: 'Pagar dez moedas pela passagem', when: 'falta_fazer' }] }]) });
+    db.addEvent({ campaignId: t.id, type: 'state_change', visibility: 'public', content: 'Brida pagou 10 moedas pela passagem.' });
+    for (let i = 0; i < 2; i++) await t.play('O barco balança.');
+    await t.play('O barco balança.', { b_steps: [step(1, 'Iracema conta o que sabe da lanterna'), step(2, 'Brida pagou 10 moedas pela passagem')] });
+    expect(t.path().past).toMatchObject([{ title: 'Cais', changes: ['O grupo tem passagem para a ilha'] }]);
+  });
+
+  it('o capítulo não nasce com o que já aconteceu', async () => {
+    const t = table('rpg');
+    await t.play('O mar bate.', { c_chapter: chapter('Cais', [
+      { change: 'A faca está enterrada', steps: [{ kind: 'cena', target: '', text: 'Enterrar a faca', when: 'ja_aconteceu' }] },
+      { change: 'A ilha recebe o grupo', steps: [{ kind: 'cena', target: '', text: 'Pagar a passagem', when: 'ja_aconteceu' }, { kind: 'cena', target: '', text: 'Cruzar o canal', when: 'falta_fazer' }] },
+    ]) });
+    expect(t.path().chapter!.milestones.map((m) => m.steps.map((s) => s.text))).toEqual([['Cruzar o canal']]);
   });
 
   it('lembra a promessa e o mistério esquecidos, e para quando a cena toca neles', async () => {
@@ -160,6 +211,21 @@ describe('Caminho da história', () => {
     expect(lines()).toContain('devolver o martelo');
     await t.play('Brida lembra que precisa devolver o martelo.');
     expect(lines()).not.toContain('Esquecido');
+  });
+
+  it('os fios esquecidos se revezam', async () => {
+    const t = table('rpg');
+    t.world.updateNarrativePlan(t.id, { openMysteries: ['Quem roubou o sino da torre?'] });
+    await t.play('Chove no telhado.');
+    addWorldFact(db, t.id, { kind: 'promise', text: 'Brida prometeu devolver o martelo emprestado.', people: ['Brida'] });
+    const seen: string[] = [];
+    for (let i = 0; i < 22; i++) {
+      await t.play('Chove no telhado.');
+      seen.push(...pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).filter((l) => l.startsWith('Esquecido')));
+    }
+    expect(seen.join()).toContain('sino da torre');
+    expect(seen.join()).toContain('devolver o martelo');
+    expect(seen.length).toBeLessThan(10);
   });
 
   it('título que conta segredo não chega à mesa, e desfazer a rodada devolve o caminho', async () => {

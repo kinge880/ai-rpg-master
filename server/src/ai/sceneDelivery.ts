@@ -7,8 +7,6 @@ import type { AIProvider } from './types.js';
 
 /** Da ação do jogador à cena na tela. A margem final cobre o envio e o carregamento no aparelho. */
 const SCENE_BUDGET_MS = 5500;
-/** Se o texto sozinho gastou o prazo, voz e imagem ainda ganham este tempo para chegar junto. */
-const MIN_GRACE_MS = 1200;
 
 type SceneImage = { url: string; prompt: string } | undefined;
 
@@ -38,6 +36,7 @@ export class SceneDelivery {
   public published = false;
   private narration = '';
   private looks = '';
+  private sketched = false;
   private voice?: NarrationJob;
   private image?: Promise<SceneImage>;
   private renderedImage: SceneImage;
@@ -62,18 +61,30 @@ export class SceneDelivery {
     return (this.db.getLatestPublicNarrationId(this.campaignId) ?? undefined) === this.expectedNarrationId;
   }
 
+  /** Começa a imagem pelo roteiro, antes de o texto existir. */
+  public sketch(outline: string): void {
+    if (!outline.trim()) return;
+    this.looks = this.currentLooks();
+    this.sketched = true;
+    this.startImage(outline);
+  }
+
+  private currentLooks(): string {
+    return this.db.listCharacters(this.campaignId).map((c) => visibleCondition(c)).join('|');
+  }
+
   public stage(narration: string): void {
     const text = narration.trim();
     if (!text) return;
     const changed = text !== this.narration;
-    const looks = this.db.listCharacters(this.campaignId).map((c) => visibleCondition(c)).join('|');
+    const looks = this.currentLooks();
     if (changed) {
       this.narration = text;
       this.mark('texto');
       this.startVoice(text);
     }
     // Quem caiu durante a conferência precisa aparecer caído na imagem.
-    if (changed || looks !== this.looks) {
+    if ((changed && !this.sketched) || looks !== this.looks) {
       this.looks = looks;
       this.startImage(text);
     }
@@ -128,7 +139,7 @@ export class SceneDelivery {
     void this.voice?.firstAudio.then((ok) => (speaks = ok));
     if (pending.length > 0) {
       let timer: NodeJS.Timeout | undefined;
-      const left = Math.max(SCENE_BUDGET_MS - (Date.now() - this.startedAt), MIN_GRACE_MS);
+      const left = Math.max(SCENE_BUDGET_MS - (Date.now() - this.startedAt), 0);
       await Promise.race([
         Promise.allSettled(pending),
         new Promise<void>((resolve) => (timer = setTimeout(resolve, left))),

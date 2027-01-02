@@ -25,7 +25,7 @@ export interface EffectsResult {
 }
 
 /** O que uma coisa pode ser para a mesa. Só as duas primeiras cabem na mochila ou no corpo de alguém. */
-export const NATURES = ['coisa_que_se_guarda', 'estado_da_pessoa', 'numero_da_ficha', 'cenario_ou_ideia'] as const;
+export const NATURES = ['coisa_que_se_guarda', 'estado_da_pessoa', 'numero_da_ficha', 'marca_ou_parte_de_algo', 'o_que_viu_ou_sabe', 'cenario_ou_ideia'] as const;
 const NEEDS: Partial<Record<Stat, string>> = { item: NATURES[0], condition: NATURES[1] };
 /** Quem descreveu a mudança disse que ela não é do tipo que a ficha guarda ali. Sem essa resposta, vale o pedido. */
 export const isMisfiled = (what: Stat, nature: unknown): boolean => Boolean(NEEDS[what]) && typeof nature === 'string' && nature !== '' && nature !== NEEDS[what];

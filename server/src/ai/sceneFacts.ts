@@ -13,6 +13,8 @@ export interface SceneFacts {
   /** A cena mandou alguém rolar um dado. Se a rolagem não existe, o servidor a abre. */
   rolls: Array<{ character: string; reason: string; attribute?: string; dc: number; evidence: string }>;
   uses: Array<{ character: string; name: string; kind: 'item' | 'ability'; evidence: string }>;
+  /** A cena já contou o que um dado ainda vai decidir. */
+  early?: Array<{ character: string; evidence: string }>;
 }
 
 export const SCENE_FACTS_SCHEMA = {
@@ -46,6 +48,15 @@ export const SCENE_FACTS_SCHEMA = {
         evidence: { type: 'string', description: 'Trecho copiado literalmente da narração.' },
       },
       required: ['character', 'reason', 'evidence'],
+    },
+  },
+  early: {
+    type: 'array',
+    description: 'Só para DADOS AINDA NÃO ROLADOS: trechos em que a narração já conta que a tentativa deu certo ou errado, ou o que ela rendeu. Começar a tentar não conta. Quase sempre vazio.',
+    items: {
+      type: 'object',
+      properties: { character: { type: 'string', description: 'Quem ainda vai rolar.' }, evidence: { type: 'string', description: 'Trecho de até 10 palavras copiado literalmente da narração.' } },
+      required: ['character', 'evidence'],
     },
   },
   uses: {
@@ -87,6 +98,7 @@ export function readSceneFacts(payload: Record<string, unknown> | undefined, nar
       .filter(grounded)
       .map((r) => ({ character: text(r.character), name: text(r.name), kind: r.kind === 'ability' ? ('ability' as const) : ('item' as const), evidence: text(r.evidence) }))
       .filter((r) => r.character && r.name),
+    early: rows(payload.early).filter(grounded).map((r) => ({ character: text(r.character), evidence: text(r.evidence) })),
   };
 }
 
@@ -118,6 +130,8 @@ export function confrontFacts(
     executions: ToolExecutionRecord[];
     /** Golpes e habilidades que o jogador já pagou ao rolar o dado. */
     rolled: string[];
+    /** Quem ainda tem um dado para rolar. */
+    waiting?: string[];
   }
 ): FactProblem[] {
   const out: FactProblem[] = [];
@@ -138,6 +152,10 @@ export function confrontFacts(
       const sentence = sentenceOf(a.evidence);
       if (!sentence?.trim().endsWith('?')) out.push({ kind: 'agency', text: `${hero.name} não declarou nada nesta rodada e a narração o fez agir: "${a.evidence}". Retire essa parte.`, sentence });
     }
+  }
+  for (const e of facts.early ?? []) {
+    const hero = pick(state.characters, e.character);
+    if (hero && state.waiting?.includes(hero.name)) out.push({ kind: 'state', text: `${hero.name} ainda vai rolar o dado, e a cena já conta o resultado: "${e.evidence}". Pare na tentativa.`, sentence: sentenceOf(e.evidence) });
   }
   const settled = state.executions.filter((e) => e.committed);
   const mentions = (name: string) => settled.some((e) => sameThing(e.output, name) || sameThing(JSON.stringify(e.args), name));
@@ -160,5 +178,5 @@ export function confrontFacts(
 /** Depois de cortar ou trocar frases, só vale o que ainda está escrito. */
 export function factsIn(facts: SceneFacts, narration: string): SceneFacts {
   const still = <T extends { evidence: string }>(list: T[]) => list.filter((f) => isGrounded(f.evidence, narration));
-  return { actors: still(facts.actors), uses: still(facts.uses), rolls: still(facts.rolls) };
+  return { actors: still(facts.actors), uses: still(facts.uses), rolls: still(facts.rolls), early: still(facts.early ?? []) };
 }

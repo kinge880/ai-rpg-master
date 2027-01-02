@@ -39,7 +39,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
       if (req.toolChoice === 'judge_actions') return base;
-      // O roteiro sai junto com as regras: os dois pedidos leem a mesma entrada.
+      // Só é pedido quando o Mestre esqueceu o roteiro.
       if (req.toolChoice === BRIEF_TOOL.name) {
         seen.script.push(all);
         const own = script.master[0];
@@ -61,7 +61,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
       }
       seen.master.push(all);
       const r = next(script.master);
-      return { ...base, text: r.text ?? '', toolCalls: (r.tools ?? []).filter(([name]) => name !== BRIEF_TOOL.name).map(([name, args], i) => ({ id: `t${i}`, name, arguments: args })) };
+      return { ...base, text: r.text ?? '', toolCalls: (r.tools ?? []).map(([name, args], i) => ({ id: `t${i}`, name, arguments: args })) };
     },
   });
   const act = async (who: string, content: string) => {
@@ -101,6 +101,13 @@ describe('Quem escreve a cena não conhece os segredos', () => {
     expect((await t.act('Kael', 'Leio a carta'))?.content).toBe(told);
     expect(t.plan().discoveredClues).toContain(SECRET);
     expect(t.trace().reveals).toEqual([SECRET]);
+  });
+
+  it('segredo que ninguém fez por descobrir não é liberado', async () => {
+    const t = table({ master: [{ tools: [brief({ beats: [{ cause: 'mundo', text: SECRET }], npcs: [{ name: 'Marta', cause: 'mundo', reaction: 'sorri' }], reveals: [{ earnedBy: 'ninguém', how: 'nada', secret: SECRET }] })] }], narrator: [SCENE] });
+    await t.act('Kael', 'Empurro a porta');
+    expect(t.seen.narrator[0]).not.toContain('Lua Pálida');
+    expect(t.plan().discoveredClues).not.toContain(SECRET);
   });
 
   it('o Mestre que responde com a cena pronta também passa pelo narrador', async () => {

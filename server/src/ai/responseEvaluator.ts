@@ -173,6 +173,8 @@ export function evaluateGMResponse(params: {
   declaredActions?: string[];
   /** Golpes que o jogador acabou de rolar: a habilidade citada aqui já foi paga. */
   rolledAttacks?: string[];
+  /** Quem ainda tem um dado para rolar: a cena não pode contar o resultado. */
+  waitingCharacters?: string[];
   /** Aliados da IA e ausentes que autorizaram: por eles, o Mestre pode decidir. */
   freeCharacters?: string[];
   /** Quem está na mesa e não declarou nada nesta rodada, fora de combate. */
@@ -313,6 +315,7 @@ export function evaluateGMResponse(params: {
       silent: params.silentCharacters ?? [],
       executions: params.toolExecutions ?? [],
       rolled: params.rolledAttacks ?? [],
+      waiting: params.waitingCharacters ?? [],
     })) {
       if (p.kind === 'agency') {
         if (p.sentence && badSentences.includes(p.sentence)) continue;

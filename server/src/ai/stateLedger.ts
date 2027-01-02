@@ -100,9 +100,10 @@ export const LEDGER_TOOL: AIToolDefinition = {
         },
       },
       ...SCENE_FACTS_SCHEMA,
+      untold: { type: 'array', items: { type: 'number' }, description: 'Números das MUDANÇAS JÁ REGISTRADAS que a narração nem sugere: quem lesse a cena estranharia a ficha. Quase sempre vazio.' },
       unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
-    required: ['changes', 'actors', 'rolls'],
+    required: ['changes', 'actors', 'rolls', 'early', 'untold'],
   },
 };
 
@@ -145,8 +146,11 @@ export function buildLedgerMessages(params: {
   rolls?: string[];
   /** Mortos, incapazes e quem não declarou nada: a cena não pode fazê-los agir. */
   still?: string[];
+  /** Testes abertos, que os jogadores ainda vão rolar. */
+  waiting?: string[];
 }): AIMessage[] {
-  const registered = params.executions.filter((t) => t.committed).map((t) => `- ${t.output}`);
+  const registered = params.executions.filter((t) => t.committed)
+    .map((t, i) => `${i + 1}. ${t.output}`);
   return [
     { role: 'system', content: LEDGER_SYSTEM_PROMPT },
     {
@@ -161,6 +165,7 @@ export function buildLedgerMessages(params: {
         ...(params.facts?.length
           ? [`FATOS CONHECIDOS:\n${params.facts.map((f, i) => `${i + 1}. ${f.text}${f.knownBy ? ` (sabem: ${f.knownBy.join(', ') || 'nenhum NPC'})` : ''}`).join('\n')}`]
           : []),
+        `DADOS AINDA NÃO ROLADOS: ${params.waiting?.join('; ') || 'nenhum, deixe early vazio'}`,
         `NÃO PODEM AGIR NESTA CENA: ${params.still?.join(', ') || 'ninguém nesta lista, deixe actors vazio'}`,
         `NARRAÇÃO:\n${params.narration}`,
       ].join('\n\n'),
@@ -263,6 +268,13 @@ export function parseSceneAudit(
   });
   return { narration: scene.narration, agency: agency.slice(0, 4), unanswered: [...new Set(unanswered)] };
 }
+
+/** Mudanças gravadas que a cena não conta: o jogador veria a ficha mudar sem saber por quê. */
+export const parseUntold = (res: AIGenerateResult, executions: ToolExecutionRecord[]): ToolExecutionRecord[] => {
+  const raw = readPayload(res)?.untold;
+  const committed = executions.filter((t) => t.committed);
+  return [...new Set((Array.isArray(raw) ? raw : []).map(Number))].map((n) => committed[n - 1]).filter(Boolean);
+};
 
 /** O que pede outra redação. Vontade inventada não entra: a frase é cortada no fim, sem nova ida à IA. */
 export const auditViolations = (audit: SceneAudit | undefined): string[] => [
@@ -591,6 +603,8 @@ export async function applyNarratedChanges(params: {
       }
       case 'item_gain':
         if (!item || !pending(`gain:${itemKey}`, `${char.name} não recebeu ${item}.`)) break;
+        // A mesma coisa já foi para a mochila de outra pessoa nesta cena: só entra em duas se o texto disser quem mais a recebeu.
+        if (world.characterNames(campaignId).some((n) => n !== char.name && lookup(marks, n, `gain:${itemKey}`) === 'done') && !normalizeText(change.evidence).split(' ').includes(normalizeText(char.name).split(' ')[0])) break;
         await run('update_character', {
           characterName: char.name,
           addItem: { name: item, type: change.itemType ?? 'misc', quantity },

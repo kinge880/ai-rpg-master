@@ -1358,6 +1358,17 @@ describe('Décima terceira medição na mesa de verdade', () => {
     expect(t.hero('Brida').gold).toBe(gold);
   });
 
+  it('bastidores recusados por excesso de pedidos tentam de novo, sem prender a cena', async () => {
+    hurry();
+    const t = table({});
+    const seen = nvidia(t, (stage, nth) => (stage === 'update_backstage' && nth === 1 ? 'NVIDIA NIM (429): limite' : undefined));
+    t.act('Brida', 'Olho o mar');
+    const scene = await t.turn();
+    expect(scene.narrationEvent).toBeTruthy();
+    await t.ai.backstageDone(t.id);
+    expect(seen.update_backstage).toBe(2);
+  });
+
   it('a cobrança não espera os bastidores da cena anterior', async () => {
     const t = table({ reply: 'aceita', getsIs: 'informacao', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })] });
     hurry();

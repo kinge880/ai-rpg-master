@@ -288,6 +288,7 @@ const ALL_TOOLS: AIToolDefinition[] = [
       type: 'object',
       properties: {
         summary: { type: 'string' },
+        how: { type: 'string', enum: ['derrotados', 'fuga', 'rendicao', 'acordo'], description: 'Como acabou. Inimigo ainda de pé só sai por fuga, rendição ou acordo.' },
       },
     },
   },

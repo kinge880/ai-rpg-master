@@ -3,7 +3,7 @@ import { WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { WorldManager } from '../world/worldManager.js';
 import { rollDiceExpression } from '../engine/dice.js';
-import { findByName, normalizeText, readCondition } from '../engine/transactions.js';
+import { findByName, isMoney, normalizeText, readCondition } from '../engine/transactions.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { sentences } from './secrets.js';
 import { SCENE_FACTS_SCHEMA, isGrounded, readSceneFacts, type SceneFacts } from './sceneFacts.js';
@@ -111,7 +111,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
       untold: { type: 'array', items: { type: 'number' }, description: 'Números das MUDANÇAS JÁ REGISTRADAS que a narração nem sugere: quem lesse a cena estranharia a ficha. Quase sempre vazio.' },
       unanswered: { type: 'array', items: { type: 'string' }, description: 'Personagens que agiram e cuja ação não teve nenhum resultado na narração. Quase sempre vazio.' },
     },
-    required: ['changes', 'actors', 'rolls', 'early', 'untold'],
+    required: ['changes', 'actors', 'rolls', 'early', 'undone', 'untold'],
   },
 };
 
@@ -350,10 +350,10 @@ export function registeredSinceLastScene(db: GameDatabase, campaignId: string, p
   return registeredIn(events.slice(scenesIn(events, playerId).at(-1)! + 1), playerId);
 }
 
-/** O que a cena anterior registrou: entre a penúltima narração e a última, e o acerto que veio logo depois dela. */
+/** O que as últimas três cenas registraram, com o acerto que veio logo depois de cada uma. */
 export function lossesInLastScene(db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] {
   const events = db.listStoryEvents(campaignId, 200);
-  return registeredIn(events.slice((scenesIn(events, playerId).at(-2) ?? -1) + 1), playerId);
+  return registeredIn(events.slice((scenesIn(events, playerId).at(-4) ?? -1) + 1), playerId);
 }
 
 const scenesIn = (events: GameEvent[], playerId?: string): number[] => [
@@ -463,6 +463,8 @@ export async function applyNarratedChanges(params: {
   executions: ToolExecutionRecord[];
   /** Pagamento igual ao da cena anterior, que ninguém declarou de novo. */
   paidBefore?: (hero: string, amount: number | undefined) => boolean;
+  /** A cena contou uma luta, mesmo já encerrada: quem tira vida nela é o combate, nunca o texto. */
+  fight?: boolean;
 }): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
   const { db, world, campaignId, narration } = params;
   const applied: ToolExecutionRecord[] = [];
@@ -489,8 +491,15 @@ export async function applyNarratedChanges(params: {
   const order = (c: NarratedChange) => (['purchase', 'sale', 'give'].includes(c.kind) ? 0 : c.kind === 'death' ? 2 : 1);
   const changes = [...params.changes].sort((a, b) => order(a) - order(b));
 
+  const fight = params.fight || Boolean(db.getCombat(campaignId)?.active);
   for (const change of changes) {
     if (!isGrounded(change.evidence, narration)) continue;
+    // Dinheiro é número da ficha, nunca objeto comprado, vendido ou guardado.
+    if (change.item && isMoney(change.item)) {
+      if (change.kind === 'purchase' || change.kind === 'sale') continue;
+      const as = ({ item_gain: 'gold_gain', item_loss: 'gold_spend' } as Record<string, string>)[change.kind];
+      Object.assign(change, { kind: as ?? change.kind, amount: change.amount ?? change.quantity, item: undefined });
+    }
     const wrong = mismatches.length;
     await settle(change);
     if (mismatches.length > wrong) denied.push(change.evidence);
@@ -503,7 +512,7 @@ export async function applyNarratedChanges(params: {
 
     if (!char) {
       if (change.kind !== 'damage' && change.kind !== 'death') return;
-      const tokens = db.getCombat(campaignId)?.active ? db.getTacticalMap(campaignId)?.tokens ?? [] : [];
+      const tokens = fight ? db.getTacticalMap(campaignId)?.tokens ?? [] : [];
       const found = findByName(tokens, change.character);
       if (found.status !== 'found') return settleNpcDeath(change);
       if (found.entry.hpCurrent <= 0) return;
@@ -511,7 +520,7 @@ export async function applyNarratedChanges(params: {
       const mark = lookup(marks, token.name, 'damage');
       if (mark === 'refused') {
         mismatches.push(`O ataque contra ${token.name} errou: não houve ferimento.`);
-      } else if (!mark) {
+      } else if (!mark && db.getCombat(campaignId)?.active && change.kind !== 'death' && !world.findCharacter(campaignId, change.hitBy ?? '')) {
         const dice = change.severity === 'severe' ? '3d6' : change.severity === 'moderate' ? '2d6' : '1d6';
         const amount = Math.max(1, Math.round(Math.min(MAX_NARRATED_HP, change.amount || rollDiceExpression(dice).total)));
         await run('update_tactical_map', { tokenName: token.name, hpDelta: -amount });
@@ -542,18 +551,14 @@ export async function applyNarratedChanges(params: {
         // Ninguém se fere com o próprio golpe: quem bateu foi anotado no lugar de quem apanhou.
         const hitter = change.hitBy ? world.findCharacter(campaignId, change.hitBy) : undefined;
         if (hitter?.id === char.id) break;
-        const fight = db.getCombat(campaignId)?.active ? db.getTacticalMap(campaignId)?.tokens ?? [] : undefined;
-        if (fight && !lookup(marks, char.name, 'damage')) {
-          // Na luta, golpe só vale se passou pelo combate. O lugar ainda pode ferir.
-          const foe = change.hitBy ? findByName(fight, change.hitBy) : undefined;
-          if (foe?.status === 'found') {
-            // Se foi ele quem levou um golpe agora, a conferência só trocou os dois.
-            if (!lookup(marks, foe.entry.name, 'damage')) mismatches.push(`${foe.entry.name} não feriu ${char.name} nesta cena.`);
-            break;
-          }
-          if (!/^(?:o )?ambiente$/i.test(change.hitBy ?? '')) break;
+        if (fight && change.kind === 'damage' && !lookup(marks, char.name, 'damage')) {
+          // Em cena de luta, ler quem bateu em quem é incerto demais para mexer na ficha: o combate e o Mestre já registraram.
+          const foe = change.hitBy ? findByName(db.getTacticalMap(campaignId)?.tokens ?? [], change.hitBy) : undefined;
+          // Se foi ele quem levou um golpe agora, a conferência só trocou os dois.
+          if (foe?.status === 'found' && !lookup(marks, foe.entry.name, 'damage')) mismatches.push(`${foe.entry.name} não feriu ${char.name} nesta cena.`);
+          break;
         }
-        if (pending('damage', `O golpe contra ${char.name} não causou dano.`)) {
+        if (pending('damage', `O golpe contra ${char.name} não causou dano.`) && !fight) {
           // Número que o texto não diz é invenção da conferência: aí o servidor sorteia pela gravidade.
           if (change.kind === 'damage' && change.amount && new RegExp(`(?<!\\d)${change.amount}(?!\\d)`).test(narration)) {
             await run('update_character', {

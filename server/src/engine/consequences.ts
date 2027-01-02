@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { ATTRIBUTE_KEYS, EQUIPMENT_CATALOG, type Ability, type Character, type CombatStance, type Effect, type Intensity, type InventoryItem, type ItemUse, type Stat } from '@rpg/shared';
 import { rollDiceExpression } from './dice.js';
 import { applyHpChange, applyPeChange, applyXpChange, resolveHazardDamage, syncCharacterDefenses } from './rules.js';
-import { consumeInventoryItem, findByName, normalizeText, readCondition, transferCharacterGold } from './transactions.js';
+import { consumeInventoryItem, findByName, isMoney, normalizeText, readCondition, transferCharacterGold } from './transactions.js';
 
 /**
  * Motor de consequências. As causas são infinitas (queda, feitiço, suborno, incêndio, mordida, aposta), mas o que
@@ -236,6 +236,13 @@ export function applyEffects(party: Character[], effects: Effect[]): EffectsResu
       const owners = e.change === 'lose' && e.what === 'item' ? [...sheets.values()].filter((c) => c.id !== find(e.who)!.id && findByName(c.inventory, e.name ?? '').status === 'found') : [];
       if (e.change === 'gain') e = { ...e, to: undefined };
       else if (owners.length === 1) e = { ...e, who: owners[0].name };
+    }
+    if (e.what === 'item' && e.name && isMoney(e.name)) {
+      if (e.amount === undefined) {
+        skipped.push('dinheiro sem quantia');
+        continue;
+      }
+      e = { who: e.who, what: 'gold', change: e.change, amount: e.amount, to: e.to };
     }
     const before = find(e.who);
     if (!before) return fail(`personagem "${e.who}" não encontrado ou ambíguo. Personagens da mesa: ${party.map((c) => c.name).join(', ') || 'nenhum'}.`);

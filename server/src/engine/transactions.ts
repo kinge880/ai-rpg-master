@@ -53,6 +53,9 @@ export type NameLookup<T> = { status: 'found'; entry: T } | { status: 'ambiguous
  * Resolve um nome citado pelo Mestre para uma entrada real: ignora acentos e maiúsculas; o nome exato vence;
  * nome parcial só vale por palavras inteiras e quando corresponde a uma única entrada.
  */
+/** A moeda do jogo é um número da ficha. Moeda de outro material ou com história própria continua sendo um objeto. */
+export const isMoney = (name: string): boolean => /^(?:\d+ )?(?:(?:moedas?|po)(?: de ouro)?|pecas? de ouro)$/.test(normalizeText(name));
+
 /** Cada palavra no singular, para comparar nomes já sem acento. */
 const singular = (text: string): string =>
   text.split(' ').map((w) => (w.length < 4 ? w : w.replace(/[oa]es$/, 'ao').replace(/ns$/, 'm').replace(/s$/, ''))).join(' ');
@@ -67,6 +70,9 @@ export function findByName<T extends { name: string }>(entries: T[], query: stri
   const written = has((s) => s);
   // "Adaga" também acha "Adagas Gêmeas", e "poções" acha "Poção de Cura".
   const partial = written.length > 0 ? written : has(singular);
+  // "Adaga Gêmea (x1)": a quantidade não faz parte do nome.
+  const bare = target.replace(/^(?:\d+x?|x\d+) | (?:x\d+|\d+x)$/g, '');
+  if (partial.length === 0 && bare !== target) return findByName(entries, bare);
   if (partial.length === 1) return { status: 'found', entry: partial[0] };
   return partial.length > 1 ? { status: 'ambiguous', options: partial } : { status: 'missing' };
 }

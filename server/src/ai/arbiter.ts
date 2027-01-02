@@ -3,6 +3,8 @@ import { findByName } from '../engine/transactions.js';
 import { contentStems } from './lexicon.js';
 import type { AIGenerateResult, AIMessage, AIToolDefinition } from './types.js';
 
+const KINDS = ['faz', 'ataca', 'procura', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'];
+
 /**
  * O árbitro lê o que cada jogador fez e responde, pelo bom senso, o que isso causa a quem fez e se depende de dado.
  * Roda junto com a direção da cena, antes da narração, e só preenche o que o Mestre deixou sem registrar.
@@ -21,13 +23,14 @@ export const ARBITER_TOOL: AIToolDefinition = {
           // As letras mantêm a ordem do raciocínio em modelos que devolvem os campos em ordem alfabética.
           properties: {
             a_character: { type: 'string', description: 'Quem age.' },
-            b_kind: { type: 'string', enum: ['faz', 'ataca', 'procura', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia ou atira em outra pessoa ou criatura, agora, para ferir. Segurar, empurrar e jogar algo fora é faz. procura: examina, lê, segue, escuta, revista ou paga para descobrir algo. pergunta e pensa: nada acontece ainda.' },
+            b_kind: { type: 'string', enum: KINDS, description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia ou atira em outra pessoa ou criatura, agora, para ferir. Segurar, empurrar e jogar algo fora é faz. procura: examina, lê, segue, escuta, revista ou paga para descobrir algo. pergunta e pensa: nada acontece ainda.' },
             c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 12 palavras.' },
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
             e_fall_meters: { type: 'number', description: 'Metros de queda livre. 0 se não há, ou se corda, água ou magia segura.' },
             f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
             g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
-            h_opposed: { type: 'string', description: 'Quem resiste a esta ação, se o resultado é incerto. Vazio se ninguém resiste.' },
+            g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
+            h_opposed: { type: 'string', description: 'Quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
@@ -51,6 +54,8 @@ export interface Ruling {
   fallMeters?: number;
   goldSpent: number;
   itemLost?: string;
+  /** Colega que recebe o item. */
+  itemTo?: string;
   /** Alguém resiste: o resultado é do dado. */
   opposed?: string;
   /** A ação tenta ferir alguém: nunca se resolve sem dado. */
@@ -59,6 +64,8 @@ export interface Ruling {
   dc: number;
 }
 
+/** Fora da lista ("segurar", "empurrar"), a IA escreveu o próprio verbo: a pessoa age. */
+const kindOf = (r: Record<string, unknown>): string => (KINDS.includes(str(r.b_kind)) || !str(r.b_kind) ? str(r.b_kind) : 'faz');
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
 
@@ -85,7 +92,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
   if (!Array.isArray(raw)) return undefined;
   const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   return raw.flatMap((r: Record<string, unknown>): Ruling[] => {
-    if (!r || typeof r !== 'object' || !['faz', 'ataca', 'procura'].includes(String(r.b_kind))) return [];
+    if (!r || typeof r !== 'object' || !['faz', 'ataca', 'procura'].includes(kindOf(r))) return [];
     const found = findByName(characters, str(r.a_character));
     if (found.status !== 'found') return [];
     const mine = actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' ');
@@ -94,6 +101,11 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const item = findByName(found.entry.inventory, str(r.g_item_lost));
     const said = contentStems(mine);
     const fall = num(r.e_fall_meters);
+    // Entregar a um colega não é perder. Sem resposta do árbitro, vale o único colega de quem o jogador falou.
+    const mates = characters.filter((c) => c.id !== found.entry.id);
+    const receiver = findByName(mates, str(r.g_item_to));
+    const spoken = mates.filter((c) => [...contentStems(c.name)].some((w) => said.has(w)));
+    const itemTo = receiver.status === 'found' ? receiver.entry.name : !str(r.g_item_to) && spoken.length === 1 ? spoken[0].name : undefined;
     // O ferimento de um golpe é de quem o leva, e a arma usada não se perde. Quem só examina também não gasta nada.
     // Golpe sem alvo não é golpe: quem atira a adaga no mar só fica sem ela.
     const target = r.b_kind === 'ataca' ? named(r.h_opposed) : undefined;
@@ -107,6 +119,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       goldSpent: spends ? Math.max(0, Math.round(num(r.f_gold_spent))) : 0,
       // Ninguém perde um item de que não falou.
       itemLost: spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
+      itemTo,
       opposed: named(r.h_opposed),
       attacks: target,
       attribute: str(r.i_attribute) || undefined,
@@ -122,13 +135,15 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
 export function parseCertain(res: AIGenerateResult, actions: Action[], characters: Character[], npcs: NPCEntity[]): string[] {
   const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
   return (Array.isArray(raw) ? raw : []).flatMap((r: Record<string, unknown>) => {
-    if (!r || (r.k_can_fail !== false && r.k_can_fail !== 'false') || !['faz', 'ataca', 'pensa', 'so_fala'].includes(String(r.b_kind))) return [];
+    if (!r || (r.k_can_fail !== false && r.k_can_fail !== 'false') || !['faz', 'ataca', 'pensa', 'so_fala'].includes(kindOf(r))) return [];
     if (named(r.h_opposed)) return [];
     const found = findByName(characters, String(r.a_character ?? ''));
     if (found.status !== 'found') return [];
     const said = contentStems(actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' '));
     const withSomeone = npcs.some((n) => [...contentStems(n.name)].some((w) => said.has(w)));
-    return withSomeone && !(Number(r.f_gold_spent) > 0) ? [] : [found.entry.name];
+    // Quem se machuca por escolha própria não depende de quem está olhando.
+    const hurtsSelf = ['minor', 'moderate', 'severe', 'deadly'].includes(String(r.d_harm));
+    return withSomeone && !hurtsSelf && !(Number(r.f_gold_spent) > 0) ? [] : [found.entry.name];
   });
 }
 
@@ -147,6 +162,6 @@ export const effectsOfRuling = (r: Ruling): Array<Array<Record<string, unknown>>
     r.fallMeters || r.harm ? [{ who: r.character, what: 'hp', change: 'lose', ...(r.fallMeters ? { fallMeters: r.fallMeters } : { intensity: r.harm }) }] : [],
     [
       ...(r.goldSpent > 0 ? [{ who: r.character, what: 'gold', change: 'lose', amount: r.goldSpent }] : []),
-      ...(r.itemLost ? [{ who: r.character, what: 'item', change: 'lose', name: r.itemLost }] : []),
+      ...(r.itemLost ? [{ who: r.character, what: 'item', change: 'lose', name: r.itemLost, ...(r.itemTo ? { to: r.itemTo } : {}) }] : []),
     ],
   ].filter((group) => group.length > 0);

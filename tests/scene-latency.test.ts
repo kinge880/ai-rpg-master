@@ -286,7 +286,7 @@ describe('Ficha, dado e texto saem da mesma decisão', () => {
   });
 
   it('a ficha mexida pelas regras chega ao narrador como resultado oficial', async () => {
-    expect((await play([['apply_consequences', { cause: 'corda áspera', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]])).told).toMatch(/RESULTADO OFICIAL[\s\S]*-2/);
+    expect((await play([['apply_consequences', { cause: 'corda áspera', effects: [{ who: 'Kael', what: 'hp', change: 'lose', amount: 2 }] }]])).told).toMatch(/RESULTADO OFICIAL[\s\S]*Kael: leva um ferimento/);
   });
 
   it('conferência travada não segura a cena, e a ficha é acertada depois', async () => {

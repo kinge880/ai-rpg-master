@@ -82,12 +82,12 @@ export const briefTool = (rules: string[], places: string[] = []): AIToolDefinit
   parameters: {
     ...SCENE_TOOL.parameters,
     properties: {
-      a_place: { type: 'string', enum: [...places, NEW_PLACE], description: `Onde os heróis estão ao fim desta cena. O primeiro é onde já estavam. Quem andou, desceu ou entrou chegou: é outro da lista ou ${NEW_PLACE}.` },
+      a_place: { type: 'string', enum: [...places, NEW_PLACE], description: `Onde os heróis estão ao fim desta cena. O primeiro é onde já estavam. Quem andou, desceu ou entrou chegou, e a porta de um lugar já é esse lugar: é outro da lista ou ${NEW_PLACE}.` },
       a_new_place: { type: 'string', description: `Só com ${NEW_PLACE}: um nome curto e próprio para ele.` },
       a_moves: {
         type: 'array',
         maxItems: 3,
-        description: 'Pessoas do mundo que mudaram de lugar NESTA cena. Quem não está aqui fica onde estava, mesmo que o grupo saia. Quase sempre vazio.',
+        description: 'Pessoas do mundo que mudaram de lugar NESTA cena. Nunca um herói. Quem não está aqui fica onde estava, mesmo que o grupo saia. Quase sempre vazio.',
         items: { type: 'object', properties: { name: { type: 'string' }, does: { type: 'string', enum: [...MOVES] }, proof: { type: 'string', description: 'A frase da ação do jogador ou de beats que mostra isso, com o nome da pessoa.' } }, required: ['name', 'does', 'proof'] },
       },
       a_rules: {

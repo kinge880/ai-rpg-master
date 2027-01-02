@@ -922,7 +922,7 @@ export class AIOrchestrator {
     /** O jogador falou dessa pessoa ou criatura. */
     const cited = (who: unknown, name: unknown) => [...contentStems(String(name ?? ''))].some((w) => contentStems(speechOf(who)).has(w));
     /** Quem escolhe a magia é o jogador. Se ele citou uma, as outras ficam guardadas; e a da cena anterior não é gasta de novo sem ele falar dela. Cura sem nome continua valendo. */
-    const notCast = (who: unknown, ability: unknown): boolean => {
+    const notCast = (who: unknown, ability: unknown, costOnly = false): boolean => {
       const sheet = this.db.listCharacters(campaignId).find((c) => c.id === heroOf(who))?.abilities ?? [];
       const own = findByName(sheet, String(ability ?? ''));
       if (own.status !== 'found') return false;
@@ -931,6 +931,8 @@ export class AIOrchestrator {
       const share = (n: string) => [...contentStems(n)].filter((w) => said.has(w)).length / Math.max(1, contentStems(n).size);
       const best = Math.max(...sheet.map((a) => share(a.name)));
       if (best > 0) return share(own.entry.name) < best;
+      // A energia de uma magia sai quando ela é usada. Citada só na causa de um gasto, e não pelo jogador, é lembrança das cenas anteriores.
+      if (costOnly) return true;
       const before = this.db.listTurnTraces(campaignId, 3).flatMap((t) => t.tools).some((t) => t.committed && t.name === 'use_ability' && heroOf(t.args.characterName) === heroOf(who) && normalizeText(String(t.args.abilityName ?? '')) === normalizeText(own.entry.name));
       return before && abilityEffect(own.entry)?.kind !== 'heal';
     };
@@ -1200,7 +1202,7 @@ export class AIOrchestrator {
         }
         // Na luta, quem cobra a energia é a habilidade usada. Golpe comum não cansa.
         if (isEffort(e) && hero && fought()) return [];
-        if (isEffort(e) && hero && this.db.listCharacters(campaignId).find((c) => c.id === hero)?.abilities.some((a) => contentStems(`${args.cause ?? ''} ${e.name ?? ''}`).size > 0 && normalizeText(`${args.cause ?? ''} ${e.name ?? ''}`).includes(normalizeText(a.name)) && notCast(e.who, a.name))) return [];
+        if (isEffort(e) && hero && this.db.listCharacters(campaignId).find((c) => c.id === hero)?.abilities.some((a) => contentStems(`${args.cause ?? ''} ${e.name ?? ''}`).size > 0 && normalizeText(`${args.cause ?? ''} ${e.name ?? ''}`).includes(normalizeText(a.name)) && notCast(e.who, a.name, true))) return [];
         if (isAfflict(e) && hero) {
           const r = rulingOf(rulings, e.who);
           const hurtNow = effectsOf(args).some((x) => isHarm(x) && heroOf(x.who) === hero);
@@ -1584,6 +1586,18 @@ export class AIOrchestrator {
     }
     if (!rulings && !storyMode) for (const a of acts) this.world.markStriker(campaignId, a.character);
     const judged = acts.length ? await this.applyRulings(campaignId, acts, { storyMode, secret: audience.mode === 'private', executions: toolExecutions, noDeal, aim: (target, attacker) => nthFoe(speechOf(attacker)) ?? aim(target, attacker) }) : [];
+    // A magia que o jogador chamou pelo nome acontece, mesmo que o Mestre a tenha esquecido. Na luta, ela vai junto com o golpe.
+    if (directed && ledgerEnabled && !storyMode && !inFight && !fought())
+      for (const r of (rulings ?? []).filter((r) => !r.attacks)) {
+        const said = contentStems(speechOf(r.character));
+        const sheet = this.db.listCharacters(campaignId).find((c) => c.id === heroOf(r.character))?.abilities ?? [];
+        for (const ability of sheet.filter((a) => contentStems(a.name).size > 0 && [...contentStems(a.name)].every((w) => said.has(w)))) {
+          const args = { characterName: heroName(r.character), abilityName: ability.name };
+          if (toolExecutions.some((t) => heroOf(t.args.characterName ?? t.args.attackerName) === heroOf(r.character) && normalizeText(String(t.args.abilityName ?? '')) === normalizeText(ability.name))) continue;
+          const done = await executeGMTool(this.db, this.world, campaignId, 'use_ability', args);
+          judged.push({ toolName: 'use_ability', args, authorized: !done.failed, executed: true, committed: !done.failed, output: done.output });
+        }
+      }
     for (const entry of judged) {
       toolExecutions.push(entry);
       if (entry.committed) {
@@ -1748,7 +1762,18 @@ export class AIOrchestrator {
       const map = this.db.getWorldMap(campaignId);
       const open = waiting.length > 0;
       const going = audience.mode === 'public' ? placeAfter(where, placesKnown(where, map), brief?.place, brief?.newPlace) : where.place;
-      const target = findLeaks(going, secrets, known).length > 0 && !nodeAt(map, going) ? where.place : going;
+      const choices = placesKnown(where, map);
+      const safe = findLeaks(going, secrets, known).length > 0 && !nodeAt(map, going) ? where.place : going;
+      const walkers = (rulings ?? []).filter((r) => r.goes);
+      /** O que só este lugar tem no nome, e não o lugar atual. */
+      const mark = (p: string) => [...contentStems(p)].filter((w) => !contentStems(where.place).has(w));
+      const heroBeats = (hero: string) => (brief?.beats ?? []).filter((_, i) => heroOf(brief?.causes?.[i]) === heroOf(hero)).join(' ');
+      const headed = safe !== where.place ? [] : choices.filter((p) => mark(p).length > 0 && walkers.some((r) => [speechOf(r.character), heroBeats(r.character)].every((t) => mark(p).every((w) => contentStems(t).has(w)))));
+      const onlyStrikes = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && r.strikes));
+      // O jogador disse aonde ia, e a cena mostra que foi: a IA só esqueceu de mudar o lugar. E quem ficou golpeando não voltou a um lugar antigo.
+      const target = headed.length === 1 ? headed[0] : onlyStrikes && where.trail.includes(safe) ? where.place : safe;
+      // O Mestre trocou a ação por um passeio: o que o jogador escreveu é o que acontece.
+      const swapped = target !== safe && onlyStrikes ? roundActions.filter((e) => { const did = contentStems(heroBeats(e.actorName ?? '')); return ![...contentStems(e.content)].some((w) => did.has(w)); }) : [];
       const place = open ? where.place : target;
       const npcNames = [...new Set([...this.db.listNPCs(campaignId).map((n) => n.name), ...where.here, ...Object.keys(where.away)])].map((name) => ({ name }));
       const asNpc = (said: string) => {
@@ -1763,7 +1788,7 @@ export class AIOrchestrator {
         return line && [...contentStems(name)].some((w) => contentStems(line).has(w)) && repeatedSentences(m.proof, everTold).length === 0 && !(m.does === MOVES[0] && name in where.away);
       }).map((name) => ({ ...m, name })));
       // Voltaram a um lugar conhecido falando de alguém que está nesta cena: foi até essa pessoa que eles foram, mesmo que o lugar dela esteja anotado com outro nome.
-      if (place !== where.place && placesKnown(where, map).includes(place)) {
+      if (place !== where.place && choices.includes(place)) {
         for (const name of called_) if ((brief?.npcs ?? []).some((n) => asNpc(n.name).includes(name))) moves.push({ name, does: MOVES[1], proof: '' });
       }
       const stands: Whereabouts = audience.mode === 'public' && !open
@@ -1771,6 +1796,12 @@ export class AIOrchestrator {
         : where;
       absent = audience.mode === 'public' ? Object.keys(stands.away).filter((n) => !called_.includes(n) && !heroOf(n)) : [];
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);
+      if (swapped.length > 0) {
+        const gone = swapped.map((e) => heroOf(e.actorName));
+        const kept = plan.brief.beats.map((text, i) => ({ text, cause: plan.brief.causes?.[i] ?? '' })).filter((x) => !gone.includes(heroOf(x.cause)));
+        plan.brief = { ...plan.brief, beats: [...swapped.map((e) => `${e.actorName}: ${e.content}`), ...kept.map((x) => x.text)], causes: [...swapped.map((e) => e.actorName ?? ''), ...kept.map((x) => x.cause)], hook: '' };
+        trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro trocou a ação de ${swapped.map((e) => e.actorName).join(', ')}: vale a fala do jogador.`] });
+      }
       brief = dropAbsent(plan.brief, absent, characters.map((c) => c.name), placesKnown(where, map));
       if (audience.mode === 'public' && waiting.length === 0 && roundActions.length + decided.tries.length > 0) {
         const reached = place !== where.place;
@@ -2396,14 +2427,14 @@ export class AIOrchestrator {
           {
             model,
             messages: backstageMessages(opening, { narration: cleanNarration, results: told(toolExecutions, true), facts, where: isPrivateDelivery ? undefined : readWhereabouts(this.db, campaignId) }),
-            tools: [backstageTool(isPrivateDelivery)],
+            tools: [backstageTool(isPrivateDelivery, facts.flatMap((f, i) => (f.kind === 'promise' && f.status === 'open' ? [i + 1] : [])).slice(-6))],
             toolChoice: BACKSTAGE_TOOL_NAME,
             temperature: 0.7,
           },
           30000
         );
         if (!stands()) return;
-        const { news } = parseLedgerNews(res, { narration: cleanNarration, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId), heroes: this.db.listCharacters(campaignId).map((c) => c.name) });
+        const { news } = parseLedgerNews(res, { narration: cleanNarration, playerActions: roundActions.map((e) => `${e.actorName || 'Jogador'}: ${e.content}`), facts, npcs: this.db.listNPCs(campaignId), since: (f) => this.db.listStoryEvents(campaignId, 200).filter((e) => e.type === 'narration' && e.visibility === 'public' && e.createdAt > f.createdAt).map((e) => e.content).join('\n'), heroes: this.db.listCharacters(campaignId).map((c) => c.name) });
         // Quem escreve aqui conhece os segredos, e isto chega às telas: só passa o que a mesa já pode saber.
         const hidden = [...secrets, ...secretsNow()];
         // O que foi pago nesta cena não é dívida, mesmo que o texto ainda fale no preço.

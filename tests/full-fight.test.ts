@@ -2420,6 +2420,37 @@ describe('Onde cada um está', () => {
     expect(out('Brida guarda a espada e sopra a brasa.', 'Guarda Brás')).toEqual([]);
   });
 
+  it('quem disse aonde ia e foi, chega na mesma cena', async () => {
+    let judge: Row[] = [judged('Brida', 'vai', { k_can_fail: false })];
+    const t = table({ judge: () => judge, brief: () => ({ a_place: 'Cais de Sal-Gema', beats: [{ cause: 'Brida', text: 'Brida chega à porta do farol e encosta a mão na madeira.' }] }) });
+    db.updateCampaignMeta(t.id, { currentScene: 'Cais de Sal-Gema' });
+    t.world.updateWorldMap({ campaignId: t.id, addOrUpdateNodes: [{ id: 'farol', name: 'Farol de Sal-Gema', type: 'ruins', x: 300, y: 300, discovered: true, description: '' }] });
+    t.act('Brida', 'Olho o farol ao longe');
+    judge = [judged('Brida', 'procura')];
+    await t.turn();
+    expect(db.getCampaignById(t.id)!.currentScene).toBe('Cais de Sal-Gema');
+    judge = [judged('Brida', 'vai', { k_can_fail: false })];
+    t.act('Brida', 'Sigo sozinha até a porta do farol');
+    await t.turn();
+    expect(db.getCampaignById(t.id)!.currentScene).toBe('Farol de Sal-Gema');
+  });
+
+  it('o Mestre não troca o golpe do jogador por uma volta ao lugar de antes', async () => {
+    let brief: Row = { a_place: 'Portaria de Tuco' };
+    let judge: Row[] = [judged('Brida', 'vai', { k_can_fail: false })];
+    const t = table({ brief: () => brief, judge: () => judge });
+    db.updateCampaignMeta(t.id, { currentScene: 'Adega da Dona Cremilda' });
+    places(t);
+    t.act('Brida', 'desço até a portaria');
+    await t.turn();
+    brief = { a_place: 'Adega da Dona Cremilda', beats: [{ cause: 'Brida', text: 'Brida desce a escada e volta ao topo.' }] };
+    judge = [judged('Brida', 'ataca', { h_opposed: 'parede', h_opposed_is: 'coisa', k_can_fail: false })];
+    t.act('Brida', 'lanço a espada na parede');
+    await t.turn();
+    expect(db.getCampaignById(t.id)!.currentScene).toBe('Portaria de Tuco');
+    expect(t.told.at(-1)).not.toContain('volta ao topo');
+  });
+
   it('o dado segura o passo, e o caminho que se abriu não se perde', async () => {
     let brief: Row = { a_place: 'Portaria de Tuco' };
     let rules: Tool[] = [['request_roll', { targetCharacterName: 'Brida', reason: 'Passar pelo vão', attribute: 'DES', dc: 12 }]];
@@ -2462,6 +2493,33 @@ describe('Magia e sussurro', () => {
     t.act('Brida', 'lanço misseis magicos na pareded');
     await t.turn();
     expect(t.hero('Brida').peCurrent).toBe(6);
+  });
+  it('magia citada só na causa do gasto não cobra, e a que o jogador chamou acontece mesmo esquecida pelo Mestre', async () => {
+    let rules: Tool[] = [['apply_consequences', { cause: 'Brida usa Escudo Mágico e Premonição & Telepatia na escada', effects: [{ who: 'Brida', what: 'pe', change: 'lose', amount: 3 }] }]];
+    let judge: Row[] = [judged('Brida', 'vai', { k_can_fail: false })];
+    const t = table({ rules: () => rules, judge: () => judge });
+    mage(t);
+    t.act('Brida', 'Descer a escada');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(10);
+    rules = [];
+    judge = [judged('Brida', 'faz', { k_can_fail: false })];
+    t.act('Brida', 'Uso Escudo Mágico');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    judge = [];
+    t.act('Brida', 'Para que serve o Escudo Mágico?');
+    await t.turn();
+    expect(t.hero('Brida').peCurrent).toBe(8);
+  });
+  it('promessa: cada uma é perguntada, e só fecha com quem prometeu fazendo', () => {
+    db = new GameDatabase(':memory:');
+    const fact = { id: 'f1', kind: 'promise' as const, text: 'Lívia se comprometeu a descer', people: ['Lívia Três-Velas'], status: 'open' as const, createdAt: '' };
+    const read = (status: string, before: string, evidence = fact.text) => parseLedgerNews({ text: '', inputTokens: 0, outputTokens: 0, toolCalls: [{ id: 'x', name: 'update_backstage', arguments: { a_promises: [{ number: 1, status, evidence }] } }] }, { narration: 'Tuco ajeita o chapéu.', playerActions: [], facts: [fact], npcs: [], heroes: ['Lívia Três-Velas'], since: () => before }).news.settled;
+    expect(read('ja_cumprida', 'Lívia Três-Velas desce outro degrau.')).toEqual(['f1']);
+    expect(read('ainda_nao', 'Lívia Três-Velas desce outro degrau.')).toEqual([]);
+    expect(read('ja_cumprida', 'Dona Cremilda desce um degrau.')).toEqual([]);
+    expect(read('ja_cumprida', 'Lívia Três-Velas acende uma vela.')).toEqual([]);
   });
   it('o sussurro não conta segredo que o Mestre não liberou', async () => {
     let brief: Row = {};

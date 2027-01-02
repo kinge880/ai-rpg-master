@@ -7,6 +7,7 @@ import { compileGMContext } from '../server/src/memory/contextCompiler.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
 import { TurnHistory } from '../server/src/play/turnHistory.js';
 import { addWorldFact } from '../server/src/world/worldFacts.js';
+import { journey } from '../server/src/world/whereabouts.js';
 import { pathLines } from '../server/src/world/storyPath.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 
@@ -34,8 +35,9 @@ function table(playMode: PlayMode) {
   db.updateAIConfig({ voiceProvider: 'off', imageProvider: 'off', defaultProvider: 'teste' as never });
   const p = db.joinPlayer(id, 'J');
   db.saveCharacter(createCharacterFromInput({ campaignId: id, playerId: p.id, name: 'Brida', archetypeId: 'vanguard', race: 'Humano' }));
-  const say = { story: 'O mar bate nas pedras.', back: {} as Row, recap: '', fails: false };
+  const say = { story: 'O mar bate nas pedras.', back: {} as Row, recap: '', fails: false, deaf: false, brief: {} as Row };
   const summaries: string[] = [];
+  const scripts: string[] = [];
   const asked: string[] = [];
   const schemas: Row[] = [];
   ai.registerCustomProvider('teste', {
@@ -43,12 +45,13 @@ function table(playMode: PlayMode) {
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const call = (args: Row) => ({ ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] });
+      if (req.toolChoice === 'update_backstage' && say.deaf) throw new Error('NVIDIA NIM (429): limite');
       if (req.toolChoice === 'update_backstage') {
         asked.push(req.messages.map((m) => m.content).join('\n'));
         schemas.push((req.tools![0].parameters as { properties: Row }).properties);
         return call(say.back);
       }
-      if (req.toolChoice === 'direct_scene') return call({ a_rules: [], beats: [{ cause: 'mundo', text: say.story }], hook: 'O vento muda.' });
+      if (req.toolChoice === 'direct_scene') return call({ a_rules: [], beats: [{ cause: 'mundo', text: say.story }], hook: 'O vento muda.', ...say.brief });
       if (req.toolChoice) return call({});
       const system = req.messages[0].content;
       if (system.startsWith('Você é o RESUMIDOR')) {
@@ -56,6 +59,7 @@ function table(playMode: PlayMode) {
         if (say.fails) throw new Error('429');
         return { ...base, text: system.includes('Um capítulo terminou') ? say.recap : 'Resumo comum da cena no cais.' };
       }
+      if (system.startsWith('Você é o NARRADOR')) scripts.push(req.messages.at(-1)!.content);
       return { ...base, text: say.story };
     },
   } as never);
@@ -69,7 +73,7 @@ function table(playMode: PlayMode) {
   const path = (): StoryPath => db.getCampaignSecrets(id).narrativePlan.path!;
   const hero = () => world.findCharacter(id, 'Brida')!;
   const cards = () => db.listEvents(id, 100).filter((e) => e.metadata?.card === 'chapter_done');
-  return { id, world, play, path, hero, cards, asked, schemas, say, summaries, ai };
+  return { id, world, play, path, hero, cards, asked, schemas, say, summaries, scripts, ai };
 }
 const step = (number: number, evidence: string, status = 'ja_aconteceu') => ({ number, status, evidence });
 
@@ -139,7 +143,7 @@ describe('Caminho da história', () => {
 
   it('sem avanço, avisa o Mestre sem arrastar o grupo, e depois troca o capítulo', async () => {
     const t = table('story');
-    const follow = { b_course: 'segue_o_capitulo' };
+    const follow = { b_serves: '1' };
     await t.play('O mar bate.', { c_chapter: chapter() });
     for (let i = 0; i < 4; i++) await t.play('Chove no telhado.', follow);
     const lines = () => pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).join('\n');
@@ -156,7 +160,7 @@ describe('Caminho da história', () => {
   it('quem muda de rumo não é puxado de volta, e um passo dado de passagem não segura o capítulo', async () => {
     const t = table('rpg');
     t.world.updateNarrativePlan(t.id, { openMysteries: ['Quem apaga a lanterna do cais?'] });
-    const away = { b_course: 'cuida_de_outra_coisa' };
+    const away = { b_serves: 'nenhum' };
     const plan = () => pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).join('\n');
     await t.play('O mar bate.', { c_chapter: chapter() });
     // Falar de algo do capítulo não é segui-lo: vale a leitura da cena.
@@ -177,9 +181,10 @@ describe('Caminho da história', () => {
   it('quem volta ao capítulo o encontra de novo, e a troca não acontece', async () => {
     const t = table('story');
     await t.play('O mar bate.', { c_chapter: chapter() });
-    for (let i = 0; i < 4; i++) await t.play('Cheira a pão.', {}, 'Amasso o pão.');
-    expect(t.path().away).toBe(4);
-    await t.play('O cais aparece na neblina.', { b_course: 'segue_o_capitulo', c_chapter: chapter('Outro') }, 'Desço de novo.');
+    for (let i = 0; i < 4; i++) await t.play('Cheira a pão.', i < 2 ? { b_serves: 'nenhum' } : {}, 'Amasso o pão.');
+    // Sem leitura, ninguém sabe se o grupo se afastou.
+    expect(t.path().away).toBe(2);
+    await t.play('O cais aparece na neblina.', { b_serves: '2', c_chapter: chapter('Outro') }, 'Volto a procurar a barqueira.');
     expect(t.path().chapter!.title).toBe('A rota perdida');
     expect(pathLines(db.getCampaignSecrets(t.id).narrativePlan, false).join('\n')).toContain('Falta: Conseguir a chave de cobre');
   });
@@ -211,6 +216,74 @@ describe('Caminho da história', () => {
     expect(lines()).toContain('devolver o martelo');
     await t.play('Brida lembra que precisa devolver o martelo.');
     expect(lines()).not.toContain('Esquecido');
+  });
+
+  it('uma leitura solta não prende o grupo ao capítulo que ele largou, e o enredo largado sai da vista', async () => {
+    const t = table('rpg');
+    t.world.updateNarrativePlan(t.id, { worldBible: 'O faroleiro Anselmo afundou o navio por ordem da guilda.', openMysteries: ['Quem apaga a lanterna do cais?', 'Quem rouba a farinha do padeiro?'] });
+    db.saveQuests(t.id, [{ id: 'q', title: 'Reacender a lanterna', description: '', status: 'active' } as never]);
+    const master = () => compileGMContext(db, t.id).messages[0].content.split('=== CAPÍTULOS')[0];
+    await t.play('O mar bate.', { c_chapter: chapter() });
+    expect(master()).toContain('Reacender a lanterna');
+    // 1, 2, 1, 2, 3: a IA se engana uma vez e a conta só recua um passo.
+    for (const b_serves of ['nenhum', 'nenhum', '1', 'nenhum']) await t.play('Cheira a pão.', { b_serves }, 'Ajudo o padeiro.');
+    expect(t.path().away).toBe(2);
+    expect(master()).not.toMatch(/Quem apaga a lanterna|Reacender a lanterna|Quem rouba/);
+    await t.play('Cheira a pão.', { b_serves: 'nenhum' }, 'Entrego os pães.');
+    await t.play('Cheira a pão.', { b_serves: 'nenhum', c_chapter: chapter('O pão do cais', [{ change: 'O ladrão de farinha é pego', steps: [] }]) }, 'Procuro o ladrão.');
+    expect(t.path().chapter!.title).toBe('O pão do cais');
+    // No capítulo novo, só volta o que combina com ele.
+    expect(master()).toContain('Quem rouba a farinha do padeiro?');
+    expect(master()).not.toMatch(/Quem apaga a lanterna|Reacender a lanterna/);
+  });
+
+  it('o roteiro que arrasta o grupo de volta perde essa parte, e quem fala do assunto o encontra', async () => {
+    const t = table('rpg');
+    t.world.updateNarrativePlan(t.id, { worldBible: 'O faroleiro Anselmo afundou o navio por ordem da guilda.' });
+    await t.play('O mar bate.', { c_chapter: chapter() });
+    for (let i = 0; i < 2; i++) await t.play('Cheira a pão.', { b_serves: 'nenhum' }, 'Ajudo o padeiro.');
+    t.say.brief = { beats: [{ cause: 'Brida', text: 'Brida fecha a rachadura do forno.' }, { cause: 'mundo', text: 'O contrabandista ronda o porto.' }], hook: 'A lanterna pisca no cais.' };
+    await t.play('O forno volta a aquecer.', { b_serves: 'nenhum' }, 'Conserto o forno.');
+    expect(t.scripts.at(-1)).toContain('fecha a rachadura');
+    expect(t.scripts.at(-1)).not.toMatch(/contrabandista ronda|lanterna pisca/);
+    await t.play('O porto escurece.', { b_serves: 'nenhum' }, 'Olho para a lanterna do cais e pergunto do contrabandista no porto.');
+    expect(t.scripts.at(-1)).toContain('lanterna pisca');
+  });
+
+  it('a promessa esquecida entra no roteiro quando o Mestre não a traz', async () => {
+    const t = table('rpg');
+    t.world.updateNarrativePlan(t.id, { worldBible: 'O faroleiro Anselmo afundou o navio por ordem da guilda.' });
+    addWorldFact(db, t.id, { kind: 'promise', text: 'Brida prometeu acender a vela azul na janela.', people: ['Brida'] });
+    for (let i = 0; i < 12; i++) await t.play('Chove no telhado.');
+    const told = t.scripts.filter((x) => x.includes('vela azul'));
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.length).toBeLessThan(4);
+  });
+
+  it('a cena que os bastidores perderam é lida na seguinte, com os fatos e os passos dela', async () => {
+    const t = table('rpg');
+    await t.play('O mar bate.', { c_chapter: chapter() });
+    t.say.deaf = true;
+    await t.play('A barqueira aceita falar da lanterna e promete um barco a Brida.');
+    expect(t.path().unread).toHaveLength(1);
+    t.say.deaf = false;
+    await t.play('Chove no telhado.', { b_steps: [step(2, 'A barqueira aceita falar da lanterna')], facts: [{ a_replaces: 0, kind: 'promise', text: 'A barqueira prometeu um barco a Brida.', people: ['Brida'], witnesses: [], evidence: 'promete um barco a Brida' }] });
+    expect(t.asked.at(-1)).toContain('CENAS ANTERIORES AINDA NÃO ANOTADAS');
+    expect(t.path().chapter!.milestones[0].steps[1].status).toBe('done');
+    expect(db.getWorldFacts(t.id).map((f) => f.text)).toEqual(['A barqueira prometeu um barco a Brida.']);
+    expect(t.path().unread).toEqual([]);
+    await t.play('Chove.');
+    expect(t.asked.at(-1)).not.toContain('CENAS ANTERIORES AINDA');
+  });
+
+  it('um lugar conhecido não vem até quem ficou trabalhando, e um lugar novo ainda se abre', () => {
+    db = new GameDatabase(':memory:');
+    const w = { place: 'Padaria', trail: ['Farol de Sal-Gema'], here: [], away: {}, still: 0 };
+    const go = (chosen: string, text: string, step: object) => journey(w, { chosen, known: ['Padaria', 'Farol de Sal-Gema'], trips: [], answers: [], steps: [{ who: 'Brida', ...step }], speeches: [{ who: 'Brida', text }], rolling: [] }).place;
+    const works = { goes: false, acts: 'conserta o forno' };
+    expect(go('Farol de Sal-Gema', 'Conserto o forno', works)).toBe('Padaria');
+    expect(go('Porão da padaria', 'Conserto o forno', works)).toBe('Porão da padaria');
+    expect(go('Farol de Sal-Gema', 'Volto por onde vim', { goes: true })).toBe('Farol de Sal-Gema');
   });
 
   it('os fios esquecidos se revezam', async () => {

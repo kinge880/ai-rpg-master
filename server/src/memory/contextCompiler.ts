@@ -1,5 +1,5 @@
 import type { Meant } from './meaning.js';
-import { chapterMemories, pathLines } from '../world/storyPath.js';
+import { chapterMemories, pathLines, plotInView } from '../world/storyPath.js';
 import { autoPlayedLines } from '../play/autoTurn.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -236,7 +236,11 @@ export function compileGMContext(
 
   const plan = secrets.narrativePlan;
   const danger = plan.approachingDanger;
-  const dangerLine = !danger
+  const inView = plotInView(plan);
+  const seen = (list: string[]) => list.filter(inView);
+  const dangerLine = danger && !danger.triggered && !inView(`${danger.title} ${danger.description}`)
+    ? 'Perigo em aproximação: longe daqui.'
+    : !danger
     ? 'Perigo em aproximação: nenhum planejado.'
     : danger.triggered
     ? `Perigo "${danger.title}" já aconteceu. Explore as consequências e planeje o próximo.`
@@ -246,7 +250,7 @@ export function compileGMContext(
     return clean.length > max ? `${clean.slice(0, max)}…` : clean;
   };
   const skillNames = new Map(SKILLS.map((s) => [s.id, s.name]));
-  const quests = db.getQuests(campaignId).filter((q) => q.status === 'active');
+  const quests = db.getQuests(campaignId).filter((q) => q.status === 'active' && inView(`${q.title} ${q.description}`));
   const notes = db.getGmNotes(campaignId);
   const where = readWhereabouts(db, campaignId);
   /** Quem ficou em outro lugar, e ninguém chamou agora. */
@@ -261,7 +265,7 @@ export function compileGMContext(
       : []),
     ...(quests.length
       ? [`Missões abertas: ${quests.map((q) => `"${q.title}"${q.description ? ` (${q.description})` : ''}`).join(' | ')}`]
-      : [`Objetivos visíveis: ${campaign.objectives.join(' | ') || 'Nenhum'}`]),
+      : [`Objetivos visíveis: ${seen(campaign.objectives).join(' | ') || 'Nenhum'}`]),
     ...(notes.length ? [`NOTAS FIXADAS PELOS JOGADORES: ${notes.map((n) => `${n.author}: ${n.text}`).join(' | ')}`] : []),
     ...worldFactLines(factsFor(db.getWorldFacts(campaignId), audience?.targetPlayerId), spoken.join(' '), MASTER_FACT_CHARS),
     `Composição da Mesa: ${players.length} jogador(es) (${onlinePlayers.length} online: ${onlinePlayers.map((p) => p.name).join(', ') || 'nenhum'}).`,
@@ -269,12 +273,12 @@ export function compileGMContext(
     '',
     `=== BÍBLIA SECRETA E PLANO DO MESTRE [APENAS MESTRE] ===`,
     `Bíblia do Mundo: ${secrets.worldBible || '(ainda não definida)'}`,
-    `Local do Plano: ${plan.sceneLocation} | Ameaças: ${plan.hiddenThreats.join(' | ') || 'Nenhuma'}`,
-    `Mentiras de NPCs: ${plan.npcLies.join(' | ') || 'Nenhuma'} | Mistérios: ${plan.openMysteries.join(' | ') || 'Nenhum'}`,
+    `${inView(plan.sceneLocation) ? `Local do Plano: ${plan.sceneLocation} | ` : ''}Ameaças: ${seen(plan.hiddenThreats).join(' | ') || 'Nenhuma'}`,
+    `Mentiras de NPCs: ${plan.npcLies.join(' | ') || 'Nenhuma'} | Mistérios: ${seen(plan.openMysteries).join(' | ') || 'Nenhum'}`,
     `Pistas Descobertas: ${plan.discoveredClues.join(' | ') || 'Nenhuma'}`,
     dangerLine,
-    ...(plan.distantThreats?.length ? [`Ameaças longe do grupo: ${plan.distantThreats.map((t) => `${t.title} (${t.progress}/${t.maxProgress})`).join(' | ')}`] : []),
-    `Consequências pendentes: ${plan.pendingConsequences.join(' | ') || 'Nenhuma'}`,
+    ...(plan.distantThreats?.some((t) => inView(t.title)) ? [`Ameaças longe do grupo: ${plan.distantThreats.filter((t) => inView(t.title)).map((t) => `${t.title} (${t.progress}/${t.maxProgress})`).join(' | ')}`] : []),
+    `Consequências pendentes: ${seen(plan.pendingConsequences).join(' | ') || 'Nenhuma'}`,
     ...pathLines(plan, Boolean(combat?.active)),
     '',
     `=== NPCS RELEVANTES À CENA/CONSULTA (${relevantNpcs.length}/${allNpcs.length}) ===`,

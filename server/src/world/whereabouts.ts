@@ -177,6 +177,8 @@ export function journey(w: Whereabouts, scene: { /** O lugar que o Mestre escolh
   const textOf = (who: string) => speeches.filter((x) => same(x.who, who)).map((x) => x.text).join(' ');
   const headed = same(chosen, w.place) ? known.filter((p) => markOf(p, w.place).length > 0 && walkers.some((x) => markOf(p, w.place).every((m) => contentStems(textOf(x.who)).has(m)))) : [];
   const every = (test: (x: Step) => boolean | undefined) => acting && speeches.every((x) => { const step = stepOf(x.who); return step && test(step); });
+  // Ninguém andou nem citou o lugar: um conhecido não vem até o grupo. Um lugar novo ainda pode se abrir.
+  const uncalled = !same(chosen, w.place) && every((x) => x.goes === false && Boolean(x.acts)) && known.some((p) => same(p, chosen)) && !speeches.some((x) => tells(x.text, chosen, w.place));
   const target = headed.length === 1
     ? headed[0]
     : // Ninguém foi, e ainda assim a cena mudou para o lugar citado.
@@ -187,8 +189,10 @@ export function journey(w: Whereabouts, scene: { /** O lugar que o Mestre escolh
         ? w.place
         : every((x) => x.strikes) && w.trail.includes(chosen)
           ? w.place
-          : chosen;
-  const lost = same(target, chosen) || headed.length === 1 ? misled : [...new Set([...misled, ...(every((x) => x.strikes) ? speeches.map((x) => x.who) : [])])];
+          : uncalled
+            ? w.place
+            : chosen;
+  const lost = same(target, chosen) || headed.length === 1 ? misled : [...new Set([...misled, ...(uncalled || every((x) => x.strikes) ? speeches.map((x) => x.who) : [])])];
   if (rolling.length > 0) return { ...stay, misled: lost, ...(same(target, w.place) ? (w.heading ? { heading: w.heading } : {}) : { heading: target }) };
   return { place: target, arrived: same(target, w.place) ? [] : walkers.filter(() => headed.length === 1).map((x) => x.who), misled: lost };
 }
@@ -244,8 +248,8 @@ export const nodeAhead = (map: WorldMapState) => map.nodes.find((n) => !n.discov
 export const isStalled = (w: Whereabouts): boolean => w.still >= (w.here.length > 0 ? STILL.talking : STILL.alone);
 
 /** O que o Mestre lê logo antes de decidir. É o estado do servidor, e vale mais que o texto das cenas passadas. */
-export function whereLines(w: Whereabouts, map: WorldMapState, called: string[]): string {
-  const next = nodeAhead(map);
+export function whereLines(w: Whereabouts, map: WorldMapState, called: string[], /** O próximo lugar combina com o que o grupo faz. */ ahead = true): string {
+  const next = ahead ? nodeAhead(map) : undefined;
   return [
     '[ONDE CADA UM ESTÁ · vale mais que as cenas anteriores]',
     `Os heróis estão em: ${w.place}.`,

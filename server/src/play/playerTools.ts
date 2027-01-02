@@ -194,7 +194,7 @@ export function registerPlayerTools(ctx: PlayerToolsContext): void {
       // Se uma cena já mostrou esta pessoa, o retrato segue o mesmo rosto; senão, as cenas passam a seguir o retrato.
       const prompt = seen
         ? `upper-body RPG character portrait, ${seen}`
-        : await buildFaithfulPortraitPrompt({ appearance: npc.publicSummary, race: ' ', archetype: npc.role, theme: camp?.theme }, ctx.ai, cfg);
+        : await buildFaithfulPortraitPrompt({ name: npc.name, appearance: npc.publicSummary, race: ' ', archetype: npc.role, theme: camp?.theme }, ctx.ai, cfg);
       const portraitUrl = await ctx.imageGen.generateCharacterPortrait(prompt, cfg, { style: resolveVisualStyle(camp?.visualStyle, camp?.theme) });
       const latest = find();
       if (!portraitUrl || !latest) return reply({ error: 'O retrato não ficou pronto. Tente de novo em instantes.' });

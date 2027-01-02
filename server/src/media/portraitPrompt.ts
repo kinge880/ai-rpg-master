@@ -8,6 +8,8 @@ export interface PortraitPromptInput {
   archetype?: string;
   appearance?: string;
   theme?: string;
+  /** Onde a pessoa aparece na história, quando não há ficha. */
+  context?: string;
 }
 
 const TERM_REPLACEMENTS: Array<[RegExp, string]> = [
@@ -98,57 +100,107 @@ export function fallbackTranslatePortraitPrompt(input: PortraitPromptInput, with
   return parts.join(', ').replace(/\s+/g, ' ').trim();
 }
 
-/** O que acompanha a pessoa em toda cena. Só campos do corpo e da roupa: lugar, luz, pose e objeto na mão são de cada cena. */
+/**
+ * O que acompanha a pessoa em toda cena. Um traço por campo, para cada um chegar ao desenho com o próprio nome:
+ * num campo só, a IA respondia "prateado, longo, solto", e ninguém sabia que era o cabelo.
+ */
 const LOOK_FIELDS = {
-  who: 'age, race and gender, 3 to 5 words',
-  marks: 'visible marks of a non-human race, such as the ears or horns; empty for a human',
-  body: 'height and build, only if given',
-  hair: 'color, length and style',
-  face: 'skin, beard, scars, glasses; eyes only if given',
-  clothes: 'main garment with its color and wear',
-  worn: 'things attached to the body or belt and where, only if given',
+  kind: 'person, creature or thing',
+  age: 'child, young, adult, middle-aged or elderly',
+  gender: 'female, male or none; a title, a name or a word ending in the text tells it',
+  race: 'race or species, 1 to 3 words',
+  marks: 'visible marks of a non-human race, with their shape, such as the ears or horns; empty for a human',
+  build: 'height and build, only if given',
+  hairColor: 'one color, always',
+  hairStyle: 'length and style, always, without the color; bald only if the text says so',
+  skin: 'tone, always',
+  face: 'beard, scars, glasses, eyes; only if given',
+  clothes: 'main garment: color, material and state, such as patched, torn or clean',
+  worn: 'things attached to the body or belt, how many and where, only if given',
 } as const;
+type LookField = keyof typeof LOOK_FIELDS;
+type LookData = Record<LookField, string>;
 
-const LOOK_SYSTEM = `You describe a character for an image model. The text may be in Portuguese, with typos. Answer in ENGLISH, ONLY with JSON:
+const LOOK_SYSTEM = `You describe someone for an image model. The text is usually in Portuguese, with typos. Answer in ENGLISH, ONLY with JSON:
 ${JSON.stringify(LOOK_FIELDS)}
 RULES:
-- Every trait that was given must be there, unchanged. Never contradict one.
-- Not given: decide only hair, skin and the color of the main garment, fitting race, class and theme. Leave every other field empty. Invent no jewelry, no footwear, no objects.
+- Every trait that was given must be there, translated and unchanged. Never contradict one.
+- Not given: decide only age, hair, skin and the color of the main garment, fitting race, class and theme. Leave every other field empty. Invent no jewelry, no footwear, no objects.
 - Permanent appearance only: no place, no ground, no light, no weather, no pose, no action, nothing held in the hands.
-- No names. Each value is a short noun phrase.`;
+- No names in the values. Each value is a short noun phrase.`;
 
 type LookModel = { provider: AIProvider; model: string };
+
+const AGES = ['child', 'young', 'middle-aged', 'elderly'];
+
+function parseLook(raw: string): LookData | undefined {
+  try {
+    const data = JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
+    const clean = (k: LookField) => {
+      const v = typeof data[k] === 'string' ? (data[k] as string).replace(/;/g, ',').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim() : '';
+      return /^(?:none|empty|not given|unknown|n\/a)$/i.test(v) ? '' : v.slice(0, 120);
+    };
+    const look = Object.fromEntries((Object.keys(LOOK_FIELDS) as LookField[]).map((k) => [k, clean(k)])) as LookData;
+    return look.race || look.gender || look.kind ? look : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A IA às vezes devolve a ficha em português, que o modelo de imagem ignora. Uma palavra copiada do texto original denuncia isso. */
+function notEnglish(look: LookData, source: string): boolean {
+  const words = (s: string) => s.toLowerCase().match(/\p{L}{4,}/gu) ?? [];
+  const given = new Set(words(source));
+  return Object.values(look).some((v) => /[ãõçáéíóúâêô]/i.test(v) || /\b(?:de|da|das|dos|com|em|uma|sem)\b/i.test(v) || words(v).some((w) => given.has(w)));
+}
+
+/** Monta a frase. O gênero, a idade e a palavra "cabelo" vêm daqui, e não dependem de a IA lembrar deles. */
+function lookSentence(d: LookData): string {
+  const age = AGES.find((a) => d.age.toLowerCase().includes(a)) ?? '';
+  const female = /\b(?:female|woman|girl)\b/i.test(d.gender);
+  const male = !female && /\b(?:male|man|boy)\b/i.test(d.gender);
+  const race = d.race.replace(/,/g, '').replace(/\b(?:human|person|female|male|woman|man)\b/gi, '').replace(/\s+/g, ' ').trim();
+  const child = age === 'child';
+  const noun = female ? (child ? 'girl' : 'woman') : male ? (child ? 'boy' : 'man') : race ? '' : d.kind.toLowerCase() === 'creature' ? 'creature' : 'person';
+  const who = [child && (female || male) ? 'young' : age, race, noun].filter(Boolean).join(' ');
+  const named = (v: string, word: string) => (!v || new RegExp(`\\b${word}\\b`, 'i').test(v) ? v : `${v} ${word}`);
+  const bald = /\bbald\b/i.test(d.hairStyle) && !d.hairColor;
+  const hair = bald ? 'bald head' : named([d.hairStyle.replace(/,/g, '').replace(/\b(?:hair|bald)\b/gi, '').trim(), d.hairColor.replace(/\bhair\b/gi, '').trim()].filter(Boolean).join(' '), 'hair');
+  const marks = race && /^\S+$/.test(d.marks) ? `${race} ${d.marks}` : d.marks;
+  const body = [who, marks, d.build, hair, named(d.skin, 'skin'), d.face, d.clothes].filter(Boolean).join(', ');
+  return [body, d.worn].filter(Boolean).join('; ');
+}
 
 /**
  * A aparência por inteiro, em inglês, decidida uma vez. O que a ficha não diz ficaria em aberto, e o modelo de imagem
  * inventaria outro cabelo e outra roupa a cada cena. O ponto e vírgula separa o que vai preso ao corpo, que só os
- * modelos que leem frases longas sabem colocar no lugar certo.
+ * modelos que leem frases longas sabem colocar no lugar certo. Devolve vazio para o que não é gente nem bicho.
  */
 export async function describeLook(input: PortraitPromptInput, llm: LookModel): Promise<string | undefined> {
-  const res = await llm.provider.generate({
-    model: llm.model,
-    temperature: 0.2,
-    signal: AbortSignal.timeout(20_000),
-    messages: [
-      { role: 'system', content: LOOK_SYSTEM },
-      {
-        role: 'user',
-        content: `Appearance: "${input.appearance?.trim() || 'not given'}"\nRace: "${input.race?.trim() || 'not given'}"\nClass or role: "${input.archetype?.trim() || 'not given'}"\nTheme: "${input.theme || 'fantasy'}"`,
-      },
-    ],
-  });
-  try {
-    const data = JSON.parse((res.text || '').match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
-    const part = (k: keyof typeof LOOK_FIELDS) => {
-      const v = typeof data[k] === 'string' ? (data[k] as string).replace(/;/g, ',').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim() : '';
-      return /^(?:none|empty|not given|n\/a)$/i.test(v) ? '' : v.slice(0, 120);
-    };
-    if (!part('who')) return undefined;
-    const body = [part('who').replace(/,/g, ''), part('marks'), part('body'), part('hair'), part('face'), part('clothes')].filter(Boolean).join(', ');
-    return [body, part('worn')].filter(Boolean).join('; ');
-  } catch {
-    return undefined;
-  }
+  const source = [
+    `Appearance: "${input.appearance?.trim() || 'not given'}"`,
+    `Race: "${input.race?.trim() || 'not given'}"`,
+    `Class or role: "${input.archetype?.trim() || 'not given'}"`,
+    ...(input.name ? [`Name, only to tell the gender: "${input.name.trim()}"`] : []),
+    ...(input.context ? [`Text where it appears: "${input.context.trim()}"`] : []),
+  ].join('\n');
+  const ask = async (extra: string) => {
+    const res = await llm.provider.generate({
+      model: llm.model,
+      temperature: 0.2,
+      signal: AbortSignal.timeout(20_000),
+      messages: [
+        { role: 'system', content: LOOK_SYSTEM },
+        { role: 'user', content: `${source}\nTheme: "${input.theme || 'fantasy'}"\n${extra}` },
+      ],
+    });
+    return parseLook(res.text || '');
+  };
+  let look = await ask('JSON only, every value in ENGLISH.');
+  const given = [input.appearance, input.race, input.archetype, input.context].join(' ');
+  if (look && notEnglish(look, given)) look = (await ask(`This answer has Portuguese words: ${JSON.stringify(look)}\nWrite the same JSON with every value translated to ENGLISH.`).catch(() => undefined)) ?? look;
+  if (!look) return undefined;
+  return look.kind.toLowerCase() === 'thing' ? '' : lookSentence(look);
 }
 
 /** A mesma pessoa sem o que vai preso ao corpo: nos modelos de pedido curto, a vela do cinto acaba na mão. */

@@ -4,38 +4,44 @@ import type { GameDatabase, VisualCanon } from '../db/database.js';
 import { normalizeText } from '../engine/transactions.js';
 import { readWhereabouts } from '../world/whereabouts.js';
 import type { ImageGenerator, SceneReference } from './imageGenerator.js';
-import { briefLook, describeLook, fallbackTranslatePortraitPrompt } from './portraitPrompt.js';
+import { briefLook, describeLook, fallbackTranslatePortraitPrompt, type PortraitPromptInput } from './portraitPrompt.js';
 import { resolveVisualStyle } from './visualStyle.js';
 
 /** Com mais gente que isto, o modelo mistura um com o outro. */
 const MAX_VISIBLE = 4;
 const MAX_CANON = 30;
 
-/** Enquadramentos. Sem um escolhido para a ação, o modelo de imagem volta sempre ao retrato de frente. */
-const SHOTS = {
-  side_full_body: 'Full-body shot from the side, the whole movement visible',
-  from_behind: 'Shot from behind the character, showing what is in front',
-  low_angle: 'Low angle full-body shot',
-  high_angle: 'High angle shot looking down at the whole action',
-  over_shoulder: 'Over-the-shoulder shot of two people facing each other',
-  wide: 'Wide shot, full-body figures inside the place',
-  close_detail: 'Close shot of the hands and the object',
-} as const;
-type Shot = keyof typeof SHOTS;
-const isShot = (v: unknown): v is Shot => typeof v === 'string' && v in SHOTS;
+/**
+ * Enquadramentos. Sem um escolhido para a ação, o modelo de imagem volta sempre ao retrato de frente.
+ * Cada um diz quanta gente cabe nele: pedir "duas pessoas" com uma só na cena desenha a mesma pessoa duas vezes.
+ */
+const SHOTS: Record<string, { says: string; min?: number; max?: number; face?: boolean }> = {
+  side_full_body: { says: 'Full-body shot from the side, the whole movement visible', face: true },
+  low_angle: { says: 'Low angle full-body shot', face: true },
+  high_angle: { says: 'High angle shot looking down at the whole action' },
+  from_behind: { says: 'Shot from behind, showing what is in front' },
+  wide: { says: 'Wide shot, full-body figures inside the place' },
+  over_shoulder: { says: 'Over-the-shoulder shot of two people facing each other', min: 2, max: 2, face: true },
+  close_detail: { says: 'Close shot of the hands and the object', max: 1 },
+};
+const isShot = (v: unknown): v is string => typeof v === 'string' && Object.hasOwn(SHOTS, v);
+
+/** O melhor enquadramento pedido pela IA que comporta quem está na cena e não repete o anterior. */
+function pickShot(wanted: string[], people: number, last?: string): string {
+  const fits = [...wanted, ...Object.keys(SHOTS)].filter((s) => people >= (SHOTS[s].min ?? 0) && people <= (SHOTS[s].max ?? MAX_VISIBLE));
+  return fits.find((s) => s !== last) ?? fits[0];
+}
 
 interface Seen {
   name: string;
   /** O que o corpo faz, começando pelo verbo. */
   does: string;
-  /** Só para quem ainda não tem descrição. */
-  look: string;
 }
 
 interface SceneReading {
-  shots: Shot[];
+  shots: string[];
   seen: Seen[];
-  effect: string;
+  event: string;
   placeLook: string;
 }
 
@@ -66,11 +72,11 @@ function parseReading(raw: string): SceneReading | undefined {
   try {
     const data = JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
     const seen = (Array.isArray(data.seen) ? (data.seen as Array<Record<string, unknown> | null>) : [])
-      .map((p) => ({ name: text(p?.name, 80), does: text(p?.does, 220).replace(/[.\s]+$/, ''), look: text(p?.look, 160) }))
+      .map((p) => ({ name: text(p?.name, 80), does: text(p?.does, 220).replace(/[.\s]+$/, '') }))
       .filter((p) => p.name);
-    const effect = text(data.effect, 160).replace(/[.\s]+$/, '');
-    if (!effect && !seen.some((p) => p.does)) return undefined;
-    return { shots: (Array.isArray(data.shots) ? data.shots : [data.shots]).filter(isShot), seen, effect, placeLook: text(data.placeLook, 160) };
+    const event = text(data.event, 160).replace(/[.\s]+$/, '');
+    if (!event && !seen.some((p) => p.does)) return undefined;
+    return { shots: (Array.isArray(data.shots) ? data.shots : [data.shots]).filter(isShot), seen, event, placeLook: text(data.placeLook, 160) };
   } catch {
     return undefined;
   }
@@ -81,17 +87,18 @@ function remember(known: Record<string, string>, fresh: Record<string, string>):
   return Object.fromEntries(Object.entries({ ...fresh, ...known }).slice(-MAX_CANON));
 }
 
-const SYSTEM = `You are the art director of an RPG. From what happens in the scene, choose ONE instant a camera could capture and describe it in ENGLISH.
+const SYSTEM = `You are the art director of an RPG. The text is in Portuguese. Choose ONE instant a camera could capture and describe it in ENGLISH.
 Return ONLY JSON:
-{"seen":[{"name":"exact name","does":"12 to 22 words, starting with an action verb: what the body does, which hand or foot, what is held, toward what","look":"only for NEEDS LOOK: age, build, hair, clothes; max 14 words"}],"effect":"the one visible result of the action, max 14 words","shots":["best shot","second best"],"placeLook":"only for NEEDS LOOK: indoors or outdoors, kind of place, materials, light; max 14 words"}
+{"event":"the strongest physical event of the text and where it happens, max 16 words","seen":[{"name":"exact name","does":"10 to 20 words, starting with an action verb: what the body does in that event, which hand or foot, what is held, toward what"}],"shots":["best shot","second best"],"placeLook":"only for NEEDS LOOK: indoors or outdoors, kind of place, materials, light; max 14 words"}
 Shots: ${Object.keys(SHOTS).join(', ')}.
 Players wait for this answer: compact JSON, no extra text.
 RULES:
-- The instant is the strongest movement or the thing that changes. When the text only has waiting, silence or fear, show the body language of it: leaning, recoiling, reaching out, looking over the shoulder.
+- "event": an attack, a spell, a fall, a thing that breaks or moves. Without one, the body language: leaning, recoiling, reaching out, looking over the shoulder.
+- Show what the text says and nothing it does not say. What the text says did not happen stays undone in the image: a thing that held is drawn intact.
+- Magic and energy are what the eye sees: color, shape, and the path from where it starts to where it hits. Say what a thing is made of when it is not solid matter: a shield of light is a dome of light, never a shield.
 - Only what can be seen. Leave out sounds, smells, cold, thoughts, and words such as "waits", "feels", "refuses", "answers".
-- "seen": the one who acts first, then everyone else who is in that place, each with an own movement. Only people and creatures the text shows there. Never add anyone.
+- "seen": everyone in the event, the one who acts first, then the others, each with an own movement and place in the scene. Only people and creatures of the text, never objects or spells. Everyone in MUST BE SEEN has an entry.
 - An object is called by what it is, in English, never by its Portuguese name. Equipment marked as equipped is in the hands when the action uses it; what hangs from a belt stays there.
-- "look" is permanent appearance: no action, no pose, nothing held.
 - A dead, unconscious or wounded character must be shown that way.`;
 
 /** A IA às vezes encurta um nome. Volta ao nome completo quando só uma pessoa pode ser. */
@@ -100,6 +107,12 @@ function fullName(name: string, names: string[]): string {
   const exact = names.find((k) => normalizeText(k) === normalizeText(name));
   const close = names.filter((k) => words(name).every((w) => words(k).includes(w)));
   return exact ?? (close.length === 1 ? close[0] : name);
+}
+
+/** O texto cita a pessoa pelo nome inteiro ou por uma parte que é só dele. */
+function cites(told: string, name: string): boolean {
+  const said = new Set(told.match(/[\p{L}\p{N}]+/gu) ?? []);
+  return ` ${normalizeText(told)} `.includes(` ${normalizeText(name)} `) || name.split(/\s+/).some((w) => w.length > 3 && /^\p{Lu}\p{L}+$/u.test(w) && said.has(w));
 }
 
 /** Nome próprio não diz nada ao modelo de imagem, e às vezes diz outra coisa: "Três-Velas" desenha velas. */
@@ -154,6 +167,8 @@ export async function buildScenePrompt(
   const npcs = db.listNPCs(campaignId);
   const placeKnown = findKnown(canon.places, where.place);
   const heroes = party.filter((c) => !isAway(c.name));
+  /** Quem está ali e o texto cita não pode faltar na imagem, mesmo que a IA esqueça. */
+  const cited = [...heroes.map((c) => c.name), ...around].filter((n) => cites(narration, n));
 
   const read = async (): Promise<SceneReading | undefined> => {
     if (!llm) return undefined;
@@ -163,9 +178,8 @@ export async function buildScenePrompt(
     });
     const folk = around.map((n) => {
       const npc = npcs.find((x) => same(x.name, n));
-      return `- ${n}: ${findKnown(canon.others, n) ?? `NEEDS LOOK (${text([npc?.role, npc?.publicSummary].filter(Boolean).join('. '), 200)})`}`;
+      return `- ${n}: ${findKnown(canon.others, n) ?? text([npc?.role, npc?.publicSummary].filter(Boolean).join('. '), 120)}`;
     });
-    const met = Object.entries(canon.others).filter(([n]) => !isAway(n) && !around.some((x) => same(x, n)));
     try {
       const res = await llm.provider.generate({
         model: llm.model,
@@ -181,9 +195,9 @@ export async function buildScenePrompt(
               ...(camp?.contentLimits ? [`NEVER depict: ${camp.contentLimits}`] : []),
               `Player characters:\n${roster.join('\n') || '(none)'}`,
               ...(folk.length ? [`People near them:\n${folk.join('\n')}`] : []),
-              ...(met.length ? [`People and creatures already described: ${met.map(([n]) => n).join(', ')}. Any other one NEEDS LOOK.`] : []),
               ...(Object.keys(where.away).length ? [`In another place, not visible: ${Object.keys(where.away).join(', ')}`] : []),
               `What happens:\n${narration.slice(-2500)}`,
+              ...(cited.length ? [`MUST BE SEEN: ${cited.join(', ')}`] : []),
               'JSON only, every value in ENGLISH, names as they are.',
             ].join('\n'),
           },
@@ -198,64 +212,79 @@ export async function buildScenePrompt(
     }
   };
   /** Pergunta à parte e só uma vez por aparência: junto com a cena, a IA misturava a pessoa com o momento. */
-  const describe = async (c: Character): Promise<[string, string]> => {
-    const fresh = knownLook(c) ?? (llm ? await describeLook({ ...c, theme: camp?.theme }, llm).catch(() => undefined) : undefined);
-    return [c.id, fresh ?? ''];
+  const ask = async (who: PortraitPromptInput) => (llm ? await describeLook({ ...who, theme: camp?.theme }, llm).catch(() => undefined) : undefined);
+  const describe = async (c: Character): Promise<[string, string]> => [c.id, knownLook(c) ?? (await ask(c)) ?? ''];
+  /** Sem ficha, a aparência sai do que a história já disse da pessoa. Vazio é o que não é gente nem bicho. */
+  const meet = async (name: string): Promise<[string, string | undefined]> => {
+    const known = findKnown(canon.others, name);
+    if (known !== undefined) return [name, known];
+    const npc = npcs.find((x) => same(x.name, name));
+    const look = await ask({ name, archetype: npc?.role, context: text([npc?.publicSummary, narration.slice(-900)].filter(Boolean).join(' '), 1200) });
+    return [name, look || (npc ? undefined : look)];
   };
-  const [reading, described] = await Promise.all([read(), Promise.all(heroes.map(describe)).then((l) => new Map(l))]);
+  const [reading, described, near] = await Promise.all([read(), Promise.all(heroes.map(describe)).then((l) => new Map(l)), Promise.all(around.map(meet))]);
 
-  const mentioned = ` ${normalizeText(narration)} `;
-  const seen: Seen[] = (reading?.seen ?? heroes.filter((c) => mentioned.includes(` ${normalizeText(c.name)} `)).map((c) => ({ name: c.name, does: '', look: '' })))
-    .filter((p, i, all) => !isAway(p.name) && all.findIndex((x) => same(x.name, p.name)) === i)
-    .slice(0, MAX_VISIBLE);
+  const named: Seen[] = [...(reading?.seen ?? []), ...cited.map((name) => ({ name, does: '' }))].filter(
+    (p, i, all) => !isAway(p.name) && all.findIndex((x) => same(x.name, p.name)) === i
+  );
+  const strangers = named.filter((p) => !hero(p.name) && !near.some(([n]) => same(n, p.name))).slice(0, MAX_VISIBLE);
+  const others = Object.fromEntries([...near, ...(await Promise.all(strangers.map((p) => meet(p.name))))].filter((x): x is [string, string] => x[1] !== undefined));
+  const seen = named.filter((p) => hero(p.name) || findKnown(others, p.name) !== '').slice(0, MAX_VISIBLE);
+  const shot = reading ? pickShot(reading.shots, seen.length, canon.lastShot) : 'wide';
 
   const references: SceneReference[] = [];
   const tags: Array<{ name: string; tag: string }> = [];
   const shown = seen.map((p) => {
     const c = hero(p.name);
-    const look = c ? described.get(c.id) || fallbackTranslatePortraitPrompt(c, false) : findKnown(canon.others, p.name) ?? p.look;
+    const look = c ? described.get(c.id) || fallbackTranslatePortraitPrompt(c, false) : findKnown(others, p.name) ?? '';
     const tag = look ? tagOf(look, tags.map((t) => t.tag)) : 'another person';
     tags.push({ name: p.name, tag });
-    if (c && portrait(c)) references.push({ url: c.portraitUrl!, who: tag });
+    // O retrato custa tempo de desenho: só vai quando o rosto aparece.
+    if (c && portrait(c) && SHOTS[shot].face) references.push({ url: c.portraitUrl!, who: tag });
     return { ...p, look, tag, state: c ? visibleCondition(c) : '' };
   });
   const plain = (s: string) => withoutNames(s, tags).replace(/[.\s]+$/, '');
   const placeLook = placeKnown ?? reading?.placeLook ?? '';
-  const options = reading?.shots.length ? reading.shots : (['wide'] as Shot[]);
-  const shot = options.find((s) => s !== canon.lastShot) ?? options[0];
 
   if (reading) {
     // Relido agora: outra cena pode ter registrado algo enquanto a IA respondia.
     const latest = db.getVisualCanon(campaignId);
-    const met = reading.seen.filter((p) => p.look && !hero(p.name) && !findKnown(latest.others, p.name)).map((p) => [p.name, p.look]);
     const looks = heroes.filter((c) => described.get(c.id)).map((c) => [c.id, { source: lookSource(c), look: described.get(c.id)! }]);
     db.saveVisualCanon(campaignId, {
       characters: { ...latest.characters, ...Object.fromEntries(looks) },
       places: where.place && placeLook && !findKnown(latest.places, where.place) ? remember(latest.places, { [where.place]: placeLook }) : latest.places,
-      others: remember(latest.others, Object.fromEntries(met)),
+      others: remember(latest.others, others),
       lastShot: shot,
     });
   }
 
   const told = reading ? '' : plain(text(narration.slice(-350), 350));
-  const doing = shown.filter((p) => p.does).map((p) => ({ ...p, does: plain(p.does.replace(/^(?:he|she|they|it)\s+/i, '')) }));
-  const effect = plain(reading?.effect ?? '');
+  /** "her shield breaks" vira "the young elf woman's shield breaks". */
+  const acts = (subject: string, does: string) => {
+    const said = plain(does.replace(/^(?:he|she|they|it)\s+/i, ''));
+    const act = said.toLowerCase().startsWith(`${subject} `) ? said.slice(subject.length + 1) : said;
+    return !act ? '' : /^(?:his|her|their|its)\s/i.test(act) ? act.replace(/^\S+/, `${subject}'s`) : `${subject} ${act}`;
+  };
+  const happens = plain(reading?.event ?? '');
+  /** A mesma pessoa chamada duas vezes pela descrição vira duas pessoas no desenho. */
+  const again = shown.find((p) => p.does && happens.toLowerCase().startsWith(p.tag));
+  const event = again ? `${/\b(?:woman|girl)\b/.test(again.tag) ? 'she' : /\b(?:man|boy)\b/.test(again.tag) ? 'he' : 'it'}${happens.slice(again.tag.length)}`.replace(/^she's/, 'her').replace(/^he's/, 'his').replace(/^it's/, 'its') : happens;
   const setting = placeLook ? `Setting: ${placeLook}` : '';
   const join = (parts: string[]) => parts.filter(Boolean).map(capital).join('. ');
   return {
     prompt: join([
-      SHOTS[shot],
+      SHOTS[shot].says,
       told,
-      ...doing.map((p) => `${p.tag} ${p.does}`),
-      effect,
+      ...shown.map((p) => acts(p.tag, p.does)),
+      event,
       ...shown.filter((p) => p.look).map((p) => [`${p.tag}: ${p.look.replace(';', ',')}`, p.state].filter(Boolean).join(', ')),
       setting,
     ]).slice(0, 1800),
     brief: join([
-      SHOTS[shot],
+      SHOTS[shot].says,
       told,
-      ...shown.slice(0, 2).map((p) => [p.look ? briefLook(p.look) : p.tag, p.state, plain(p.does)].filter(Boolean).join(', ')),
-      effect,
+      ...shown.slice(0, 2).map((p) => [p.look ? briefLook(p.look) : p.tag, p.state, plain(p.does.replace(/^(?:he|she|they|it)\s+/i, ''))].filter(Boolean).join(', ')),
+      event,
       placeLook,
     ]).slice(0, 700),
     references,

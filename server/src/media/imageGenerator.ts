@@ -44,7 +44,7 @@ const newSeed = () => crypto.randomInt(1, 999_999);
 const isKlein = (model: string) => /flux.?2.*klein/i.test(model);
 const MAX_REFERENCES = 2;
 /** Referência pequena basta para rosto e roupa, e cada ponto dela custa tempo de placa. */
-const REFERENCE_MEGAPIXELS = 0.25;
+const REFERENCE_MEGAPIXELS = 0.1;
 
 export class ImageGenerator {
   private queue: Promise<unknown> = Promise.resolve();

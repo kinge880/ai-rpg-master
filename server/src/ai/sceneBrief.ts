@@ -60,6 +60,7 @@ const SCENE_TOOL: AIToolDefinition = {
           required: ['earnedBy', 'how', 'secret'],
         },
       },
+      declined: { type: 'array', items: { type: 'string' }, description: 'Personagens de jogador que ofereceram dinheiro ou objeto nesta cena e ninguém aceitou: fica com eles. Quase sempre vazio.' },
       place: { type: 'string', description: 'Só se o grupo mudou de lugar: o nome do lugar novo.' },
       hook: { type: 'string', description: 'A situação em aberto que pede uma decisão dos jogadores.' },
       pace: { type: 'string', enum: ['rapido', 'normal', 'lento'], description: 'rapido em luta e fuga, lento em mistério e conversa.' },
@@ -127,6 +128,9 @@ export interface SceneBrief {
 const text = (v: unknown): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? [v] : []);
 const objects = (v: unknown) => list(v).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
+
+/** Quem ofereceu algo e ouviu não. */
+export const declinedIn = (args: Record<string, unknown> | undefined): string[] => list(args?.declined).map(text).filter(Boolean);
 
 export function readBrief(args: Record<string, unknown> | undefined): SceneBrief | undefined {
   if (!args) return undefined;
@@ -292,6 +296,25 @@ export function repeatedSentences(narration: string, before: string[]): string[]
 /** Instruções que só o narrador deve ler. Se uma delas volta no texto, a frase sai como qualquer repetição. */
 export const instructionsIn = (script: string): string[] => script.split('\n').filter((line) => !/^(?:- |Termine em: )/.test(line));
 
+/** O registro da ficha dito como na mesa: quem escreve a cena não vê números de regra, então não os copia. */
+export const inWords = (line: string): string =>
+  line
+    .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave' : 'leva um ferimento'))
+    .replace(/HP \+\d+ \([^)]*\)/g, 'recupera parte das forças')
+    .replace(/HP -?\d+\/\d+/g, 'morre')
+    .replace(/PE -\d+ \([^)]*\)/g, 'gasta energia')
+    .replace(/PE \+\d+ \([^)]*\)/g, 'recupera energia')
+    .replace(/Ouro -(\d+) \([^)]*\)/g, 'entrega $1 moedas')
+    .replace(/Ouro \+(\d+) \([^)]*\)/g, 'recebe $1 moedas')
+    .replace(/\+Condição: /g, 'fica ')
+    .replace(/-Condição: ([^,.]+)/g, 'não está mais $1')
+    .replace(/\+Item: /g, 'fica com ')
+    .replace(/-Item: /g, 'já não tem ');
+
+/** Frases que mostram a ficha: siglas e contas do jogo nunca são fala de narrador. */
+export const sheetTalk = (narration: string): string[] =>
+  sentences(narration).filter((s) => /(?<![\p{L}])(?:HP|PV|PE|XP|CD|\d?d20)(?![\p{L}])|\(-?\d+\/\d+\)|pontos? de (?:vida|energia|experiência)/u.test(s));
+
 /** O roteiro em linguagem de narrador. `waiting`: quem ainda vai rolar e o que tentou. */
 export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = [], rolled = false): string {
   const pace = { rapido: 'Ritmo rápido: frases curtas, de 50 a 80 palavras.', normal: 'Ritmo normal: de 70 a 120 palavras.', lento: 'Ritmo lento, de 90 a 150 palavras: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
@@ -306,12 +329,12 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
         ]
       : []),
     ...(brief.reveals.length ? [`Os personagens descobrem agora:\n${brief.reveals.map((r) => `- ${r}`).join('\n')}`] : []),
-    ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${r}`).join('\n')}`] : []),
-    ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${r}`).join('\n')}`] : []),
+    ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
+    ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
-      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina com o gesto apenas começado, no ambiente e na tensão em volta. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]
+      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina antes do contato, com a distância ainda aberta: mostre o lugar e como os outros reagem ao primeiro movimento. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]
       : []),
     waiting.length ? 'Cena curta: de 30 a 50 palavras.' : pace,
     ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),

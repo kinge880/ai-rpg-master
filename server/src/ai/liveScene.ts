@@ -1,6 +1,6 @@
 import type { Character } from '@rpg/shared';
 import { findPuppetry } from './responseEvaluator.js';
-import { repeatedSentences } from './sceneBrief.js';
+import { repeatedSentences, sheetTalk } from './sceneBrief.js';
 import { dropSentences, findLeaks, type Secret } from './secrets.js';
 
 /** Até onde o texto já tem frases inteiras: uma frase pela metade ainda não pode ser conferida. */
@@ -41,6 +41,7 @@ export class LiveScene {
       ...findLeaks(cut, secrets, known).map((l) => l.sentence),
       ...findPuppetry(cut, characters, declared, { silent }).map((p) => p.sentence),
       ...repeatedSentences(cut, shownBefore),
+      ...sheetTalk(cut),
     ];
     const clean = bad.length ? dropSentences(cut, bad) : cut.trim();
     if (!clean || clean === this.sent) return;

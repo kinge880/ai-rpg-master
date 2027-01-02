@@ -12,7 +12,7 @@ import { ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, pars
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
-import { BRIEF_TOOL, briefTool, dropStale, keepEarned, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
+import { BRIEF_TOOL, briefTool, dropStale, declinedIn, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { sentences, collectSecrets, findLeaks } from './secrets.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
@@ -40,7 +40,7 @@ import {
   registeredSinceLastScene,
   type LedgerReport,
 } from './stateLedger.js';
-import type { AIMessage, AIProvider, AIToolCall } from './types.js';
+import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall } from './types.js';
 import { factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
@@ -525,7 +525,7 @@ export class AIOrchestrator {
         const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined, attempts);
         const ms = Date.now() - started;
         this.db.logAIUsage({ ...usage, inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: ms });
-        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : {}) });
+        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : role === 'fast' && res.toolCalls.length ? { text: JSON.stringify(res.toolCalls.map((t) => t.arguments)).slice(0, 4000) } : {}) });
         return res;
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
@@ -651,6 +651,13 @@ export class AIOrchestrator {
 
     /** Quem já foi ferido pelo dado ou pelo combate desde a última cena: o Mestre só conta, não fere de novo. */
     const hurtBefore = new Set(registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)).flatMap((t) => [...effectsOf(t.args).filter(isHarm).map((e) => heroOf(e.who)), t.toolName === 'resolve_attack' ? heroOf(t.args.targetName) : undefined]).filter(Boolean));
+    /** Golpes já resolvidos desde a última cena. */
+    const struck = registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)).filter((t) => t.toolName === 'resolve_attack');
+    const fightAtStart = Boolean(this.db.getCombat(campaignId)?.active) || decided.fightOver || struck.length > 0;
+    /** Houve luta nesta cena, mesmo que ela já tenha acabado: só o combate tira vida, e o texto pode contar o fim. */
+    const fought = () => fightAtStart || Boolean(this.db.getCombat(campaignId)?.active) || toolExecutions.some((t) => t.toolName === 'resolve_attack' && t.committed);
+    /** Personagens cujo pagamento ou entrega o Mestre decidiu que foi recusado. */
+    let declined: string[] = [];
     /** O que dá certo sem dado, para a cena contar como feito. */
     const sure: string[] = [];
     const judgment = () => Promise.race([judging, new Promise<undefined>((r) => setTimeout(() => r(undefined), 2500).unref())]);
@@ -661,6 +668,12 @@ export class AIOrchestrator {
     const settleRequest = async (name: string, args: Record<string, unknown>, all: AIToolCall[]): Promise<{ name: string; args: Record<string, unknown> } | undefined> => {
       if (!directed || storyMode) return { name, args };
       const fight = this.db.getCombat(campaignId)?.active ? this.db.getTacticalMap(campaignId)?.tokens.filter((t) => t.hpCurrent > 0) ?? [] : undefined;
+      const played = autoPlayed(this.db, campaignId).map((c) => c.id);
+      const heroCalled = heroOf(args.targetCharacterName ?? args.attackerName);
+      // Os dados já responderam e ninguém declarou nada novo: a palavra volta para a mesa antes de outro dado.
+      if ((name === 'request_roll' || name === 'resolve_attack') && roundActions.length === 0 && decided.tries.length + struck.length > 0 && heroCalled && !played.includes(heroCalled)) return undefined;
+      // Com inimigo de pé, a luta só acaba se ele desistiu dela. Um corte pedido pela mesa vale sempre.
+      if (name === 'end_combat' && !promptHint && fight?.some((t) => !t.characterId) && !['fuga', 'rendicao', 'acordo'].includes(String(args.how))) return undefined;
       const rulingOf = (rulings: Ruling[] | undefined, who: unknown) => rulings?.find((r) => heroOf(r.character) !== undefined && heroOf(r.character) === heroOf(who));
       // Quem acabou de rolar já tem a resposta: outro dado só depois que o jogador fizer algo novo.
       if ((name === 'request_roll' || name === 'resolve_attack') && decided.tries.some((t) => heroOf(t.actor) !== undefined && heroOf(t.actor) === heroOf(args.targetCharacterName ?? args.attackerName))) return undefined;
@@ -668,25 +681,35 @@ export class AIOrchestrator {
         const r = rulingOf(await judgment(), args.targetCharacterName);
         if (r?.attacks && audience.mode === 'public') return { name: 'resolve_attack', args: { attackerName: r.character, targetName: r.attacks } };
         const who = heroName(String(args.targetCharacterName ?? ''));
-        if (!certain.includes(who)) return { name, args };
+        // Não achar ou não entender algo não machuca ninguém.
+        if (!certain.includes(who)) return { name, args: args.failHarm && r && !r.harm && seekers?.includes(who) ? { ...args, failHarm: undefined } : args };
         sure.push(...roundActions.filter((e) => e.actorName === who).map((e) => `${who} consegue, sem dificuldade: ${e.content}`));
         return undefined;
       }
       if (name !== 'apply_consequences' || !effectsOf(args).some((e) => isHarm(e) || isLoss(e))) return { name, args };
-      const rulings = effectsOf(args).some((e) => e?.what === 'gold' && e.change === 'lose') ? await judgment() : undefined;
+      const rulings = effectsOf(args).some((e) => isHarm(e) || (e?.what === 'gold' && e.change === 'lose')) ? await judgment() : undefined;
       const strikes = (by: unknown) => all.some((c) => c.name === 'resolve_attack' && normalizeText(String(c.arguments?.attackerName ?? '')) === normalizeText(String(by))) || toolExecutions.some((t) => t.toolName === 'resolve_attack' && normalizeText(String(t.args.attackerName)) === normalizeText(String(by)));
+      /** Está trocando golpes nesta cena: o que fere esta pessoa ou criatura é o dado do ataque, seja qual for a causa escrita. */
+      const same = (a: unknown, b: unknown) => normalizeText(String(a ?? '')) === normalizeText(String(b ?? '')) || (heroOf(a) !== undefined && heroOf(a) === heroOf(b));
+      const trading = (who: unknown) =>
+        Boolean(rulings?.some((r) => r.attacks && (same(r.character, who) || same(r.attacks, who)))) ||
+        [...struck.map((t) => t.args), ...toolExecutions.filter((t) => t.toolName === 'resolve_attack').map((t) => t.args), ...all.filter((c) => c.name === 'resolve_attack').map((c) => c.arguments ?? {})].some((a) => same(a.attackerName, who) || same(a.targetName, who));
       let blow: { attackerName: string; targetName: string } | undefined;
       const effects = effectsOf(args).flatMap((e) => {
         const hero = heroOf(e?.who);
         if (isHarm(e)) {
           if (hero && (hurtBefore.has(hero) || heroOf(e.by) === hero)) return [];
-          const place = Number(e.fallMeters) > 0 || /^(?:o )?ambiente$/i.test(String(e.by ?? '').trim());
-          if (!fight || place) return [e];
+          const fell = Number(e.fallMeters) > 0;
+          const place = fell || /^(?:o )?ambiente$/i.test(String(e.by ?? '').trim());
+          if (!fell && place && trading(e.who)) return [];
+          if (place || (!fight && !fought() && !trading(e.who))) return [e];
+          if (!fight) return [];
           const striker = findByName(fight, String(e.by ?? ''));
           const target = findByName(fight, String(e.who ?? ''));
           if (striker.status === 'found' && target.status === 'found' && !strikes(e.by)) blow ??= { attackerName: striker.entry.name, targetName: target.entry.name };
           return [];
         }
+        if (isLoss(e) && hero && declined.includes(heroName(String(e.who)))) return [];
         if (e?.what === 'gold' && e.change === 'lose' && hero) {
           const said = rulingOf(rulings, e.who)?.goldSpent ?? 0;
           if (said === 0) return [e];
@@ -735,6 +758,7 @@ export class AIOrchestrator {
 
           if (res.text.trim()) draftNarration = res.text;
           const failedBefore = failedTools.length;
+          declined = [...new Set(calls.filter((t) => t.name === BRIEF_TOOL.name).flatMap((t) => declinedIn(t.arguments)).filter((n) => heroOf(n)).map(heroName))];
           // O roteiro fica por último: ele fala do que as outras ferramentas acabaram de resolver.
           for (const asIs of [...calls].sort((a, b) => Number(a.name === BRIEF_TOOL.name) - Number(b.name === BRIEF_TOOL.name))) {
             const fit = await settleRequest(asIs.name, asIs.arguments ?? {}, calls);
@@ -931,7 +955,7 @@ export class AIOrchestrator {
     const patience = Math.max(1000, (Date.now() - turnStarted) / 2);
     const rulings = await Promise.race([judging, new Promise<undefined>((r) => (giveUp = setTimeout(() => r(undefined), patience)))]);
     clearTimeout(giveUp);
-    const judged = rulings ? await this.applyRulings(campaignId, rulings, { storyMode, secret: audience.mode === 'private', executions: toolExecutions }) : [];
+    const judged = rulings ? await this.applyRulings(campaignId, rulings, { storyMode, secret: audience.mode === 'private', executions: toolExecutions, declined }) : [];
     for (const entry of judged) {
       toolExecutions.push(entry);
       if (entry.committed) {
@@ -997,7 +1021,7 @@ export class AIOrchestrator {
       if (brief.place && audience.mode === 'public' && !findLeaks(brief.place, secrets, known).length) this.db.updateCampaignMeta(campaignId, { currentScene: brief.place.slice(0, 120) });
       trace.reveals = brief.reveals;
       if (plan.removed.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: plan.removed.map((r) => `Roteiro contava um segredo: ${r}`) });
-      script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...sure, ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0) }];
+      script = [{ role: 'user', content: briefLines(brief, [...official.lines, ...declined.map((n) => `O que ${n} ofereceu foi recusado e continua com ${n}`), ...sure, ...standing(this.db, campaignId), ...registeredSinceLastScene(this.db, campaignId, audience.mode === 'private' ? audience.targetPlayerId : undefined).map((r) => r.output), ...told(toolExecutions, true)].filter((o, i, all) => all.indexOf(o) === i), told(toolExecutions, false), audience.mode === 'public' && roundActions.length > 0 ? silent : [], tries, diceSinceLastScene(this.db, campaignId).length > 0) }];
       shownBefore.push(...instructionsIn(script[0].content));
       // A imagem parte do que foi decidido: esperar o texto só a atrasaria.
       delivery.sketch([...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), ...tries, brief.hook].filter(Boolean).join('\n'));
@@ -1030,6 +1054,8 @@ export class AIOrchestrator {
       const fresh = trimNarration(finalNarration, repeatedSentences(finalNarration, shownBefore));
       const answered = (t: string) => roundActions.filter((e) => e.actorName && normalizeText(t).includes(normalizeText(e.actorName).split(' ')[0])).length;
       if (fresh && answered(fresh) === answered(finalNarration)) finalNarration = fresh;
+      // Número de ficha é da ficha.
+      finalNarration = trimNarration(finalNarration, sheetTalk(finalNarration)) ?? finalNarration;
       // Sem narrador, o roteiro já limpo ainda conta a cena.
       if (!finalNarration.trim()) finalNarration = [...brief.beats, ...brief.npcs.map((n) => `${n.name}: ${n.reaction}`), brief.hook].filter(Boolean).join('\n\n');
       trace.intents = brief.intents.map((i) => ({ ...i, action: i.action ?? '', modality: i.modality ?? 'done' }));
@@ -1056,6 +1082,10 @@ export class AIOrchestrator {
         ];
       });
       const open = [...new Set(openDice().map((d) => heroName(d.targetCharacterName)))];
+      if (decidedSinceLastScene(this.db, campaignId, factOwner).fightOver) {
+        const down = (this.db.getTacticalMap(campaignId)?.tokens ?? []).filter((t) => !t.characterId && t.hpCurrent <= 0).map((t) => t.name);
+        lines.unshift(`${down.length ? `${down.join(' e ')} ${down.length > 1 ? 'caem' : 'cai'} e não se ${down.length > 1 ? 'levantam' : 'levanta'} mais. ` : ''}A luta acabou.`);
+      }
       if (open.length > 0) return [...lines, `Tudo para por um instante. O próximo movimento de ${open.join(' e ')} decide o que acontece.`].join(' ');
       return `${lines.length ? lines.join(' ') : `A cena em ${camp?.currentScene || 'sua jornada'} permanece sob tensão enquanto o grupo avalia o próximo passo.`}\n\nO que vocês fazem agora?`;
     };
@@ -1127,12 +1157,23 @@ export class AIOrchestrator {
     });
     const paidAlready = (hero: string, amount: number | undefined) =>
       paidBefore.some((k) => k.startsWith(`${heroOf(hero)}|gold|lose|${amount ?? ''}`)) && Boolean(seekers) && !spenders.has(hero);
+    /** O que a cena mostra recusado volta para quem pagou. */
+    const giveBack = async (res: AIGenerateResult, listed: ToolExecutionRecord[], scene: string) => {
+      for (const back of parseUndone(res, listed, scene)) {
+        const effects = effectsOf(back.args).filter((e) => isLoss(e) && !e.to).map((e) => ({ ...e, change: 'gain' }));
+        if (!toolExecutions.includes(back) || back.toolName !== 'apply_consequences' || effects.length === 0 || effects.length !== effectsOf(back.args).length) continue;
+        const undo = await executeGMTool(this.db, this.world, campaignId, 'apply_consequences', { cause: 'Recusado e devolvido', effects });
+        if (!undo.failed) back.committed = false;
+      }
+    };
     /** A conferência não respondeu a tempo e a cena já saiu: o que ela contou ainda precisa chegar à ficha. */
-    const settleLate = async (scene: string, stands: () => boolean): Promise<boolean> => {
+    const settleLate = async (scene: string, stands: () => boolean, fight: boolean): Promise<boolean> => {
+      const listed = [...before, ...toolExecutions];
       const res = await ask('conferencia', ledgerRequest(scene, []), 20000);
       const changes = parseLedgerResponse(res);
       if (!changes || !stands()) return false;
-      const late = await applyNarratedChanges({ db: this.db, world: this.world, campaignId, narration: scene, changes, executions: [...before, ...toolExecutions], paidBefore: paidAlready });
+      await giveBack(res, listed, scene);
+      const late = await applyNarratedChanges({ db: this.db, world: this.world, campaignId, narration: scene, changes, executions: [...before, ...toolExecutions], paidBefore: paidAlready, fight });
       toolExecutions.push(...late.applied);
       if (isLatest()) await openRolls(parseSceneFacts(res, scene));
       return true;
@@ -1155,12 +1196,7 @@ export class AIOrchestrator {
         try {
           const res = await ask('conferencia', ledgerRequest(current, facts), ...ledgerPatience);
           changes = parseLedgerResponse(res);
-          for (const back of parseUndone(res, listed, current)) {
-            const effects = effectsOf(back.args).filter((e) => isLoss(e) && !e.to).map((e) => ({ ...e, change: 'gain' }));
-            if (!toolExecutions.includes(back) || back.toolName !== 'apply_consequences' || effects.length === 0 || effects.length !== effectsOf(back.args).length) continue;
-            const undo = await executeGMTool(this.db, this.world, campaignId, 'apply_consequences', { cause: 'Recusado e devolvido', effects });
-            if (!undo.failed) back.committed = false;
-          }
+          await giveBack(res, listed, current);
           unseen = parseUntold(res, listed).filter((t) => toolExecutions.includes(t) && SHEET_CHANGES.has(t.toolName)).map((t) => t.output);
           ({ leaks } = parseLedgerNews(res, { narration: current, playerActions, facts, npcs: this.db.listNPCs(campaignId) }));
           sceneFacts = parseSceneFacts(res, current);
@@ -1191,6 +1227,7 @@ export class AIOrchestrator {
           changes,
           executions: [...before, ...toolExecutions],
           paidBefore: paidAlready,
+          fight: fought(),
         });
         for (const record of outcome.applied) {
           toolExecutions.push(record);
@@ -1278,7 +1315,7 @@ export class AIOrchestrator {
           retrievedEvents: retrieval?.historicalEvents,
           retrievedMemories: retrieval?.memories,
           hasPrivateAction: audience.mode === 'private',
-          combatActive: storyMode || Boolean(combat?.active),
+          combatActive: storyMode || fought(),
           declaredActions,
           rolledAttacks,
           waitingCharacters: openDice().map((d) => heroName(d.targetCharacterName)),
@@ -1428,8 +1465,9 @@ export class AIOrchestrator {
       const scene = narrationEvent;
       // A rodada pode ter sido desfeita, ou a mesa trocado de história, enquanto a IA respondia.
       const stands = () => this.db.listStoryEvents(campaignId, 60).some((e) => e.id === scene.id);
+      const inFight = fought();
       const run = async () => {
-        if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands).catch(() => false);
+        if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands, inFight).catch(() => false);
         if (changed) this.onMediaReady?.(campaignId);
         const facts = factsFor(this.db.getWorldFacts(campaignId), factOwner).filter((f) => f.status === 'open').slice(-20);
         const res = await ask(
@@ -1511,7 +1549,7 @@ export class AIOrchestrator {
   }
 
   /** Registra o que a ação causa e o Mestre não registrou. Ação com resistência vira pedido de dado, e a cena para antes do resultado. */
-  private async applyRulings(campaignId: string, rulings: Ruling[], turn: { storyMode: boolean; secret: boolean; executions: ToolExecutionRecord[] }): Promise<ToolExecutionRecord[]> {
+  private async applyRulings(campaignId: string, rulings: Ruling[], turn: { storyMode: boolean; secret: boolean; executions: ToolExecutionRecord[]; declined: string[] }): Promise<ToolExecutionRecord[]> {
     const inCombat = Boolean(this.db.getCombat(campaignId)?.active);
     const rolled = diceSinceLastScene(this.db, campaignId).length > 0;
     const out: ToolExecutionRecord[] = [];
@@ -1519,7 +1557,7 @@ export class AIOrchestrator {
       // O Mestre já cuidou desta pessoa neste turno, ou ela ainda vai rolar: o julgamento dele vale mais. Um ataque só está cuidado se houve dado, luta ou ferimento.
       if (turn.executions.some((t) => t.committed && (r.attacks ? settlesAttack(t) : SHEET_TOOLS.has(t.toolName)) && this.mentionsHero(campaignId, t.args, r.character))) continue;
       if (this.db.listPendingDiceRequests(campaignId).some((d) => !d.resolved && d.targetCharacterName === r.character)) continue;
-      const effects = effectsOfRuling(r);
+      const effects = effectsOfRuling(turn.declined.includes(r.character) ? { ...r, goldSpent: 0, itemLost: undefined } : r);
       // Em luta, o risco de quem enfrenta alguém é do combate, não do árbitro.
       if (inCombat && (r.attacks || r.opposed) && !r.fallMeters) effects.splice(0);
       const contested = (Boolean(r.attacks) || (Boolean(r.opposed) && effects.length === 0)) && !turn.storyMode && !inCombat && !rolled;

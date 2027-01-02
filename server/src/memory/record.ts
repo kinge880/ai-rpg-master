@@ -76,12 +76,19 @@ export interface PastAnswer {
 const bare = (s: string) => s.replace(/[.\s]+$/, '');
 /** "Brida: Tenho medo de sinos" é a fala guardada palavra por palavra. */
 const asTold = (fact: string) => fact.replace(/^([^:]{2,40}): (.+)$/, '$1 disse: "$2"');
+/** A lembrança contada pelo narrador, sem repetir o nome de quem lembra. */
+const remembers = (who: string, fact: string) => {
+  const told = bare(fact.startsWith(`${who} `) ? fact.slice(who.length + 1) : fact);
+  return `${who} busca na memória e se lembra: ${told}.`;
+};
 
 /** O que a cena precisa responder sobre o passado. Só vale o que o registro sustenta e o que não está já na própria pergunta. */
 export function settleAnswers(source: {
   answers: PastAnswer[];
   /** Quem perguntou ou tentou lembrar, pela leitura das falas. */
   asks: Set<string>;
+  /** A leitura das falas não chegou: só uma pergunta escrita como pergunta mostra que alguém quer saber. */
+  unread?: boolean;
   speeches: Array<{ who: string; text: string }>;
   facts: WorldFact[];
   /** Tudo que os jogadores já podem saber. */
@@ -98,13 +105,15 @@ export function settleAnswers(source: {
     const own = contentStems(who);
     const adds = (s: string) => [...contentStems(s)].filter((w) => !said.has(w) && !own.has(w));
     const given = source.answers.find((a) => normalizeText(a.who) === normalizeText(who) && a.basis !== 'nao_e_sobre_o_passado');
-    const fresh = given?.basis === 'esta_registrado' ? adds(given.text) : [];
+    // Contar com o que já houve, ao agir, não é perguntar: a cena segue sem recitar o passado.
+    const wants = source.asks.has(who) || (Boolean(source.unread) && /\?/.test(text));
+    const fresh = wants && given?.basis === 'esta_registrado' ? adds(given.text) : [];
     const answered = fresh.length > 0 && fresh.filter((w) => ground.has(w)).length * 2 >= fresh.length;
-    if (answered) told.push({ who, line: `${who} se lembra: ${bare(given!.text)}.`, adds: fresh });
+    if (answered) told.push({ who, line: remembers(who, given!.text), adds: fresh });
     // O Mestre não respondeu, ou deu voltas sem tocar no que está anotado: vale o fato que trata do mesmo assunto, além do nome das pessoas.
     const subject = contentWords(text).filter((w) => !names.has(stem(w))).join(' ');
     const fact = source.facts.filter((f) => f.status === 'open').map((f) => ({ f, near: closeness(subject, f.text) })).filter((x) => x.near >= 2 && adds(x.f.text).some((w) => !names.has(w))).sort((a, b) => b.near - a.near)[0]?.f;
-    if (source.asks.has(who) && fact && !(answered && adds(fact.text).some((w) => !names.has(w) && fresh.includes(w)))) told.push({ who, line: `${who} se lembra: ${bare(asTold(fact.text))}.`, adds: adds(fact.text) });
+    if (source.asks.has(who) && fact && !(answered && adds(fact.text).some((w) => !names.has(w) && fresh.includes(w)))) told.push({ who, line: remembers(who, asTold(fact.text)), adds: adds(fact.text) });
     else if (!answered && given?.basis === 'nao_esta_registrado' && !fact) blank.push(given);
   }
   return { told, blank };

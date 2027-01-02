@@ -6,7 +6,7 @@ import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../server/src/ai/orchestr
 import { parseLedgerNews } from '../server/src/ai/stateLedger.js';
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { repeatedSentences, rulesIn } from '../server/src/ai/sceneBrief.js';
-import { absentIn } from '../server/src/world/whereabouts.js';
+import { tripsIn, absentIn } from '../server/src/world/whereabouts.js';
 import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
@@ -1683,6 +1683,23 @@ describe('Memória longa, terceira volta', () => {
   });
 
   const asking = { c_kind: 'pergunta_ou_lembranca', b_thing_is: 'nada', b_thing_past: 'nao_diz' };
+  it.each([['a leitura diz que é um gesto', { c_kind: 'gesto_comum' }], ['a leitura não chegou', undefined]])('uma ação comum não recita o passado: %s', async (_n, read) => {
+    const t = table({ ...(read ? { recall: () => read } : {}), brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'promessa', c_basis: 'esta_registrado', d_answer: 'Brida prometeu a Iracema que subiria o farol antes da lua nova' }] }) });
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Brida prometeu a Iracema que subiria o farol antes da lua nova.' });
+    t.act('Brida', 'Acendo a lanterna e sigo pela praia');
+    await t.turn();
+    expect(t.told.at(-1)).not.toContain('se lembra');
+    expect(db.listStoryEvents(t.id, 5).at(-1)!.content).not.toContain('se lembra');
+  });
+  it('o registro de um golpe não aparece copiado no texto', async () => {
+    const raw = 'Brida atacou o Vulto de Pedra com Mísseis Mágicos: errou.';
+    const t = table({ story: () => `${raw} A poeira sobe entre as colunas, e o Vulto arrasta o braço pesado pelo chão rachado. Um estalo ecoa na abóbada escura, e pedaços de reboco caem ao redor dos pés de Brida.` });
+    db.addEvent({ campaignId: t.id, type: 'roll_result', visibility: 'public', actorName: 'Brida', content: 'Brida atacou Vulto de Pedra com Mísseis Mágicos: Errou.', metadata: { degree: 'failure', attack: { targetName: 'Vulto de Pedra', hit: false } } });
+    await t.turn();
+    const text = db.listStoryEvents(t.id, 5).at(-1)!.content;
+    expect(text).toContain('A poeira sobe');
+    expect(text).not.toContain('atacou');
+  });
   it.each([
     ['o Mestre responde e o narrador esquece', [{ a_who: 'Brida', b_about: 'senha', c_basis: 'esta_registrado', d_answer: 'A senha do portão é maré baixa' }], 'maré baixa'],
     ['o Mestre só repete a pergunta', [{ a_who: 'Brida', b_about: 'senha', c_basis: 'esta_registrado', d_answer: 'Brida lembra a senha do portão' }], 'maré baixa'],
@@ -2559,6 +2576,46 @@ describe('Onde cada um está', () => {
     await t.turn();
     expect(where(t).place).toBe('O Cais de Sal-Gema');
     if (home === 'Cais') expect(where(t)).toMatchObject({ here: ['Iracema'], away: {} });
+  });
+
+  /** As duas voltas erradas da prova com a IA real: a cena ignorou a fala, ou contou a volta e deixou o lugar antigo. */
+  const atLighthouse = (ai: Parameters<typeof table>[0]) => {
+    const t = table(ai);
+    db.updateCampaignMeta(t.id, { currentScene: 'Farol de Sal-Gema' });
+    npc(t, 'Iracema', 'O Cais de Sal-Gema');
+    db.saveWhereabouts(t.id, { place: 'Farol de Sal-Gema', trail: ['O Cais de Sal-Gema'], here: [], away: { Iracema: 'O Cais de Sal-Gema' }, still: 0 });
+    return t;
+  };
+  const inside = { a_place: 'Farol de Sal-Gema', beats: [{ cause: 'Brida', text: 'Arromba o cadeado enferrujado e entra na torre.' }, { cause: 'mundo', text: 'A escada em caracol range.' }] };
+  const told = { a_place: 'Farol de Sal-Gema', beats: [{ cause: 'Brida', text: 'Brida volta ao cais.' }] };
+  const went = [judged('Brida', 'vai', { k_can_fail: false })];
+  it.each<[string, Row, Row[] | undefined]>([
+    ['o roteiro ignorou a fala, e só o árbitro leu a volta', inside, went],
+    ['o roteiro ignorou a fala, e o Mestre disse que chegou', { a_goes_1: 'O Cais de Sal-Gema', ...inside }, undefined],
+    ['o árbitro não respondeu, e o lugar ficou antigo', { a_goes_1: 'O Cais de Sal-Gema', ...told }, undefined],
+    ['o árbitro leu a fala como conversa', { a_goes_1: 'O Cais de Sal-Gema', ...told }, [judged('Brida', 'so_fala')]],
+  ])('a volta vale no texto e no registro: %s', async (_n, brief, judge) => {
+    const t = atLighthouse({ brief: () => brief, ...(judge ? { judge: () => judge } : {}) });
+    t.act('Brida', 'Volto ao cais para falar com Iracema');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: 'O Cais de Sal-Gema', here: ['Iracema'], away: {} });
+    expect(t.told.at(-1)).toMatch(/cais/i);
+    expect(t.told.at(-1)).not.toMatch(/cadeado|caracol/);
+  });
+  it.each(['algo_impediu', 'nao_foi'])('sem chegada, texto e registro ficam no mesmo lugar: %s', async (a_goes_1) => {
+    const t = atLighthouse({ judge: () => went, brief: () => ({ a_goes_1, a_place: 'O Cais de Sal-Gema', beats: [{ cause: 'Brida', text: 'A maré cobre as tábuas do caminho e barra Brida.' }] }) });
+    t.act('Brida', 'Volto ao cais para falar com Iracema');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: 'Farol de Sal-Gema', away: { Iracema: 'O Cais de Sal-Gema' } });
+    expect(t.told.at(-1)).toContain('A maré cobre');
+  });
+  it('a pergunta sobre o destino só existe quando a fala cita outro lugar conhecido', () => {
+    table({});
+    const w = { place: 'Farol de Sal-Gema', trail: ['O Cais de Sal-Gema'], here: [], away: {}, still: 0 };
+    const asked = (text: string) => tripsIn(w, ['Farol de Sal-Gema', 'O Cais de Sal-Gema', 'Mercado Velho'], [{ who: 'Brida', text }]).map((t) => t.options);
+    expect(asked('Regresso ao cais')).toEqual([['O Cais de Sal-Gema']]);
+    expect(asked('Do cais sigo ao mercado')).toEqual([['O Cais de Sal-Gema', 'Mercado Velho']]);
+    expect(asked('Subo a escada do farol')).toEqual([]);
   });
 
   it('o dado segura o passo, e o caminho que se abriu não se perde', async () => {

@@ -79,11 +79,12 @@ const SCENE_TOOL: AIToolDefinition = {
  * A resposta inteira do Mestre: o que muda na mesa e a cena, em um pedido só que não pode vir pela metade.
  * As regras vêm antes, para a cena já ser escrita de acordo com elas.
  */
-export const briefTool = (rules: string[], places: string[] = [], tries: Record<string, unknown> = {}): AIToolDefinition => ({
+export const briefTool = (rules: string[], places: string[] = [], tries: Record<string, unknown> = {}, trips: Record<string, unknown> = {}): AIToolDefinition => ({
   ...SCENE_TOOL,
   parameters: {
     ...SCENE_TOOL.parameters,
     properties: {
+      ...trips,
       a_place: { type: 'string', enum: [...places, NEW_PLACE], description: `Onde os heróis estão ao fim desta cena. O primeiro é onde já estavam. Quem andou, desceu ou entrou chegou, e a porta de um lugar já é esse lugar: é outro da lista ou ${NEW_PLACE}.` },
       a_new_place: { type: 'string', description: `Só com ${NEW_PLACE}: um nome curto e próprio para ele.` },
       a_moves: {
@@ -105,7 +106,7 @@ export const briefTool = (rules: string[], places: string[] = [], tries: Record<
       ...tries,
       ...(SCENE_TOOL.parameters.properties as object),
     },
-    required: ['a_place', 'a_moves', 'a_rules', ...Object.keys(tries), 'deal', 'beats'],
+    required: [...Object.keys(trips), 'a_place', 'a_moves', 'a_rules', ...Object.keys(tries), 'deal', 'beats'],
   },
 });
 /** Só a cena, para quando ela faltou. */
@@ -163,6 +164,8 @@ export interface SceneBrief {
   hook: string;
   place?: string;
   newPlace?: string;
+  /** Resposta do Mestre sobre aonde cada um chegou. */
+  goes?: Record<string, string>;
   /** Quem do mundo mudou de lugar. */
   moves?: Move[];
   /** O que o Mestre respondeu a quem perguntou sobre o passado. */
@@ -209,6 +212,7 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     hook: text(args.hook),
     place: text(args.a_place) || text(args.place) || undefined,
     newPlace: text(args.a_new_place) || undefined,
+    goes: Object.fromEntries(Object.entries(args).filter(([k]) => k.startsWith('a_goes_')).map(([k, v]) => [k, text(v)])),
     moves: objects(args.a_moves).map((m) => ({ name: text(m.name), does: text(m.does), proof: text(m.proof) })).filter((m) => m.name && m.does),
     answers: objects(args.a_answers).map((a) => ({ who: text(a.a_who), about: text(a.b_about), basis: text(a.c_basis), text: text(a.d_answer) })).filter((a) => a.who),
     ...(Array.isArray(args.a_apart) ? { apart: objects(args.a_apart).map((a) => ({ who: text(a.who), where: text(a.where) })).filter((a) => a.who && a.where) } : {}),
@@ -458,7 +462,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
-    ...(blow ? ['Tamanho: de quatro a seis frases, de 60 a 100 palavras, com a arma, o chão, o som e o rosto de quem recebeu o golpe ou escapou. Outro movimento e outra parte do corpo, diferentes das cenas anteriores. Só os golpes do resultado oficial existem.'] : []),
+    ...(blow ? ['Tamanho: de quatro a seis frases, de 60 a 100 palavras, com a arma, o chão, o som e o rosto de quem recebeu o golpe ou escapou. Outro movimento e outra parte do corpo, diferentes das cenas anteriores. Conte apenas os golpes do resultado oficial.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
       ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina antes do contato: mostre o lugar e como os outros reagem ao primeiro movimento. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]

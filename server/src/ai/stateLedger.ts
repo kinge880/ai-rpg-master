@@ -265,7 +265,8 @@ export function parseLedgerNews(
     .map((p): Record<string, unknown> => ({ number: p.number, evidence: p.evidence || p.description, outcome: p.status === 'ja_cumprida' ? 'cumprido' : 'desfeito', asked: true }));
   const settled = [...promised, ...list(payload.settled)].flatMap((s) => {
     const fact = scene.facts[Number(s.number) - 1];
-    if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito')) return [];
+    // O preço de uma tentativa tem pergunta própria no roteiro da cena.
+    if (!fact || fact.price || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito')) return [];
     if (s.asked && fact.kind !== 'promise') return [];
     // Uma promessa pode ter sido cumprida em uma cena anterior a esta.
     const story = s.asked ? [scene.since?.(fact) ?? '', scene.narration].join('\n') : scene.narration;

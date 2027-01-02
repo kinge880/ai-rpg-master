@@ -1279,6 +1279,10 @@ export class RoomManager {
         if (!res.narrationEvent) this.io.to(`room:${campaignId}`).emit('scene:draft', null);
         if (!res.narrationEvent) this.failedScenes.set(campaignId, { promptHint, secretPlayerId });
       }
+      for (const { event, hero } of res.refused ?? []) {
+        const teller = this.db.listCharacters(campaignId).find((c) => c.name === event.actorName)?.playerId;
+        this.io.to(`player:${teller}`).emit('action:returned', { text: event.content.replace(TELLING, ''), reason: notYours(hero) });
+      }
       growCompanions(this.db, this.world, campaignId);
       this.broadcastStateSync(campaignId);
       this.emitAdminXRay(campaignId);

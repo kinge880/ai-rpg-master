@@ -695,7 +695,10 @@ export class GameDatabase {
   }
 
   public saveWorldFacts(campaignId: string, worldFacts: WorldFact[]): void {
-    this.saveCampaignSettings(assertCampaignId(campaignId), { worldFacts });
+    const now = new Date().toISOString();
+    this.saveCampaignSettings(assertCampaignId(campaignId), {
+      worldFacts: worldFacts.map(({ closedAt, ...f }) => (f.status === 'closed' ? { ...f, closedAt: closedAt ?? now } : f)),
+    });
   }
 
   public getWhereabouts(campaignId: string): Whereabouts | undefined {
@@ -1095,6 +1098,10 @@ export class GameDatabase {
         full.createdAt
       );
     return full;
+  }
+
+  public deleteEvent(campaignId: string, eventId: string): void {
+    this.db.prepare('DELETE FROM events WHERE campaign_id = ? AND id = ?').run(assertCampaignId(campaignId), eventId);
   }
 
   public updateEventMetadata(campaignId: string, eventId: string, metadata: Record<string, unknown>): void {

@@ -1,6 +1,7 @@
 import type { Character, NPCEntity } from '@rpg/shared';
 import { activeConditions } from '@rpg/shared';
 import { findByName, normalizeText } from '../engine/transactions.js';
+import { contentStems } from './lexicon.js';
 import { sentences } from './secrets.js';
 import type { ToolExecutionRecord } from './tools.js';
 
@@ -132,6 +133,8 @@ export function confrontFacts(
     rolled: string[];
     /** Quem ainda tem um dado para rolar. */
     waiting?: string[];
+    /** O que os jogadores disseram que fariam. */
+    declared?: string[];
   }
 ): FactProblem[] {
   const out: FactProblem[] = [];
@@ -155,6 +158,11 @@ export function confrontFacts(
   }
   for (const e of facts.early ?? []) {
     const hero = pick(state.characters, e.character);
+    // Metade das ideias já estava na fala do jogador: é a tentativa, não o resultado.
+    const own = contentStems(hero?.name ?? '');
+    const ideas = [...contentStems(e.evidence)].filter((w) => !own.has(w));
+    const said = contentStems((state.declared ?? []).join(' '));
+    if (ideas.length === 0 || ideas.filter((w) => said.has(w)).length / ideas.length >= 0.5) continue;
     if (hero && state.waiting?.includes(hero.name)) out.push({ kind: 'state', text: `${hero.name} ainda vai rolar o dado, e a cena já conta o resultado: "${e.evidence}". Pare na tentativa.`, sentence: sentenceOf(e.evidence) });
   }
   const settled = state.executions.filter((e) => e.committed);

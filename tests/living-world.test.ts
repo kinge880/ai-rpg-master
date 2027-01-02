@@ -41,7 +41,7 @@ async function table(names = ['Ana']) {
       const base = { inputTokens: 1, outputTokens: 1 };
       const all = req.messages.map((m) => m.content).join('\n');
       if (req.toolChoice === 'judge_actions') return { ...base, text: '', toolCalls: [] };
-      if (req.toolChoice) {
+      if (req.toolChoice && req.toolChoice !== 'direct_scene') {
         ledger.push(all);
         // Os bastidores leem a mesma cena que a conferência acabou de ler.
         const report = req.toolChoice === 'update_backstage' ? last : say.report.length > 1 ? say.report.shift()! : say.report[0];

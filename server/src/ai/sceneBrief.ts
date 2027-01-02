@@ -1,6 +1,7 @@
-import type { AIGenerateResult, AIToolDefinition } from './types.js';
+import { contentStems } from './lexicon.js';
+import type { AIGenerateResult, AIToolCall, AIToolDefinition } from './types.js';
 import { normalizeText } from '../engine/transactions.js';
-import { dropSentences, findLeaks, type Secret } from './secrets.js';
+import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
 
 /** Liga cada acontecimento a quem o provocou: se essa pessoa ainda vai rolar um dado, ele não aconteceu. */
 const CAUSE = { type: 'string', description: 'O nome do personagem de jogador cuja ação causa isto, ou "mundo" se aconteceria de qualquer jeito.' };
@@ -9,7 +10,7 @@ const CAUSE = { type: 'string', description: 'O nome do personagem de jogador cu
  * O que o Mestre, que conhece os segredos, entrega ao narrador, que não conhece.
  * Só passa daqui o que os personagens podem perceber.
  */
-export const BRIEF_TOOL: AIToolDefinition = {
+const SCENE_TOOL: AIToolDefinition = {
   name: 'direct_scene',
   description:
     'Entrega a cena ao narrador. Ele NÃO conhece seus segredos e escreve só com o que estiver aqui.',
@@ -18,34 +19,36 @@ export const BRIEF_TOOL: AIToolDefinition = {
     properties: {
       beats: {
         type: 'array',
+        maxItems: 4,
         description:
-          'De 1 a 4 acontecimentos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Nunca explique o motivo escondido.',
+          'De 1 a 4 acontecimentos novos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Nunca explique o motivo escondido.',
         items: {
           type: 'object',
           properties: {
             cause: CAUSE,
-            text: { type: 'string', description: 'O que acontece, em até 20 palavras.' },
+            text: { type: 'string', description: 'O que acontece, em até 15 palavras.' },
           },
           required: ['cause', 'text'],
         },
       },
       npcs: {
         type: 'array',
-        description: 'Só NPCs que agem na cena, cada um com jeito próprio, em frases curtas. Quem já está em beats não se repete aqui.',
+        maxItems: 2,
+        description: 'Até 2 NPCs que agem na cena, cada um com jeito próprio. Quem já está em beats não se repete aqui.',
         items: {
           type: 'object',
           properties: {
             name: { type: 'string' },
             cause: CAUSE,
-            reaction: { type: 'string', description: 'O que faz e o tom, conforme o temperamento, o que quer e o que já viveu com o grupo.' },
+            reaction: { type: 'string', description: 'O que faz de novo e o tom, em até 15 palavras, conforme o temperamento, o que quer e o que já viveu com o grupo.' },
             says: { type: 'string', description: 'O que afirma em voz alta. Pode ser mentira: não avise que é.' },
-            tell: { type: 'string', description: 'Sinal visível que um jogador atento pode notar, sem explicar.' },
           },
           required: ['name', 'cause', 'reaction'],
         },
       },
       reveals: {
         type: 'array',
+        maxItems: 1,
         description: 'Segredos que um personagem descobre DE VERDADE nesta cena, por mérito do que fez. Quase sempre vazio.',
         items: {
           type: 'object',
@@ -63,6 +66,48 @@ export const BRIEF_TOOL: AIToolDefinition = {
     },
     required: ['beats', 'hook'],
   },
+};
+
+/**
+ * A resposta inteira do Mestre: o que muda na mesa e a cena, em um pedido só que não pode vir pela metade.
+ * As regras vêm antes, para a cena já ser escrita de acordo com elas.
+ */
+export const briefTool = (rules: string[]): AIToolDefinition => ({
+  ...SCENE_TOOL,
+  parameters: {
+    ...SCENE_TOOL.parameters,
+    properties: {
+      a_rules: {
+        type: 'array',
+        maxItems: 6,
+        description: 'O que muda na mesa. Primeiro apply_consequences para tudo que acontece com certeza: pagar, gastar, entregar, beber, queimar-se, cair. request_roll só se alguém ou algo resiste e a falha mudaria a cena. Vazio se nada muda.',
+        items: {
+          type: 'object',
+          properties: { tool: { type: 'string', enum: [...rules].sort((a, b) => Number(b === 'apply_consequences') - Number(a === 'apply_consequences')) }, args: { type: 'object', description: 'Os campos dessa ferramenta, só os necessários.' } },
+          required: ['tool', 'args'],
+        },
+      },
+      ...(SCENE_TOOL.parameters.properties as object),
+    },
+    required: ['a_rules', 'beats', 'hook'],
+  },
+});
+/** Só a cena, para quando ela faltou. */
+export const BRIEF_TOOL = SCENE_TOOL;
+
+/** As ferramentas pedidas dentro do roteiro viram chamadas comuns, conferidas pelo servidor como sempre. */
+export function rulesIn(call: AIToolCall, allowed: string[]): AIToolCall[] {
+  return objects(call.arguments?.a_rules).flatMap((r, i) => {
+    const args = typeof r.args === 'string' ? parsed(r.args) : r.args;
+    return allowed.includes(text(r.tool)) && args && typeof args === 'object' ? [{ id: `${call.id}-${i}`, name: text(r.tool), arguments: args as Record<string, unknown> }] : [];
+  });
+}
+const parsed = (s: string): unknown => {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
 };
 
 export interface SceneBrief {
@@ -199,8 +244,38 @@ export function withholdOutcomes(brief: SceneBrief, unsettled: string[]): SceneB
   };
 }
 
+/** Quase tudo o que o trecho diz já estava em uma das cenas anteriores. */
+const wasShown = (said: string, before: Array<Set<string>>): boolean => {
+  const ideas = [...contentStems(said)];
+  return ideas.length >= 2 && before.some((old) => ideas.filter((w) => old.has(w)).length / ideas.length >= 0.75);
+};
+
+/** O mundo não repete a mesma coisa em toda cena. O resultado do que um jogador fez fica sempre. */
+export function dropStale(brief: SceneBrief, before: string[], heroes: string[]): SceneBrief {
+  const old = before.map(contentStems);
+  const names = heroes.map((h) => normalizeText(h).split(' ')[0]);
+  const byHero = (cause = '') => normalizeText(cause).split(' ').some((w) => names.includes(w));
+  const kept = brief.beats.map((t, i) => ({ text: t, cause: brief.causes?.[i] ?? '' })).filter((b) => !b.cause || byHero(b.cause) || !wasShown(b.text, old));
+  const npcs = brief.npcs.filter((n) => byHero(n.cause) || !wasShown(`${n.reaction} ${n.says ?? ''}`, old));
+  if (kept.length + npcs.length === 0) return brief;
+  return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs, hook: wasShown(brief.hook, old) ? '' : brief.hook };
+}
+
+/** Frases que voltaram quase iguais de uma cena anterior. */
+export function repeatedSentences(narration: string, before: string[]): string[] {
+  const grams = (s: string) => {
+    const w = normalizeText(s).split(' ').filter(Boolean);
+    return w.slice(0, Math.max(0, w.length - 3)).map((_, i) => w.slice(i, i + 4).join(' '));
+  };
+  const old = new Set(before.flatMap(grams));
+  return sentences(narration).filter((s) => {
+    const now = grams(s);
+    return now.length >= 2 && now.filter((g) => old.has(g)).length / now.length >= 0.5;
+  });
+}
+
 /** O roteiro em linguagem de narrador. `waiting`: quem ainda vai rolar e o que tentou. */
-export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = []): string {
+export function briefLines(brief: SceneBrief, results: string[], refused: string[], silent: string[] = [], waiting: string[] = [], rolled = false): string {
   const pace = { rapido: 'Ritmo rápido: frases curtas, de 50 a 80 palavras.', normal: 'Ritmo normal: de 70 a 120 palavras.', lento: 'Ritmo lento, de 90 a 150 palavras: deixe o detalhe e o silêncio trabalharem.' }[brief.pace];
   return [
     '[ROTEIRO DA CENA]',
@@ -213,8 +288,9 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
         ]
       : []),
     ...(brief.reveals.length ? [`Os personagens descobrem agora:\n${brief.reveals.map((r) => `- ${r}`).join('\n')}`] : []),
-    ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro):\n${results.map((r) => `- ${r}`).join('\n')}`] : []),
+    ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${r}`).join('\n')}`] : []),
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${r}`).join('\n')}`] : []),
+    ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
       ? [`DADO PENDENTE:\n${waiting.map((w) => `- ${w}`).join('\n')}\nMostre só a tentativa começando e pare no instante antes do resultado. Ninguém consegue, falha, descobre, recebe, aceita nem recusa nada por causa dela ainda. Termine nesse suspense, sem contar o que virá.`]
@@ -226,5 +302,8 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
 }
 
 /** Ficha, dado e roteiro saem da mesma resposta: pedidos separados decidiam finais diferentes para a mesma ação. */
-export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só e responda em uma única resposta, com todas as chamadas juntas: primeiro as ferramentas que a situação exige (ficha, dado, combate, missão, recado secreto), depois ${BRIEF_TOOL.name}, sempre. O roteiro conta exatamente o que as ferramentas registram: nada ganho, perdido, pago ou ferido em um só dos dois. Se a ação de alguém pede um dado, o roteiro não conta o resultado dela. Seja breve.`;
+export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só, em uma única chamada de ${SCENE_TOOL.name}. Em a_rules, as ferramentas que a situação exige. Em beats, a cena que elas produzem: nada ganho, perdido, pago ou ferido em um só dos dois. Dano só quando algo machuca o corpo nesta cena, nunca por ver, ouvir, achar ou temer.
+O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Se a ação de alguém pede um dado, não conte o resultado dela.
+A cena anda: cada acontecimento muda algo. Imagem, gesto, fala e ameaça que as últimas cenas já mostraram não voltam iguais: aproxime, transforme ou encerre.
+Seja breve: cada campo com o mínimo de palavras.`;
 export const SCRIPT_MISSING = `[ROTEIRO] Falta entregar a cena. Chame ${BRIEF_TOOL.name} agora, de acordo com os resultados acima.`;

@@ -60,13 +60,15 @@ export const LEDGER_TOOL: AIToolDefinition = {
               description: 'concluido: no fim da cena já mudou de mãos, feriu ou mudou alguém. nao_concluido: foi negado, devolvido, só combinado, tentado ou lembrado.',
             },
             b_nature: NATURE_SCHEMA,
+            c_wound: { type: 'string', enum: ['ferimento_novo', 'dor_ou_ferida_antiga', 'nenhum_ferimento'], description: 'ferimento_novo: o trecho mostra o corpo sendo atingido, cortado, queimado ou envenenado agora. dor_ou_ferida_antiga: o que já doía continua doendo. nenhum_ferimento: ouviu, viu, achou, temeu, ou o perigo só se aproximou.' },
             kind: {
               type: 'string',
               enum: [
                 'damage', 'heal', 'death', 'purchase', 'sale', 'give',
                 'gold_gain', 'gold_spend', 'item_gain', 'item_loss',
-                'condition_add', 'condition_remove',
+                'condition_add', 'condition_remove', 'nenhuma',
               ],
+              description: 'nenhuma: o trecho não muda ficha alguma.',
             },
             character: { type: 'string', description: 'Quem sofre a mudança, compra, vende ou entrega.' },
             evidence: { type: 'string', description: 'O menor trecho que prova a mudança, copiado literalmente da narração. Até 10 palavras.' },
@@ -78,7 +80,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
             condition: { type: 'string' },
             recipient: { type: 'string' },
           },
-          required: ['a_status', 'b_nature', 'kind', 'character', 'evidence'],
+          required: ['a_status', 'b_nature', 'c_wound', 'kind', 'character', 'evidence'],
         },
       },
       leaks: {
@@ -304,6 +306,8 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
     // Saber algo não é carregar algo: conhecimento fica na história, não na mochila.
     .filter((c) => c.itemIsObject !== false || !/^(?:item_gain|purchase|give)$/.test(String(c.kind)))
     .filter((c) => !isMisfiled(({ item_gain: 'item', condition_add: 'condition' } as const)[String(c.kind) as 'item_gain'] ?? 'hp', c.b_nature))
+    // Dano só existe se alguém se machucou, seja qual for a cena.
+    .filter((c) => !(typeof c.c_wound === 'string' && c.c_wound !== 'ferimento_novo' && /^(?:damage|death)$/.test(String(c.kind))))
     .map((c) => ({
       kind: String(c.kind || ''),
       character: String(c.character || ''),
@@ -502,7 +506,8 @@ export async function applyNarratedChanges(params: {
       case 'death': {
         if (char.conditions.includes('Morto')) break;
         if (pending('damage', `O golpe contra ${char.name} não causou dano.`)) {
-          if (change.kind === 'damage' && change.amount) {
+          // Número que o texto não diz é invenção da conferência: aí o servidor sorteia pela gravidade.
+          if (change.kind === 'damage' && change.amount && new RegExp(`(?<!\\d)${change.amount}(?!\\d)`).test(narration)) {
             await run('update_character', {
               characterName: char.name,
               hpDelta: -Math.round(Math.min(MAX_NARRATED_HP, change.amount)),

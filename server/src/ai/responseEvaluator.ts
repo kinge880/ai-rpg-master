@@ -316,6 +316,7 @@ export function evaluateGMResponse(params: {
       executions: params.toolExecutions ?? [],
       rolled: params.rolledAttacks ?? [],
       waiting: params.waitingCharacters ?? [],
+      declared: params.declaredActions ?? [],
     })) {
       if (p.kind === 'agency') {
         if (p.sentence && badSentences.includes(p.sentence)) continue;

@@ -40,7 +40,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
       const all = req.messages.map((m) => m.content).join('\n');
       if (req.toolChoice === 'judge_actions') return base;
       // Só é pedido quando o Mestre esqueceu o roteiro.
-      if (req.toolChoice === BRIEF_TOOL.name) {
+      if (req.toolChoice === BRIEF_TOOL.name && req.tools!.length === 1) {
         seen.script.push(all);
         const own = script.master[0];
         return { ...base, text: own.text ?? '', toolCalls: (own.tools ?? []).filter(([name]) => name === BRIEF_TOOL.name).map(([name, args]) => ({ id: 'r', name, arguments: args })) };
@@ -49,7 +49,7 @@ function table(script: { master: Array<{ text?: string; tools?: Tool[] }>; narra
         seen.backstage.push(all);
         return { ...base, toolCalls: [{ id: 'b', name: req.toolChoice, arguments: { ...read, ...script.backstage } }] };
       }
-      if (req.toolChoice) {
+      if (req.toolChoice && req.toolChoice !== BRIEF_TOOL.name) {
         seen.ledger.push(all);
         read = script.audit ? next(script.audit) : {};
         return { ...base, toolCalls: [{ id: 'l', name: req.toolChoice, arguments: { changes: [], ...read } }] };

@@ -137,6 +137,25 @@ describe('Orquestrador de IA e Continuidade Cross-Provider', () => {
     db.close();
   });
 
+  it('com todas as chaves de castigo, a nova tentativa pede só às duas que esperam há mais tempo', async () => {
+    const db = new GameDatabase(':memory:');
+    for (let i = 1; i <= 5; i++) db.addKeyToPool('nvidia', `Chave ${i}`, `chave-${i}`);
+    const nim = new RotatingNvidiaProvider(db);
+    const originalFetch = globalThis.fetch;
+    const fetched = vi.fn(async () => new Response('rate limited', { status: 429 }));
+    globalThis.fetch = fetched as unknown as typeof fetch;
+    try {
+      const ask = () => nim.generate({ model: 'nvidia/x', messages: [{ role: 'user', content: 'Olá' }] });
+      await expect(ask()).rejects.toThrow('(429)');
+      expect(fetched).toHaveBeenCalledTimes(5);
+      await expect(ask()).rejects.toThrow('(429)');
+      expect(fetched).toHaveBeenCalledTimes(7);
+    } finally {
+      globalThis.fetch = originalFetch;
+      db.close();
+    }
+  });
+
   it('rotaciona até 6 chaves NVIDIA NIM com cooldown em 429 e desativação em 401', async () => {
     const db = new GameDatabase(':memory:');
     db.addKeyToPool('nvidia', 'Chave 1', 'nvapi-key-1');

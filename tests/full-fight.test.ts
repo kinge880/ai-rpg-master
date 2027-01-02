@@ -1161,7 +1161,7 @@ describe('Décima primeira medição na mesa de verdade', () => {
       t.act('Brida', 'Ataco o guarda com a minha espada!');
       await t.turn();
       expect(t.pending().map((d) => d.targetCharacterName)).toEqual(['Brida']);
-      expect(Boolean(t.pending()[0].attack)).toBe(inside);
+      expect(t.pending()[0].attack?.targetName, String(inside)).toMatch(/^Guarda/);
       db.close();
     }
     db = new GameDatabase(':memory:');
@@ -1566,5 +1566,79 @@ describe('Memória longa, segunda volta', () => {
     t.act('Brida', 'Procuro o barril de sal que guardei');
     await t.turn();
     expect(t.told.at(-1)).not.toMatch(/nunca apareceu na história/);
+  });
+});
+
+describe('Décima quinta medição na mesa de verdade', () => {
+  it('oferta recusada não dá moedas a ninguém, com ou sem árbitro, e um achado de verdade dá', async () => {
+    for (const offer of [true, false])
+      for (const judge of [true, false]) {
+        const t = table({
+          reply: 'recusada',
+          judge: judge ? () => [judged('Brida', 'faz', offer ? { f_gold_spent: 5 } : {})] : undefined,
+          rules: () => [['apply_consequences', { cause: 'Pagamento oferecido', effects: ['Brida', 'Teodoro'].map((who) => ({ who, what: 'gold', change: 'gain', amount: 5 })) }]],
+          brief: () => (offer ? { deal: 'recusada' } : {}),
+        });
+        const had = ['Brida', 'Teodoro'].map((n) => t.hero(n).gold);
+        t.act('Brida', offer ? 'Ofereço cinco moedas pela história' : 'Abro o cofre do navio');
+        await t.turn();
+        await t.ai.backstageDone(t.id);
+        expect(['Brida', 'Teodoro'].map((n, i) => t.hero(n).gold - had[i]), `${offer} ${judge}`).toEqual(offer ? [0, 0] : [5, 5]);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a armadura vestida não some pelo texto nem muda de dono sozinha, e tirá-la de propósito vale', async () => {
+    const line = 'A armadura de Brida rasga na fresta.';
+    for (const by of ['mestre', 'colega', 'conferencia', 'jogador']) {
+      const gone = by === 'jogador';
+      let worn = '';
+      const t = table({
+        judge: () => [judged('Brida', 'faz', gone ? { g_item_lost: worn, g_item_to: 'ninguém' } : {})],
+        rules: () => (by === 'mestre' || by === 'colega' ? [['apply_consequences', { cause: 'Fresta', effects: [{ who: 'Brida', what: 'item', change: 'lose', name: worn, ...(by === 'colega' ? { to: 'Teodoro' } : {}) }] }]] : []),
+        read: () => ({ changes: by === 'conferencia' ? [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', kind: 'item_loss', character: 'Brida', item: worn, evidence: line }] : [] }),
+        story: () => line,
+      });
+      worn = t.hero('Brida').inventory.find((i) => i.type === 'armor' && i.equipped)!.name;
+      t.act('Brida', gone ? `Tiro e jogo no mar: ${worn}` : 'Passo pela fresta');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(t.hero('Brida').inventory.some((i) => i.name === worn), by).toBe(!gone);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('"três guardas" abre a luta com os três, e um ataque sem criatura no roteiro também abre', async () => {
+    for (const judge of [() => [judged('Brida', 'ataca')], undefined])
+      for (const [said, foes] of [['Ataco o guarda! São três guardas na ponte.', ['Guarda 1', 'Guarda 2', 'Guarda 3']], ['Ataco a ameaça mais próxima!', ['Ameaça']]] as const) {
+        const t = table({ judge });
+        t.act('Brida', said);
+        await t.turn();
+        expect(t.foes().map((f) => f.name), `${said} ${Boolean(judge)}`).toEqual(foes);
+        expect(t.pending().filter((d) => d.attack)).toHaveLength(1);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('sem o árbitro, observar alguém não abre um dado que fere', async () => {
+    const t = table({ rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Ler o rosto', dc: 12, failHarm: 'minor' }]] });
+    t.act('Brida', 'Observo o rosto de quem responde para saber se mente');
+    await t.turn();
+    expect(t.pending()).toHaveLength(1);
+    expect(t.pending()[0].stakes?.failure ?? []).toEqual([]);
+  });
+
+  it('na luta, recuperar a própria arma não cria outra', async () => {
+    const line = 'Brida recupera a espada longa cravada no chão.';
+    const t = table({ story: () => line, read: () => ({ changes: [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', kind: 'item_gain', character: 'Brida', item: 'Espada', evidence: line }] }) });
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda 1', hp: 14 }] });
+    const before = t.hero('Brida').inventory.map((i) => [i.name, i.quantity]);
+    t.act('Brida', 'Recuo para perto da mureta');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').inventory.map((i) => [i.name, i.quantity])).toEqual(before);
   });
 });

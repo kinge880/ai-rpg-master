@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readTrips, readWhereabouts, same as samePlace, tripFields, tripsIn, whereLines } from '../world/whereabouts.js';
+import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readTrips, readWhereabouts, journey, stayBehind, tells as namesPlace, type Journey, same as samePlace, tripFields, tripsIn, whereLines } from '../world/whereabouts.js';
 import { readChange } from '../engine/consequences.js';
 import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withCreatures, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
@@ -856,12 +856,12 @@ export class AIOrchestrator {
     const heroWords = contentStems(this.db.listCharacters(campaignId).map((c) => c.name).join(' '));
     const called_ = Object.keys(where.away).filter((n) => [...contentStems(n)].some((w) => spokenNow.has(w) && !heroWords.has(w)));
     const ruleNames = turnTools.map((t) => t.name);
+    const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
     // Em luta, a distância é do mapa tático.
     const trips = audience.mode === 'public' && !this.db.getCombat(campaignId)?.active
-      ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })))
+      ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })), decided.tries.filter((t) => heroOf(t.actor)).map((t) => ({ who: heroName(t.actor), text: t.text })))
       : [];
-    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...owedFields(openPrices), ...tryFields(tries) }, tripFields(trips));
-    const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
+    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...owedFields(openPrices), ...tryFields(tries) }, tripFields(trips, where.place, this.db.listNPCs(campaignId).filter((n) => n.status !== 'dead').map((n) => n.name).slice(0, 12)));
     if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
     let paidBefore: string[] = [];
@@ -1884,25 +1884,22 @@ export class AIOrchestrator {
       const going = audience.mode === 'public' ? placeAfter(where, placesKnown(where, map), brief?.place, brief?.newPlace) : where.place;
       const choices = placesKnown(where, map);
       const safe = findLeaks(going, secrets, known).length > 0 && !nodeAt(map, going) ? where.place : going;
-      /** O Mestre respondeu aonde cada um chegou: essa resposta é a única que vale para quem ele respondeu. */
-      const went = readTrips(trips, brief?.goes);
-      const reachedBy = went.filter((t) => t.to);
-      const goal = reachedBy.length > 0 && reachedBy.every((t) => samePlace(t.to!, reachedBy[0].to!)) ? reachedBy[0].to : undefined;
-      const walkers = (rulings ?? []).filter((r) => r.goes && !went.some((t) => heroOf(t.who) === heroOf(r.character)));
-      /** O que só este lugar tem no nome, e não o lugar atual. */
-      const mark = (p: string) => [...contentStems(p)].filter((w) => !contentStems(where.place).has(w));
-      const heroBeats = (hero: string) => (brief?.beats ?? []).filter((_, i) => heroOf(brief?.causes?.[i]) === heroOf(hero)).join(' ');
-      const headed = safe !== where.place ? [] : choices.filter((p) => mark(p).length > 0 && walkers.some((r) => mark(p).every((w) => contentStems(speechOf(r.character)).has(w))));
-      const onlyStrikes = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && r.strikes));
-      // O jogador disse aonde ia, e o árbitro leu que foi: a IA só esqueceu de mudar o lugar. E quem ficou golpeando não voltou a um lugar antigo.
-      // Quem só examina continua onde está, a não ser que tenha dito que ia para lá.
-      const onlySeeks = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && (r.seeks || r.strikes))) && !roundActions.some((e) => mark(safe).some((x) => contentStems(e.content).has(x)));
-      /** Ninguém foi, e ainda assim o Mestre mudou para o lugar citado. */
-      const stayed = went.length > 0 && went.length === trips.length && reachedBy.length === 0 && went.some((t) => t.options.some((p) => samePlace(p, safe)));
-      const target = goal ? goal : stayed ? where.place : onlySeeks ? where.place : headed.length === 1 ? headed[0] : onlyStrikes && where.trail.includes(safe) ? where.place : safe;
+      const heroBeats = (hero: string, script: SceneBrief | undefined = brief) => (script?.beats ?? []).filter((_, i) => heroOf(script?.causes?.[i]) === heroOf(hero)).join(' ');
+      const route: Journey = audience.mode === 'public'
+        ? journey(where, {
+            chosen: safe,
+            known: choices,
+            trips,
+            answers: readTrips(trips, brief?.goes),
+            steps: (rulings ?? []).map((r) => ({ who: heroName(r.character), goes: r.goes, seeks: r.seeks, strikes: r.strikes, acts: r.acts })),
+            speeches: [...new Set(roundActions.map((e) => e.actorName ?? ''))].map((n) => ({ who: heroOf(n) ? heroName(n) : n, text: roundActions.filter((e) => (e.actorName ?? '') === n).map((e) => e.content).join(' ') })),
+            rolling: pending.map((d) => ({ who: heroName(d.targetCharacterName), reason: d.reason })),
+          })
+        : { place: where.place, arrived: [], misled: [] };
+      const place = route.place;
+      const reached = !samePlace(place, where.place);
       // O Mestre trocou a ação por um passeio: o que o jogador escreveu é o que acontece.
-      const swapped = target !== safe && onlyStrikes ? roundActions.filter((e) => { const did = contentStems(heroBeats(e.actorName ?? '')); return ![...contentStems(e.content)].some((w) => did.has(w)); }) : [];
-      const place = open ? where.place : target;
+      const swapped = roundActions.filter((e) => route.misled.includes(heroName(e.actorName ?? '')) && (samePlace(safe, where.place) ? false : true)).filter((e) => { const did = contentStems(heroBeats(e.actorName ?? '')); return trips.some((t) => t.who === heroName(e.actorName ?? '')) || ![...contentStems(e.content)].some((w) => did.has(w)); });
       const npcNames = [...new Set([...this.db.listNPCs(campaignId).map((n) => n.name), ...where.here, ...Object.keys(where.away)])].map((name) => ({ name }));
       const asNpc = (said: string) => {
         const hit = findByName(npcNames, said);
@@ -1916,14 +1913,23 @@ export class AIOrchestrator {
         return line && [...contentStems(name)].some((w) => contentStems(line).has(w)) && repeatedSentences(m.proof, everTold).length === 0 && !(m.does === MOVES[0] && name in where.away);
       }).map((name) => ({ ...m, name })));
       // Voltaram a um lugar conhecido falando de alguém que está nesta cena: foi até essa pessoa que eles foram, mesmo que o lugar dela esteja anotado com outro nome.
-      if (place !== where.place && choices.includes(place)) {
+      if (reached && choices.includes(place)) {
         for (const name of called_) if ((brief?.npcs ?? []).some((n) => asNpc(n.name).includes(name))) moves.push({ name, does: MOVES[1], proof: '' });
       }
       const met = (brief?.npcs ?? []).flatMap((n) => asNpc(n.name));
-      /** O Mestre escreveu a cena no lugar de partida, e o grupo saiu dele: quem ele pôs ali ficou, a não ser que more aonde o grupo foi. */
-      const leftBehind = target !== safe ? met.filter((name) => !samePlace(this.db.listNPCs(campaignId).find((n) => n.name === name)?.location ?? '', target)) : [];
-      const stands: Whereabouts = audience.mode === 'public' && !open
-        ? afterScene(where, place, { moves, met, seen: [...leftBehind, ...npcNames.map((n) => n.name).filter((n) => everTold.length > 0 && mentions(everTold[everTold.length - 1], n, choices))], apart: brief?.apart?.flatMap((a) => (heroOf(a.who) ? [{ who: heroName(a.who), where: a.where }] : [])), heroes: characters.map((c) => c.name) })
+      const lately = everTold.at(-1) ?? '';
+      const behind = reached
+        ? stayBehind(where.place, place, {
+            before: (brief?.hereBefore ?? []).flatMap(asNpc),
+            met,
+            // Se o Mestre escreveu a cena no lugar de partida, quem ele pôs nela estava lá.
+            seen: [...(samePlace(place, safe) ? [] : met), ...npcNames.map((n) => n.name).filter((n) => lately && mentions(lately, n, choices))],
+            people: this.db.listNPCs(campaignId).filter((n) => n.status !== 'dead').map((n) => ({ name: n.name, home: `${n.location ?? ''} ${n.role ?? ''}` })),
+          })
+        : [];
+      const waitsDice = open && !reached;
+      const stands: Whereabouts = audience.mode === 'public' && !waitsDice
+        ? afterScene(where, place, { moves, met, behind, apart: brief?.apart?.flatMap((a) => (heroOf(a.who) ? [{ who: heroName(a.who), where: a.where }] : [])), heroes: characters.map((c) => c.name) })
         : where;
       absent = audience.mode === 'public' ? Object.keys(stands.away).filter((n) => !called_.includes(n) && !heroOf(n)) : [];
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);
@@ -1934,24 +1940,26 @@ export class AIOrchestrator {
         trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro trocou a ação de ${swapped.map((e) => e.actorName).join(', ')}: vale a fala do jogador.`] });
       }
       // Chegaram, e o roteiro continuou no lugar de partida: a cena passa a ser a da chegada, para o texto e o registro dizerem o mesmo.
-      const travelers = open || target === safe || samePlace(target, where.place) ? [] : roundActions.map((e) => e.actorName ?? '').filter((n, i, all) => all.indexOf(n) === i && (reachedBy.some((t) => t.who === n) || walkers.some((r) => heroOf(r.character) === heroOf(n))));
-      const astray = travelers.filter((n) => !mark(target).some((w) => contentStems(heroBeats(n)).has(w)));
+      const astray = !reached || (samePlace(place, safe) && !open) ? [] : route.arrived.filter((n) => !namesPlace(heroBeats(n, open ? plan.brief : brief), place, where.place));
       if (astray.length > 0) {
         const others = plan.brief.beats.map((text, i) => ({ text, cause: plan.brief.causes?.[i] ?? '' })).filter((x) => heroOf(x.cause) && !astray.some((n) => heroOf(n) === heroOf(x.cause)));
-        const arrival = `${astray.join(' e ')} ${astray.length > 1 ? 'chegam' : 'chega'} a outro lugar: ${target}${stands.here.length > 0 ? `. Ali ${stands.here.length > 1 ? 'estão' : 'está'} ${stands.here.join(' e ')}` : ''}`;
-        plan.brief = {
-          ...plan.brief,
-          beats: [...astray.map((n) => `${n}: ${speechOf(n)}`), arrival, ...others.map((x) => x.text)],
-          causes: [...astray, astray[0], ...others.map((x) => x.cause)],
-          npcs: plan.brief.npcs.filter((n) => stands.here.some((h) => asNpc(n.name).includes(h))),
-          hook: '',
-        };
-        trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro ficou no lugar de partida: a cena passa a ser a chegada de ${astray.join(', ')} a ${target}.`] });
+        const arrival = `${astray.join(' e ')} ${astray.length > 1 ? 'chegam' : 'chega'} a outro lugar: ${place}${stands.here.length > 0 ? `. Ali ${stands.here.length > 1 ? 'estão' : 'está'} ${stands.here.join(' e ')}` : ''}`;
+        // Com a cena já no lugar certo, só falta contar a chegada; o que o dado decide fica para depois.
+        plan.brief = samePlace(place, safe)
+          ? { ...plan.brief, beats: [arrival, ...plan.brief.beats], causes: [astray[0], ...(plan.brief.causes ?? [])] }
+          : {
+              ...plan.brief,
+              beats: [...(open ? [] : astray.map((n) => `${n}: ${speechOf(n)}`)), arrival, ...others.map((x) => x.text)],
+              causes: [...(open ? [] : astray), astray[0], ...others.map((x) => x.cause)],
+              npcs: plan.brief.npcs.filter((n) => stands.here.some((h) => asNpc(n.name).includes(h))),
+              hook: '',
+            };
+        trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro ficou no lugar de partida: a cena passa a ser a chegada de ${astray.join(', ')} a ${place}.`] });
       }
-      if (trips.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: trips.map((t) => `Aonde ${t.who} foi: ${brief?.goes?.[t.key] || 'sem resposta do Mestre'}.`) });
+      // Uma linha só para conferir destino, chegada e quem ficou.
+      if (trips.length > 0 || reached || route.heading) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [...trips.map((t) => `Aonde ${t.who} foi: ${brief?.goes?.[t.key] || 'sem resposta do Mestre'}${route.misled.includes(t.who) ? ', mas o árbitro leu outra ação' : ''}.`), `Lugar: ${where.place} -> ${place}${route.heading ? `, à espera do dado para ${route.heading}` : ''}. Ali: ${stands.here.join(', ') || 'ninguém'}. Longe: ${Object.entries(stands.away).map(([n, at]) => `${n} em ${at}`).join(', ') || 'ninguém'}.`] });
       brief = dropAbsent(plan.brief, absent, characters.map((c) => c.name), placesKnown(where, map));
-      if (audience.mode === 'public' && waiting.length === 0 && roundActions.length + decided.tries.length > 0) {
-        const reached = place !== where.place;
+      if (audience.mode === 'public' && !waitsDice && (waiting.length === 0 || reached) && roundActions.length + decided.tries.length > 0) {
         const newcomer = stands.here.some((n) => !where.here.includes(n) && !(n in where.away));
         // O que já foi revelado e volta não abre nada.
         const toldBefore = new Set(this.db.listTurnTraces(campaignId, 8).flatMap((t) => t.reveals).map(normalizeText));
@@ -1972,9 +1980,9 @@ export class AIOrchestrator {
         }
         if (place && place !== this.db.getCampaignById(campaignId)?.currentScene) this.db.updateCampaignMeta(campaignId, { currentScene: place });
         this.db.saveWhereabouts(campaignId, { ...stands, still });
-      } else if (audience.mode === 'public' && open) {
+      } else if (audience.mode === 'public' && waitsDice) {
         // O dado segura o passo, mas o caminho que se abriu não se perde.
-        this.db.saveWhereabouts(campaignId, { ...where, heading: target !== where.place ? target : where.heading });
+        this.db.saveWhereabouts(campaignId, { ...where, heading: route.heading });
       }
       await recall(MEMORY_GRACE_MS);
       // A lembrança inventada entra no roteiro como acontecimento: só como aviso, quem escreve a confirmava. O que o Mestre escreveu tratando-a como verdade sai.

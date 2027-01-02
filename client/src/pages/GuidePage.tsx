@@ -66,7 +66,8 @@ export const GuidePage: React.FC = () => (
           <p>Para algo permanente, como “cenas curtas” ou “sem aranhas”, use os lembretes ao Mestre, em Ajustes.</p>
         </Topic>
         <Topic title="Modo RPG e modo história">
-          <p>No modo RPG os dados decidem os riscos. No modo história não há dados nem combate por turnos: só suas escolhas.</p>
+          <p>No modo RPG os dados decidem os riscos. No modo história não há dados nem combate por turnos. O Mestre decide se você consegue, se consegue pagando um preço ou se não consegue, e o resultado aparece embaixo da cena.</p>
+          <p>Nele também existe <strong>Contar</strong>: o que você escrever ali já aconteceu, e o Mestre continua dali. Só não vale decidir pelo personagem de outra pessoa.</p>
         </Topic>
         <Topic title="Como jogar com amigos?">
           <p>Comece a história escolhendo “Com amigos”. O painel mostra um QR Code e um código de sala. Em casa, todos usam a mesma rede do computador do anfitrião.</p>

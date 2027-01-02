@@ -215,3 +215,28 @@ it('a cena aparece enquanto é escrita, e o texto final entra no mesmo lugar sem
   expect(await top()).toEqual(reading);
   expect(await box.count()).toBe(1);
 });
+
+it('no modo história dá para contar um trecho, e a cena mostra no que deu', async () => {
+  const t = table();
+  app.db.updateCampaignMeta(t.c.id, { playMode: 'story' });
+  app.db.joinPlayer(t.c.id, 'Beto');
+  app.db.addEvent({ campaignId: t.c.id, type: 'narration', visibility: 'public', actorName: 'Mestre', content: 'Ana cruza a ponte correndo.', metadata: { outcomes: [{ who: 'Ana', result: 'consegue_com_preco', price: 'a mochila cai no rio' }] } });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await play(t);
+  await page.getByText('conseguiu, mas pagou um preço: a mochila cai no rio').waitFor();
+  await page.getByRole('button', { name: 'Contar', exact: true }).click();
+  await page.locator('textarea').fill('A ponte desaba atrás dela');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.keyboard.press('Enter');
+  await page.getByText('Ana conta').waitFor();
+  await page.getByText('A ponte desaba atrás dela', { exact: true }).waitFor();
+  expect(app.db.listEvents(t.c.id, 50).some((e) => e.type === 'player_action' && e.content === 'Conto: A ponte desaba atrás dela')).toBe(true);
+});
+
+it('no modo RPG ninguém conta trechos', async () => {
+  const t = table();
+  await play(t);
+  await page.getByRole('button', { name: 'Falar', exact: true }).waitFor();
+  expect(await page.getByRole('button', { name: 'Contar', exact: true }).count()).toBe(0);
+});

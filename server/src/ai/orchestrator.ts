@@ -14,7 +14,8 @@ import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRuli
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
-import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
+import { isTold, readTries, storyTries, toldLines, tryFields, type StoryOutcome } from './storyWeight.js';
+import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, DIRECT_STORY, withPrices, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
 import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
@@ -48,7 +49,7 @@ import {
 } from './stateLedger.js';
 import type { AIGenerateResult, AIMessage, AIProvider, AIToolCall } from './types.js';
 import { neverSeen } from '../memory/record.js';
-import { addWorldFact, factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
+import { addWorldFact, alike, factsFor, recordWorldNews, type WorldNews } from '../world/worldFacts.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { VoiceGenerator } from '../media/voiceGenerator.js';
 import { LiveScene, wholeSentences } from './liveScene.js';
@@ -724,7 +725,12 @@ export class AIOrchestrator {
     const entryKey = (e: Record<string, unknown>) => [heroOf(e.who) ?? e.who, e.what, e.change, Number(e.amount ?? 1), normalizeText(String(e.name ?? ''))].join('|');
 
     const ledgerEnabled = camp?.phase === 'active' && realAI;
-    const declared = roundActions.map((e) => ({ actor: e.actorName || '', text: e.content }));
+    // Trecho contado pelo jogador é fato, não tentativa: o árbitro não tem o que julgar.
+    const written = storyMode ? roundActions.filter((e) => isTold(e.content)) : [];
+    if (written.length > 0) messages.push({ role: 'user', content: toldLines(written) });
+    const tries = storyMode && audience.mode === 'public' ? storyTries(roundActions.filter((e) => !written.includes(e) && heroOf(e.actorName)).map((e) => heroName(e.actorName!)), this.db.listStoryEvents(campaignId, 200)) : [];
+    let outcomes: StoryOutcome[] = [];
+    const declared = roundActions.filter((e) => !written.includes(e)).map((e) => ({ actor: e.actorName || '', text: e.content }));
     // Julga as ações enquanto o Mestre dirige: não acrescenta espera.
     let seekers: string[] | undefined;
     let certain: string[] = [];
@@ -826,9 +832,9 @@ export class AIOrchestrator {
     const heroWords = contentStems(this.db.listCharacters(campaignId).map((c) => c.name).join(' '));
     const called_ = Object.keys(where.away).filter((n) => [...contentStems(n)].some((w) => spokenNow.has(w) && !heroWords.has(w)));
     const ruleNames = turnTools.map((t) => t.name);
-    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean));
+    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), tryFields(tries));
     const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
-    if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), DIRECT_NOW].join('\n\n') });
+    if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
     let paidBefore: string[] = [];
     let gainedBefore: Array<Record<string, unknown>> = [];
@@ -1383,7 +1389,11 @@ export class AIOrchestrator {
             }
             const tc = { ...asIs, name: fit.name, arguments: fit.args };
             if (tc.name === BRIEF_TOOL.name) {
-              brief = readBrief(tc.arguments) ?? brief;
+              const script = readBrief(tc.arguments);
+              if (script) {
+                outcomes = readTries(tc.arguments, tries);
+                brief = withPrices(script, outcomes);
+              }
               messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: brief ? 'Roteiro entregue.' : 'Roteiro vazio: preencha beats e hook.' });
               continue;
             }
@@ -2365,6 +2375,8 @@ export class AIOrchestrator {
       }
     }
 
+    /** O preço que as conferências tiraram do roteiro não aconteceu. */
+    const shownOutcomes = (): StoryOutcome[] => outcomes.map(({ price, ...o }) => ({ ...o, ...(price && brief?.beats.some((b) => alike(b, price)) ? { price } : {}) }));
     const textReady = Date.now();
     const ready = cleanNarration ? await delivery.wait() : undefined;
     if (Date.now() - textReady > 50) trace.steps.push({ stage: 'avaliacao', at: textReady - turnStarted, ms: Date.now() - textReady, notes: ['O texto estava pronto e esperou a imagem ou a voz.'] });
@@ -2382,6 +2394,7 @@ export class AIOrchestrator {
           deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
           ...(unreal.size + compiled.unheard.length > 0 ? { imagined: [...unreal.values(), ...compiled.unheard] } : {}),
           ...(unpaid.length ? { unpaid } : {}),
+          ...(shownOutcomes().length ? { outcomes: shownOutcomes() } : {}),
           ...(untoldNow().length ? { untold: untoldNow() } : {}),
           ...(ignored.length ? { unanswered: roundActions.filter((e) => ignored.includes(e.actorName ?? '')).map((e) => `${e.actorName}: ${e.content}`.slice(0, 400)) } : {}),
         },

@@ -40,7 +40,7 @@ const StartDialog: React.FC<{ story: PublicStory; onClose: () => void }> = ({ st
         <fieldset className="space-y-2.5">
           <legend className="field-label">Como você quer jogar?</legend>
           <Choice name="mode" checked={mode === 'rpg'} onSelect={() => setMode('rpg')} icon={<Dices className="size-5" />} title="Como RPG" text="Dados decidem os riscos. Tem testes, combate por turnos e evolução." />
-          <Choice name="mode" checked={mode === 'story'} onSelect={() => setMode('story')} icon={<BookOpenText className="size-5" />} title="Como história" text="Sem dados. Suas escolhas decidem tudo e a narrativa não para." />
+          <Choice name="mode" checked={mode === 'story'} onSelect={() => setMode('story')} icon={<BookOpenText className="size-5" />} title="Como história" text="Sem dados. Suas escolhas têm preço, e você também pode escrever trechos da história." />
         </fieldset>
         <fieldset className="grid gap-2.5 sm:grid-cols-2">
           <legend className="field-label">Com quem?</legend>

@@ -392,12 +392,12 @@ describe('O dado decide, e a cena obedece', () => {
   const judge = (b_kind: string, extra = {}) => ({ args: { actions: [{ a_character: 'Kael', b_kind, c_body: '', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: '', ...extra }] } });
 
   it('efeito mal escrito não impede o teste, e o que é válido continua em jogo', async () => {
-    const t = table((s) => (s === 'direcao' ? { tools: [['request_roll', { targetCharacterName: 'Kael', reason: 'Examinar o píer', dc: 13, failHarm: 'minor', onFailure: [{ what: 'medo' }], onSuccess: [{ who: 'Kael', what: 'item', change: 'gain', name: 'Pista', nature: 'o_que_viu_ou_sabe' }, { who: 'Kael', what: 'gold', change: 'gain', amount: 2 }] }]] } : {}));
+    const t = table((s) => (s === 'direcao' ? { tools: [['request_roll', { targetCharacterName: 'Kael', reason: 'Examinar o píer', dc: 13, failHarm: 'moderate', onFailure: [{ what: 'medo' }], onSuccess: [{ who: 'Kael', what: 'item', change: 'gain', name: 'Pista', nature: 'o_que_viu_ou_sabe' }, { who: 'Kael', what: 'gold', change: 'gain', amount: 2 }] }]] } : {}));
     await t.act('Examino o píer');
     const [roll] = rolls(t.id);
     expect(roll.reason).toBe('Examinar o píer');
     expect(roll.stakes!.success).toMatchObject([{ what: 'gold', amount: 2 }]);
-    expect(roll.stakes!.failure).toMatchObject([{ who: 'Kael', what: 'hp', change: 'lose', intensity: 'minor' }]);
+    expect(roll.stakes!.failure).toMatchObject([{ who: 'Kael', what: 'hp', change: 'lose', intensity: 'moderate' }]);
   });
 
   it('numa troca, um lado mal escrito continua cancelando tudo', async () => {

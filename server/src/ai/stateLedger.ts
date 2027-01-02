@@ -734,6 +734,8 @@ export async function applyNarratedChanges(params: {
       case 'item_gain':
         if (item && params.notNew?.(char.name, item)) break;
         if (!item || !pending(`gain:${itemKey}`, `${char.name} não recebeu ${item}.`)) break;
+        // No meio da luta, apanhar a própria arma não faz aparecer outra.
+        if (fight && char.inventory.some((i) => (i.type === 'weapon' || i.type === 'armor') && findByName([i], item).status === 'found')) break;
         // A mesma coisa já foi para a mochila de outra pessoa nesta cena: só entra em duas se o texto disser quem mais a recebeu.
         if (world.characterNames(campaignId).some((n) => n !== char.name && lookup(marks, n, `gain:${itemKey}`) === 'done') && !normalizeText(change.evidence).split(' ').includes(normalizeText(char.name).split(' ')[0])) break;
         await run('update_character', {
@@ -743,9 +745,9 @@ export async function applyNarratedChanges(params: {
         break;
       case 'item_loss':
         if (!item || !pending(`loss:${itemKey}`, `${char.name} não tinha ${item}.`)) break;
-        // Na luta a arma não se gasta. Largá-la de propósito já foi registrado pela ação do jogador.
+        // Na luta, arma e armadura não se gastam. Largá-la de propósito já foi registrado pela ação do jogador.
         // Fora dela, riscar a parede ou afiar a lâmina também não a faz sumir.
-        if (char.inventory.some((i) => i.type === 'weapon' && findByName([i], item).status === 'found' && (params.fight || params.inUse?.(char.name, i.name)))) break;
+        if (char.inventory.some((i) => (i.type === 'weapon' || i.type === 'armor') && findByName([i], item).status === 'found' && (params.fight || params.inUse?.(char.name, i.name)))) break;
         await run('consume_item', { characterName: char.name, itemName: item, quantity });
         break;
       case 'condition_add':

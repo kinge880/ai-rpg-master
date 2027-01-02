@@ -575,6 +575,8 @@ export interface AIConfigPublic {
   hasGeminiKey: boolean;
   geminiKeyMask?: string;
   hasAnthropicKey: boolean;
+  /** A cena aparece enquanto é escrita, antes da conferência completa. */
+  liveText?: boolean;
   anthropicKeyMask?: string;
   nvidiaKeyCount: number;
   imageProvider: ImageProviderName;
@@ -618,7 +620,15 @@ export interface TurnTraceStep {
   error?: string;
 }
 
+/** Cena ainda sendo escrita. Vale só enquanto `after` for a última narração na tela. */
+export interface SceneDraft {
+  text: string;
+  after?: string;
+}
+
 export interface TurnTrace {
+  /** Quando a primeira frase chegou à tela, desde a ação. */
+  firstTextMs?: number;
   turnId: string;
   campaignId: string;
   startedAt: string;

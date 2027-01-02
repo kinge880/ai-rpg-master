@@ -53,7 +53,7 @@ npm.cmd run evolution:comparar -- --antes antes --depois atual --as-cegas
 start tests\evolution\reports\painel.html
 ```
 
-O tempo medido vai da ação até a cena publicada: os bastidores (plano, mapa, memória e sugestões) rodam depois e não contam. Na janela do servidor, cada cena escreve uma linha `[Mestre]` com o tempo, o começo e os tokens de cada etapa.
+O tempo medido vai da ação até a cena publicada: os bastidores (plano, mapa, memória e sugestões) rodam depois e não contam. Na janela do servidor, cada cena escreve uma linha `[Mestre]` com o tempo, o começo e os tokens de cada etapa. `primeira frase na tela em` é quando a mesa começa a ler; o botão "Texto ao vivo", no painel, volta a esperar a conferência.
 
 Cada situação faz de 6 a 18 pedidos à IA. O `judgeErrors` do relatório diz quando o juiz não deu nota e por quê. Se a NVIDIA limitar, o jogo troca de chave sozinho.
 

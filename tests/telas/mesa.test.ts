@@ -181,3 +181,37 @@ it('com a voz desativada, nenhuma tela oferece narração e o som ambiente conti
   expect(await sound.getAttribute('aria-pressed')).toBe('true');
   if (process.env.FOTO) await page.screenshot({ path: process.env.FOTO });
 });
+
+it('a cena aparece enquanto é escrita, e o texto final entra no mesmo lugar sem tirar ninguém da leitura', async () => {
+  const t = table();
+  const scene = (n: number) => Array.from({ length: n }, (_, i) => `Frase ${i + 1} da cena, longa o bastante para encher a tela do celular de quem está lendo agora.`).join('\n\n');
+  const before = app.db.addEvent({ campaignId: t.c.id, type: 'narration', visibility: 'public', content: 'A ponte range.' });
+  await play(t);
+  await page.getByText('A ponte range.').waitFor();
+  const say = (text: string) => app.io.to(`room:${t.c.id}`).emit('scene:draft', { text, after: before.id });
+  app.io.to(`room:${t.c.id}`).emit('gm:typing', true);
+  say(scene(3));
+  await page.getByText('Frase 3 da cena').waitFor();
+  say(scene(14));
+  await page.getByText('Frase 14 da cena').waitFor();
+  await page.waitForTimeout(600);
+  const box = page.locator('.story-text', { hasText: 'Frase 5 da cena' });
+  const top = async () => ({ y: Math.round((await box.boundingBox())!.y), same: await box.evaluate((e) => (e as HTMLElement).dataset.mark ?? null) });
+  // Sem ninguém mexer, o começo da cena fica à vista enquanto o texto cresce.
+  const start = (await top()).y;
+  expect(start).toBeGreaterThan(0);
+  expect(start).toBeLessThan(844);
+  await box.evaluate((e) => ((e as HTMLElement).dataset.mark = 'x'));
+  await page.mouse.move(195, 400);
+  await page.mouse.wheel(0, 500);
+  await page.waitForTimeout(400);
+  const reading = await top();
+  app.db.addEvent({ campaignId: t.c.id, type: 'narration', visibility: 'public', content: `${scene(14)}\n\nE então o sino toca.` });
+  app.rooms.broadcastStateSync(t.c.id);
+  app.io.to(`room:${t.c.id}`).emit('gm:typing', false);
+  await page.getByText('E então o sino toca.').waitFor();
+  await page.waitForTimeout(600);
+  expect(reading.y).toBeLessThan(start);
+  expect(await top()).toEqual(reading);
+  expect(await box.count()).toBe(1);
+});

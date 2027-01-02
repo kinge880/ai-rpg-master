@@ -48,6 +48,8 @@ export interface AIProvider {
     schema?: Record<string, unknown>;
     maxTokens?: number;
     signal?: AbortSignal;
+    /** Recebe o texto escrito até agora, nos provedores que entregam aos poucos. Só para pedidos sem ferramenta. */
+    onText?: (soFar: string) => void;
   }): Promise<AIGenerateResult>;
 }
 

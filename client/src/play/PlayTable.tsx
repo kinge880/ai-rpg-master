@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent } from '@rpg/shared';
+import type { AttributeKey, CampaignPublicState, CoverScene, DiceRollResult, DieType, GameEvent, SceneDraft } from '@rpg/shared';
 import { isCompanion, voiceNarration } from '@rpg/shared';
 import { ArrowLeft, BookOpen, Flag, Hand, Heart, Map as MapIcon, Minus, Plus, ScrollText, Settings2, UserRound, WifiOff, X, Zap } from 'lucide-react';
 import { CharacterSheet } from '../components/CharacterSheet';
@@ -61,6 +61,7 @@ interface PlayTableProps {
   cover: CoverScene;
   connected: boolean;
   gmTyping: boolean;
+  draft?: SceneDraft | null;
   lastRoll: DiceRollResult | null;
   errorMsg: string | null;
   actions: PlayActions;
@@ -112,7 +113,7 @@ const Vital: React.FC<{ label: string; value: number; max: number; tone: string;
  * A mesa inteira em uma tela: a história fica sempre à vista. Ficha, mapa e códice abrem por cima
  * no celular e ao lado no computador; escolher algo neles devolve o jogador à história com o texto pronto.
  */
-export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, lastRoll, errorMsg, actions, onLeave, onNewHero }) => {
+export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, draft: sceneDraft, lastRoll, errorMsg, actions, onLeave, onNewHero }) => {
   const scene = useSyncedScene(live);
   useTableSound(scene.state, false, live.comfortPause);
   const state = scene.state ?? live;
@@ -272,6 +273,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
           sceneImageUrl={state.campaign.sceneImageUrl}
           cover={cover}
           gmTyping={gmTyping}
+          draft={sceneDraft}
           speakingId={voice.speakingId}
           paused={voice.status === 'paused'}
           onUndo={canRevert ? undo : undefined}

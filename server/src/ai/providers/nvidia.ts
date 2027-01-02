@@ -18,6 +18,44 @@ export function isNvidiaThinkingCapable(modelId: string): boolean {
   );
 }
 
+/** Lê a resposta que chega aos poucos. Uma linha pode vir partida entre dois pacotes. */
+async function readStream(res: Response, onText: (soFar: string) => void): Promise<AIGenerateResult> {
+  const out: AIGenerateResult = { text: '', toolCalls: [], inputTokens: 0, outputTokens: 0 };
+  const decoder = new TextDecoder();
+  let rest = '';
+  let done = false;
+  const line = (raw: string) => {
+    if (!raw.startsWith('data:')) return;
+    const data = raw.slice(5).trim();
+    if (data === '[DONE]') return void (done = true);
+    if (!data) return;
+    const part = JSON.parse(data) as {
+      error?: { message?: string };
+      choices?: Array<{ delta?: { content?: string | null }; finish_reason?: string | null }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
+    };
+    if (part.error) throw new Error(part.error.message ?? 'A resposta foi interrompida.');
+    if (part.choices?.[0]?.finish_reason) done = true;
+    if (part.usage) {
+      out.inputTokens = part.usage.prompt_tokens ?? 0;
+      out.outputTokens = part.usage.completion_tokens ?? 0;
+    }
+    const more = part.choices?.[0]?.delta?.content;
+    if (!more) return;
+    out.text += more;
+    onText(out.text);
+  };
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    rest += decoder.decode(chunk, { stream: true });
+    const lines = rest.split(/\r?\n/);
+    rest = lines.pop() ?? '';
+    lines.forEach(line);
+  }
+  line(rest);
+  if (!done) throw new Error('A resposta da NVIDIA parou no meio (fetch failed).');
+  return out;
+}
+
 /**
  * Provedor NVIDIA NIM (OpenAI-compatible REST) com rotação automática de chaves (até 6+ chaves),
  * cooldown em 429/402/5xx e failover imediato sem perder a jogada.
@@ -106,6 +144,12 @@ export class RotatingNvidiaProvider implements AIProvider {
         : 'auto';
     }
 
+    const live = Boolean(params.onText) && !params.tools?.length && !params.schema;
+    if (live) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
+
     let lastError = 'Falha desconhecida no NVIDIA NIM';
 
     for (let i = 0; i < maxAttempts; i++) {
@@ -131,6 +175,19 @@ export class RotatingNvidiaProvider implements AIProvider {
           delete body.response_format;
           if (!isNvidiaThinkingCapable(model)) delete body.chat_template_kwargs;
           res = await send();
+        }
+
+        // Modelo que não entrega aos poucos responde inteiro, como antes.
+        if (live && body.stream && (res.status === 400 || res.status === 422)) {
+          delete body.stream;
+          delete body.stream_options;
+          res = await send();
+        }
+
+        if (res.ok && live && /event-stream/.test(res.headers.get('content-type') ?? '')) {
+          const streamed = await readStream(res, params.onText!);
+          this.db.recordKeySuccess(candidate.id);
+          return streamed;
         }
 
         if (res.ok) {

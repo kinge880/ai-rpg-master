@@ -711,6 +711,8 @@ export async function applyNarratedChanges(params: {
         break;
       case 'item_loss':
         if (!item || !pending(`loss:${itemKey}`, `${char.name} não tinha ${item}.`)) break;
+        // Na luta a arma não se gasta. Largá-la de propósito já foi registrado pela ação do jogador.
+        if (params.fight && char.inventory.some((i) => i.type === 'weapon' && findByName([i], item).status === 'found')) break;
         await run('consume_item', { characterName: char.name, itemName: item, quantity });
         break;
       case 'condition_add':

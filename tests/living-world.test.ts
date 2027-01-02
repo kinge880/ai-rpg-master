@@ -70,18 +70,18 @@ describe('O que o mundo sabe', () => {
     t.npc('Borin');
     t.say.narration = ['Borin entrega o martelo com um resmungo e volta para a forja.'];
     const end = (outcome: string, evidence: string) => ({ settled: [{ number: 1, outcome, evidence }] });
-    t.say.report = [{ facts: [promise] }, end('so_citado', 'Borin pergunta pelo martelo'), end('cumprido', 'Borin acena de longe'), end('cumprido', 'Ana pôs o martelo na bancada'), end('cumprido', 'Ana devolve o martelo a Borin')];
+    t.say.report = [{ facts: [promise] }, end('so_citado', 'Borin pergunta pelo martelo'), end('cumprido', 'Borin acena de longe'), end('cumprido', 'Ana pôs o martelo na bancada'), end('cumprido', 'um martelo cai da bancada'), end('cumprido', 'Ana devolve o martelo a Borin')];
     await t.act('Borin, prometo devolver o martelo amanhã.');
     expect(t.facts()).toMatchObject([{ kind: 'promise', status: 'open', knownBy: ['Borin'] }]);
     // Citar a promessa, um trecho de outro assunto ou que nem está na cena não a encerra.
-    for (const scene of ['Borin pergunta pelo martelo e cospe no chão.', 'Borin acena de longe.', 'Borin acena outra vez.']) {
+    for (const scene of ['Borin pergunta pelo martelo e cospe no chão.', 'Borin acena de longe.', 'Borin acena outra vez.', 'De repente, um martelo cai da bancada.']) {
       t.say.narration = [scene];
       await t.act('Espero.');
       expect(t.facts()).toMatchObject([{ status: 'open' }]);
     }
     t.say.narration = ['Ana devolve o martelo a Borin, que sorri.'];
     await t.act('Devolvo o martelo.');
-    expect(t.asked.at(-1)).toContain('Promessa: Ana prometeu devolver o martelo a Borin. (sabem: Borin)');
+    expect(t.asked.filter((a) => !a.startsWith('Você é o RESUMIDOR')).at(-1)).toContain('Promessa: Ana prometeu devolver o martelo a Borin. (sabem: Borin)');
     expect(t.ledger.at(-1)).toContain('1. Ana prometeu devolver o martelo');
     expect(t.facts()).toMatchObject([{ status: 'closed' }]);
   });
@@ -163,6 +163,7 @@ describe('O que o mundo sabe', () => {
     const t = await table();
     const add = (content: string, type = 'narration', actorName = 'Mestre') => app.db.addEvent({ campaignId: t.id, type: type as never, visibility: 'public', actorName, content });
     add(`${'A chuva bate no telhado do armazém e ninguém fala. '.repeat(8)}Teodoro esconde a corda atrás do barril de sal do armazém.`);
+    add('Espero em silêncio pela corda do sino, atento ao recife.', 'player_action', 'Ana');
     for (let i = 0; i < 300; i++) add(`Dia ${i}. O recife brilha, a lanterna balança, o vento empurra a areia e Iracema olha o farol apagado no cais.`);
     app.db.updateCampaignMeta(t.id, { currentScene: 'Recife do farol apagado, com vento, areia, lanterna e Iracema' });
     add('Eu conheci o Capitão Ruz em outra viagem.', 'player_action', 'Ana');
@@ -170,6 +171,7 @@ describe('O que o mundo sabe', () => {
     await t.act('Onde ficou a corda que escondemos? O Capitão Ruz nos viu, e Iracema também.');
     const record = t.asked.find((a) => a.includes('[REGISTRO DA CAMPANHA'))!.split('[REGISTRO DA CAMPANHA')[1];
     expect(record).toContain('esconde a corda atrás do barril de sal');
+    expect(record).not.toContain('Espero em silêncio');
     expect(record).toMatch(/sem registro na história: (?:Capitão, )?Ruz\./);
   });
 });

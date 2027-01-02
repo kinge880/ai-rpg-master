@@ -1,21 +1,37 @@
 import type { GameEvent, WorldFact } from '@rpg/shared';
-import { excerpt } from '../ai/lexicon.js';
+import { closeness, contentStems, excerpt, stem } from '../ai/lexicon.js';
 import type { GameDatabase } from '../db/database.js';
 import { normalizeText } from '../engine/transactions.js';
 
-/**
- * Nomes próprios que o jogador disse e que a história nunca trouxe. O que ele mesmo contou antes não conta como registro:
- * senão bastaria repetir uma lembrança inventada para ela virar verdade.
- */
+/** Diz se a história já trouxe uma palavra. O que o jogador mesmo contou não vale: bastaria repetir uma lembrança inventada para ela virar verdade. */
+function hearing(db: GameDatabase, campaignId: string, world: unknown[]): (query: string, test: (words: string[]) => boolean) => boolean {
+  const words = (s: string) => normalizeText(s).split(' ');
+  // A cena em que alguém disse "não sei de anel nenhum" cita o anel, e não o torna verdadeiro.
+  const shows = (e: GameEvent, test: (words: string[]) => boolean) =>
+    e.type !== 'player_action' && e.type !== 'table_talk' && test(words(e.content)) && !test(((e.metadata?.imagined as string[] | undefined) ?? []).flatMap(words));
+  const known = words(JSON.stringify(world));
+  const latest = db.listStoryEvents(campaignId, 40);
+  return (query, test) => test(known) || latest.some((e) => shows(e, test)) || db.searchEventsFts(campaignId, query, 20).some((e) => shows(e, test));
+}
+
+/** Nomes próprios que o jogador disse e que a história nunca trouxe. */
 export function unheardNames(db: GameDatabase, campaignId: string, spoken: string[], world: unknown[]): string[] {
-  const known = ` ${normalizeText(JSON.stringify(world))} `;
   const names = spoken.flatMap((s) => [...s.matchAll(/(?<=[\p{L}\d,;][ ]["“']?)\p{Lu}[\p{L}'’-]{2,}/gu)].map((m) => m[0]));
-  const told = db.listStoryEvents(campaignId, 40).filter((e) => e.type !== 'player_action' && e.type !== 'table_talk').map((e) => normalizeText(e.content)).join(' ');
+  if (names.length === 0) return [];
+  const heard = hearing(db, campaignId, world);
   return [...new Set(names)].filter((name) => {
     const plain = normalizeText(name);
-    if (!plain || known.includes(` ${plain} `) || ` ${told} `.includes(` ${plain} `)) return false;
-    return !db.searchEventsFts(campaignId, `"${plain}"`, 20).some((e) => e.type !== 'player_action' && e.type !== 'table_talk');
+    return plain && !heard(`"${plain}"`, (words) => words.includes(plain));
   });
+}
+
+/** O objeto de que o jogador fala como seu não está com ninguém do grupo, e a história nunca o mostrou. */
+export function neverSeen(db: GameDatabase, campaignId: string, thing: string): boolean {
+  const roots = [...contentStems(thing)];
+  if (roots.length === 0) return false;
+  const world = [db.listCharacters(campaignId), db.listNPCs(campaignId), db.getWorldFacts(campaignId), db.getQuests(campaignId), db.getCampaignSecrets(campaignId)];
+  const heard = hearing(db, campaignId, world);
+  return !roots.some((root) => heard(`${root}*`, (words) => words.some((w) => stem(w) === root)));
 }
 
 /** O registro mais próximo do que os jogadores disseram, e o que fazer quando ele não diz nada. */
@@ -31,4 +47,11 @@ export function recordLines(source: { facts: WorldFact[]; events: GameEvent[]; a
     ...(source.unheard.length ? [`Nomes que só existem na fala do jogador, sem registro na história: ${source.unheard.join(', ')}.`] : []),
     'Pergunta sobre o passado se responde com este registro, na própria cena: o nome, a palavra ou o número exato, dito por quem sabe ou lembrado pelo personagem. Lembrança que não está aqui, nos fatos nem nas últimas cenas não aconteceu: ninguém a confirma, e quem ouve estranha ou diz que não foi assim. Mostrar, lembrar ou dizer que tem algo não põe nada na mochila.',
   ];
+}
+
+/** Só o que trata do mesmo assunto: uma fala qualquer que divide uma palavra com a pergunta só ocuparia espaço. */
+export function onSubject(events: GameEvent[], asked: string, limit = 4): GameEvent[] {
+  const near = events.map((e) => ({ e, score: closeness(asked, `${e.content} ${String(e.metadata?.searchTerms ?? '')}`) }));
+  const best = Math.max(0, ...near.map((n) => n.score));
+  return near.filter((n) => n.score > 0 && n.score * 2 > best).slice(0, limit).map((n) => n.e);
 }

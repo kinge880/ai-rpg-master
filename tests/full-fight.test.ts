@@ -1515,3 +1515,56 @@ describe('NVIDIA sem vaga', () => {
     expect(t.pending().flatMap((p) => p.stakes?.failure ?? [])).toEqual([]);
   });
 });
+
+describe('Memória longa, segunda volta', () => {
+  it('riscar a parede ou afiar a lâmina não gasta a arma, e largá-la ainda gasta', async () => {
+    const line = 'A espada longa de Brida risca o batente.';
+    const count = (t: ReturnType<typeof table>) => t.hero('Brida').inventory.filter((i) => i.name === 'Espada Longa').reduce((n, i) => n + i.quantity, 0);
+    for (const master of [true, false])
+      for (const drops of [false, true]) {
+        const t = table({
+          judge: () => [judged('Brida', 'faz', drops ? { g_item_lost: 'Espada Longa', g_item_to: 'ninguém' } : { k_can_fail: false })],
+          rules: () => (master ? [['apply_consequences', { cause: 'Marca', effects: [{ who: 'Brida', what: 'item', change: 'lose', name: 'Espada Longa' }] }]] : []),
+          read: () => ({ changes: master ? [] : [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', kind: 'item_loss', character: 'Brida', item: 'Espada Longa', evidence: line }] }),
+          story: () => line,
+        });
+        const had = count(t);
+        t.act('Brida', drops ? 'Jogo a espada longa no mar' : 'Risco o batente com a espada longa');
+        await t.turn();
+        await t.ai.backstageDone(t.id);
+        expect(had - count(t), `${master} ${drops}`).toBe(drops ? 1 : 0);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('o que o jogador confessa vira fato, e o que não está na fala dele não', async () => {
+    let note = 'Brida tem medo de sinos';
+    const t = table({ judge: () => [judged('Brida', 'so_fala', { m_remember: note })] });
+    t.act('Brida', 'Confesso a Teodoro que tenho medo de sinos');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(db.getWorldFacts(t.id)).toMatchObject([{ kind: 'note', text: note, status: 'open' }]);
+    note = 'Brida é filha do rei do norte';
+    t.act('Brida', 'Olho o mar');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(db.getWorldFacts(t.id)).toHaveLength(1);
+  });
+
+  it('objeto e nome inventados chegam ao narrador como inexistentes, toda vez; o que existiu, não', async () => {
+    let had = 'anel que Iracema me deu';
+    const t = table({ judge: () => [judged('Brida', 'faz', { l_already_had: had })], story: () => 'Iracema, que já deu o que tinha, franze a testa: não sabe de anel nenhum, e nunca ouviu falar de Ruz. O barril de sal range.' });
+    for (let i = 0; i < 2; i++) {
+      t.act('Brida', 'Mostro o anel que Iracema me deu e falo do Capitão Ruz');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(t.told.at(-1)).toMatch(/Brida não tem anel nenhum/);
+      expect(t.told.at(-1)).toMatch(/Ninguém na história conhece Ruz/);
+    }
+    had = 'barril de sal';
+    t.act('Brida', 'Procuro o barril de sal que guardei');
+    await t.turn();
+    expect(t.told.at(-1)).not.toMatch(/nunca apareceu na história/);
+  });
+});

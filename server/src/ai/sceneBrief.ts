@@ -130,7 +130,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : typeof v === 'st
 const objects = (v: unknown) => list(v).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
 
 /** A oferta desta cena não foi aceita: nada sai da ficha de quem ofereceu. */
-export const dealOff = (args: Record<string, unknown> | undefined): boolean => args?.deal === 'recusada' || args?.deal === 'em_aberto';
+export const dealOff = (args: Record<string, unknown> | undefined): boolean => args?.deal === 'recusada';
 
 export function readBrief(args: Record<string, unknown> | undefined): SceneBrief | undefined {
   if (!args) return undefined;

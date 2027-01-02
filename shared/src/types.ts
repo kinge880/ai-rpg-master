@@ -364,6 +364,8 @@ export interface CombatState {
   initiativeOrder: CombatInitiativeEntry[];
   /** Casas já andadas por peça. Zera quando a vez dela termina. */
   moved?: Record<string, number>;
+  /** Rodada em que cada inimigo já golpeou: um golpe por rodada, não importa em que cena. */
+  struckIn?: Record<string, number>;
   /** Placar da luta por peça, para o resumo do fim. */
   tally?: Record<string, FightTally>;
 }

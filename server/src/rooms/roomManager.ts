@@ -1428,6 +1428,8 @@ export class RoomManager {
       }
 
       played = this.turnKey(campaignId);
+      // O golpe deste inimigo já foi contado em uma cena desta rodada: outra cena só para ele repetiria o ataque.
+      if (!allies && combat.struckIn?.[current.tokenId] === combat.round) continue;
       const foes = this.enemiesInARow(campaignId);
       await this.narrate(
         campaignId,

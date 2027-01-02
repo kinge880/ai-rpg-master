@@ -1026,6 +1026,9 @@ export class WorldManager {
     if (attackerToken.hpCurrent <= 0) return refuse(`${attackerToken.name} está fora de combate e não pode atacar.`);
     if (targetToken.hpCurrent <= 0) return refuse(`Alvo "${targetToken.name}" já foi derrotado (0 PV).`);
 
+    const foughtIn = this.db.getCombat(params.campaignId)!;
+    if (!attackerChar && foughtIn.struckIn?.[attackerToken.id] === foughtIn.round) return refuse(`${attackerToken.name} já atacou nesta rodada.`);
+
     const targetChar = targetToken.characterId
       ? this.db.getCharacterById(params.campaignId, targetToken.characterId)
       : undefined;
@@ -1083,6 +1086,10 @@ export class WorldManager {
       };
     }
 
+    if (!attackerChar) {
+      const now = this.db.getCombat(params.campaignId)!;
+      this.db.saveCombat(params.campaignId, { ...now, struckIn: { ...now.struckIn, [attackerToken.id]: now.round } });
+    }
     const attackBonus = attackerChar
       ? attackerChar.attributes[attribute] + 2
       : (attackerToken.attackBonus ?? 3) + timed(attackerToken.effects, 'attack');

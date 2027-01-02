@@ -179,8 +179,10 @@ export const OFFER_TOOL: AIToolDefinition = {
             a_character: { type: 'string', description: 'Quem ofereceu.' },
             b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
             c_result: { type: 'string', enum: ['aceita', 'recusada', 'em_aberto'], description: 'aceita: pegou, vendeu, respondeu ou serviu o que foi pago, ou a cena não mostra objeção. recusada: disse não, devolveu, ignorou o dinheiro ou se ofendeu. em_aberto: pediu mais ou ainda pensa.' },
+            d_gets: { type: 'string', description: 'O que quem ofereceu recebeu em troca, só o nome. Vazio se nada.' },
+            e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila.' },
           },
-          required: ['a_character', 'b_reply', 'c_result'],
+          required: ['a_character', 'b_reply', 'c_result', 'd_gets', 'e_gets_is'],
         },
       },
     },
@@ -191,14 +193,27 @@ export const buildOfferMessages = (offers: Action[], scene: string): AIMessage[]
   { role: 'system', content: `Em uma mesa de RPG, jogadores ofereceram dinheiro ou objetos. Leia a cena e diga se cada oferta foi aceita. Responda chamando ${OFFER_TOOL.name}.` },
   { role: 'user', content: `OFERTAS\n${offers.map((o) => `- ${o.actor}: ${o.text}`).join('\n')}\n\nCENA\n${scene}` },
 ];
-/** Quem não foi aceito. undefined quando não houve resposta. */
-export function parseOffers(res: AIGenerateResult, characters: Character[]): string[] | undefined {
+export interface OfferReplies {
+  refused: string[];
+  /** O objeto comprado que mudou de mãos, por quem pagou. */
+  gets: Record<string, string>;
+}
+/** undefined quando não houve resposta. */
+export function parseOffers(res: AIGenerateResult, characters: Character[], offers: Action[]): OfferReplies | undefined {
   const raw = res.toolCalls.find((t) => t.name === OFFER_TOOL.name)?.arguments?.offers;
-  if (!Array.isArray(raw)) return undefined;
-  return raw.flatMap((r: Record<string, unknown>) => {
-    const found = r && (r.c_result === 'recusada' || r.c_result === 'em_aberto') ? findByName(characters, str(r.a_character)) : undefined;
-    return found?.status === 'found' ? [found.entry.name] : [];
-  });
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: OfferReplies = { refused: [], gets: {} };
+  for (const r of raw as Array<Record<string, unknown>>) {
+    const found = findByName(characters, str(r?.a_character));
+    if (found.status !== 'found') continue;
+    const name = found.entry.name;
+    if (r.c_result === 'recusada' || r.c_result === 'em_aberto') out.refused.push(name);
+    // Só vale o objeto que o jogador disse querer: o resto é a conferência quem lê no texto.
+    const said = contentStems(offers.filter((o) => o.actor === name).map((o) => o.text).join(' '));
+    const gets = r.e_gets_is === 'objeto_na_mao' ? named(r.d_gets) : undefined;
+    if (gets && [...contentStems(gets)].some((w) => said.has(w))) out.gets[name] = gets.slice(0, 60);
+  }
+  return out;
 }
 
 /** Quem nesta rodada tentou descobrir alguma coisa. */

@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { absentIn, afterScene, isStalled, nodeAhead, nodeAt, placeAfter, readWhereabouts, whereLines } from '../world/whereabouts.js';
+import { absentIn, afterScene, isStalled, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readWhereabouts, whereLines } from '../world/whereabouts.js';
 import { readChange } from '../engine/consequences.js';
 import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
@@ -16,7 +16,7 @@ import { evaluateGMResponse, trimNarration, type EvaluationResult } from './resp
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
 import { BRIEF_TOOL, briefTool, dropStale, dealOff, dropDeeds, dropMinds, dropPhantomBlows, keepEarned, sheetTalk, instructionsIn, repeatedSentences, rulesIn, DIRECT_NOW, SCRIPT_MISSING, withholdOutcomes, dropAbsent, briefFromDraft, briefLines, readBrief, sanitizeBrief, type SceneBrief } from './sceneBrief.js';
 import { contentStems, contentWords } from './lexicon.js';
-import { sentences, collectSecrets, findLeaks } from './secrets.js';
+import { dropSentences, sentences, collectSecrets, findLeaks } from './secrets.js';
 import { BACKSTAGE_TOOLS, BACKSTAGE_TOOL_NAME, backstageTool, backstageCalls, backstageMessages } from './backstage.js';
 import { CONDITION_RULES, abilityEffect, activeConditions, squaresBetween } from '@rpg/shared';
 import { AnthropicProvider } from './providers/anthropic.js';
@@ -826,7 +826,7 @@ export class AIOrchestrator {
     const heroWords = contentStems(this.db.listCharacters(campaignId).map((c) => c.name).join(' '));
     const called_ = Object.keys(where.away).filter((n) => [...contentStems(n)].some((w) => spokenNow.has(w) && !heroWords.has(w)));
     const ruleNames = turnTools.map((t) => t.name);
-    const sceneTool = briefTool(ruleNames);
+    const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean));
     const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
     if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
@@ -1682,6 +1682,15 @@ export class AIOrchestrator {
 
     /** Quem ficou em outro lugar e ninguém chamou: não aparece no texto. */
     let absent: string[] = [];
+    const withoutAbsent = (text: string): string => {
+      const bad = absentIn(text, absent, characters.map((c) => c.name), placesKnown(where, this.db.getWorldMap(campaignId)));
+      if (bad.length === 0) return text;
+      const cut = trimNarration(text, bad);
+      if (cut) return cut;
+      // O texto era quase todo sobre quem não está ali: o roteiro já limpo conta a cena.
+      const script = brief ? [...brief.beats, brief.hook].filter(Boolean).join(' ') : '';
+      return contentStems(script).size >= 5 ? script : dropSentences(text, bad) || text;
+    };
     if (direct) {
       // O que depende de um dado, ou foi recusado, não aconteceu: o narrador nem fica sabendo que estava previsto.
       const pending = this.db.listPendingDiceRequests(campaignId).filter((d) => !d.resolved && (audience.mode === 'public' || d.targetCharacterName === roundActions[0]?.actorName));
@@ -1736,17 +1745,40 @@ export class AIOrchestrator {
       const quiet = fought() ? foes.filter((f) => !blows.includes(f)) : [];
       const plan = sanitizeBrief(dropStale(dropDeeds(withholdOutcomes(dropPhantomBlows(dropMinds(settled, minds, [...known, ...shownBefore]), quiet, characters.map((c) => c.name)), [...waiting, ...refusedTo]), characters.filter((c) => idle(c.name)).map((c) => c.name), blows), shownBefore, characters.map((c) => c.name)), secrets, known);
       // O lugar e quem está nele, decididos junto com a cena. Com um dado aberto, ninguém chegou a lugar nenhum ainda.
-      const place = placeAfter(where, brief?.place && !findLeaks(brief.place, secrets, known).length && waiting.length === 0 && audience.mode === 'public' ? brief.place : undefined);
-      const stands = audience.mode === 'public' && waiting.length === 0 ? afterScene(where, place, brief?.present, brief?.apart?.flatMap((a) => (heroOf(a.who) ? [{ who: heroName(a.who), where: a.where }] : []))) : where;
+      const map = this.db.getWorldMap(campaignId);
+      const open = waiting.length > 0;
+      const going = audience.mode === 'public' ? placeAfter(where, placesKnown(where, map), brief?.place, brief?.newPlace) : where.place;
+      const target = findLeaks(going, secrets, known).length > 0 && !nodeAt(map, going) ? where.place : going;
+      const place = open ? where.place : target;
+      const npcNames = [...new Set([...this.db.listNPCs(campaignId).map((n) => n.name), ...where.here, ...Object.keys(where.away)])].map((name) => ({ name }));
+      const asNpc = (said: string) => {
+        const hit = findByName(npcNames, said);
+        return hit.status === 'found' ? [hit.entry.name] : [];
+      };
+      const everTold = this.db.listStoryEvents(campaignId, 200).filter((e) => e.type === 'narration').map((e) => e.content);
+      /** Quem está longe não "passa a andar junto": primeiro precisa chegar. Mudar alguém de lugar pede um fato desta cena: o que o jogador disse, ou um acontecimento novo com o nome da pessoa. O que já se leu antes é lembrança. */
+      const happened = [...roundActions.map((e) => e.content), ...(brief?.beats ?? []), ...(brief?.npcs ?? []).map((n) => `${n.name}: ${n.reaction}`)];
+      const moves = (brief?.moves ?? []).flatMap((m) => asNpc(m.name).filter((name) => {
+        const line = happened.find((h) => isGrounded(m.proof, h));
+        return line && [...contentStems(name)].some((w) => contentStems(line).has(w)) && repeatedSentences(m.proof, everTold).length === 0 && !(m.does === MOVES[0] && name in where.away);
+      }).map((name) => ({ ...m, name })));
+      // Voltaram a um lugar conhecido falando de alguém que está nesta cena: foi até essa pessoa que eles foram, mesmo que o lugar dela esteja anotado com outro nome.
+      if (place !== where.place && placesKnown(where, map).includes(place)) {
+        for (const name of called_) if ((brief?.npcs ?? []).some((n) => asNpc(n.name).includes(name))) moves.push({ name, does: MOVES[1], proof: '' });
+      }
+      const stands: Whereabouts = audience.mode === 'public' && !open
+        ? afterScene(where, place, { moves, met: (brief?.npcs ?? []).flatMap((n) => asNpc(n.name)), apart: brief?.apart?.flatMap((a) => (heroOf(a.who) ? [{ who: heroName(a.who), where: a.where }] : [])), heroes: characters.map((c) => c.name) })
+        : where;
       absent = audience.mode === 'public' ? Object.keys(stands.away).filter((n) => !called_.includes(n) && !heroOf(n)) : [];
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);
-      brief = dropAbsent(plan.brief, absent, characters.map((c) => c.name));
+      brief = dropAbsent(plan.brief, absent, characters.map((c) => c.name), placesKnown(where, map));
       if (audience.mode === 'public' && waiting.length === 0 && roundActions.length + decided.tries.length > 0) {
-        const map = this.db.getWorldMap(campaignId);
         const reached = place !== where.place;
         const newcomer = stands.here.some((n) => !where.here.includes(n) && !(n in where.away));
+        // O que já foi revelado e volta não abre nada.
+        const toldBefore = new Set(this.db.listTurnTraces(campaignId, 8).flatMap((t) => t.reveals).map(normalizeText));
         const changed = toolExecutions.some((t) => t.committed && (['start_combat', 'end_combat', 'update_quest', 'resolve_attack'].includes(t.toolName) || effectsOf(t.args).some((e) => isGain(e) || isLoss(e))));
-        let still = reached || newcomer || changed || fought() || brief.reveals.length > 0 ? 0 : where.still + 1;
+        let still = reached || newcomer || changed || fought() || brief.reveals.some((r) => !toldBefore.has(normalizeText(r))) ? 0 : where.still + 1;
         // Avisado, o Mestre ainda deixou tudo igual, e não há ninguém com quem conversar: o caminho da própria história se abre, e o grupo decide se segue.
         const next = nodeAhead(map);
         const opens = next && still > 0 && isStalled(where) && stands.here.length === 0 ? [`Uma passagem se abre, e do outro lado está ${next.name}${next.description ? `: ${next.description}` : ''}`, `Uma passagem se abre para ${next.name}`].find((s) => findLeaks(s, secrets, known).length === 0) : undefined;
@@ -1762,6 +1794,9 @@ export class AIOrchestrator {
         }
         if (place && place !== this.db.getCampaignById(campaignId)?.currentScene) this.db.updateCampaignMeta(campaignId, { currentScene: place });
         this.db.saveWhereabouts(campaignId, { ...stands, still });
+      } else if (audience.mode === 'public' && open) {
+        // O dado segura o passo, mas o caminho que se abriu não se perde.
+        this.db.saveWhereabouts(campaignId, { ...where, heading: target !== where.place ? target : where.heading });
       }
       await recall(MEMORY_GRACE_MS);
       // A lembrança inventada entra no roteiro como acontecimento: só como aviso, quem escreve a confirmava. O que o Mestre escreveu tratando-a como verdade sai.
@@ -1790,6 +1825,7 @@ export class AIOrchestrator {
               declared: this.db.listStoryEvents(campaignId, 40).filter((e) => e.type === 'player_action' && e.visibility === 'public').map((e) => e.content),
               silent: roundActions.length > 0 && !this.db.getCombat(campaignId)?.active ? silent : [],
               absent,
+              places: placesKnown(where, map),
             },
             (text) => {
               if (!isLatest()) return;
@@ -1826,6 +1862,8 @@ export class AIOrchestrator {
         else if (answer === null && providerName !== 'nvidia') await chargeSure();
         else trace.steps.push({ stage: 'avaliacao', ms: 0, notes: ['A leitura da oferta não chegou a tempo: a cena sai sem cobrar, e a ficha é acertada em seguida.'] });
       }
+      // Antes de qualquer outro corte: sem a frase que diz o nome, a fala seguinte ficaria solta e pareceria de outra pessoa.
+      finalNarration = withoutAbsent(finalNarration);
       // Frase que voltou de uma cena anterior sai, desde que ninguém que agiu fique sem resposta.
       const fresh = trimNarration(finalNarration, repeatedSentences(finalNarration, shownBefore));
       const answered = (t: string) => roundActions.filter((e) => e.actorName && normalizeText(t).includes(normalizeText(e.actorName).split(' ')[0])).length;
@@ -2099,7 +2137,7 @@ export class AIOrchestrator {
       }
     };
     const wantsOptions = !isPrivateDelivery && cfg.showSuggestedActions && providerName !== 'mock' && !updatedSuggestionsInTurn;
-    finalNarration = trimNarration(finalNarration, absentIn(finalNarration, absent, characters.map((c) => c.name))) ?? finalNarration;
+    finalNarration = withoutAbsent(finalNarration);
     finalNarration = await reconcile(finalNarration);
 
     // Avaliador independente: nada é publicado sem passar pela política de publicação
@@ -2391,6 +2429,12 @@ export class AIOrchestrator {
             delete args.suggestedActions;
             // O lugar já foi decidido junto com a cena. Aqui ele seria escrito de memória, por cima.
             if (direct && brief) delete args.currentScene;
+          }
+          // Quem já tem lugar no registro não muda por aqui.
+          if (name === 'upsert_npc' && direct) {
+            const w = readWhereabouts(this.db, campaignId);
+            const at = findByName([...w.here, ...Object.keys(w.away)].map((n) => ({ name: n })), String(args.name ?? ''));
+            if (at.status === 'found') args.location = w.away[at.entry.name] ?? w.place;
           }
           const spoiler = this.spoiler(name, args, [...secrets, ...secretsNow()], known);
           const done = spoiler

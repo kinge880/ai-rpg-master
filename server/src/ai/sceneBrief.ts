@@ -2,7 +2,7 @@ import { contentStems } from './lexicon.js';
 import type { AIGenerateResult, AIToolCall, AIToolDefinition } from './types.js';
 import { normalizeText } from '../engine/transactions.js';
 import { dropSentences, findLeaks, sentences, type Secret } from './secrets.js';
-import { PRESENCE, type Presence } from '../world/whereabouts.js';
+import { MOVES, NEW_PLACE, mentions, type Move } from '../world/whereabouts.js';
 
 /** Liga cada acontecimento a quem o provocou: se essa pessoa ainda vai rolar um dado, ele não aconteceu. */
 const CAUSE = { type: 'string', description: 'O nome do personagem de jogador cuja ação causa isto, ou "mundo" se aconteceria de qualquer jeito.' };
@@ -77,17 +77,18 @@ const SCENE_TOOL: AIToolDefinition = {
  * A resposta inteira do Mestre: o que muda na mesa e a cena, em um pedido só que não pode vir pela metade.
  * As regras vêm antes, para a cena já ser escrita de acordo com elas.
  */
-export const briefTool = (rules: string[]): AIToolDefinition => ({
+export const briefTool = (rules: string[], places: string[] = []): AIToolDefinition => ({
   ...SCENE_TOOL,
   parameters: {
     ...SCENE_TOOL.parameters,
     properties: {
-      a_place: { type: 'string', description: 'Onde os heróis estão ao fim desta cena. Quem andou, desceu ou entrou chegou: escreva o lugar novo. Senão, repita o nome do lugar atual, igual.' },
-      a_present: {
+      a_place: { type: 'string', enum: [...places, NEW_PLACE], description: `Onde os heróis estão ao fim desta cena. O primeiro é onde já estavam. Quem andou, desceu ou entrou chegou: é outro da lista ou ${NEW_PLACE}.` },
+      a_new_place: { type: 'string', description: `Só com ${NEW_PLACE}: um nome curto e próprio para ele.` },
+      a_moves: {
         type: 'array',
-        maxItems: 4,
-        description: 'As pessoas do mundo que estão nesse mesmo lugar, ao alcance da mão. Quem ficou no lugar anterior não entra. Vazio se ninguém.',
-        items: { type: 'object', properties: { name: { type: 'string' }, how: { type: 'string', enum: [...PRESENCE] } }, required: ['name', 'how'] },
+        maxItems: 3,
+        description: 'Pessoas do mundo que mudaram de lugar NESTA cena. Quem não está aqui fica onde estava, mesmo que o grupo saia. Quase sempre vazio.',
+        items: { type: 'object', properties: { name: { type: 'string' }, does: { type: 'string', enum: [...MOVES] }, proof: { type: 'string', description: 'A frase da ação do jogador ou de beats que mostra isso, com o nome da pessoa.' } }, required: ['name', 'does', 'proof'] },
       },
       a_rules: {
         type: 'array',
@@ -101,7 +102,7 @@ export const briefTool = (rules: string[]): AIToolDefinition => ({
       },
       ...(SCENE_TOOL.parameters.properties as object),
     },
-    required: ['a_place', 'a_present', 'a_rules', 'deal', 'beats'],
+    required: ['a_place', 'a_moves', 'a_rules', 'deal', 'beats'],
   },
 });
 /** Só a cena, para quando ela faltou. */
@@ -158,8 +159,9 @@ export interface SceneBrief {
   finders?: string[];
   hook: string;
   place?: string;
-  /** Quem do mundo está com os heróis. Ausente quando o Mestre não disse. */
-  present?: Presence[];
+  newPlace?: string;
+  /** Quem do mundo mudou de lugar. */
+  moves?: Move[];
   /** Heróis que estão em outro lugar. */
   apart?: Array<{ who: string; where: string }>;
   pace: 'rapido' | 'normal' | 'lento';
@@ -195,7 +197,8 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     finders: found.map((r) => r.by),
     hook: text(args.hook),
     place: text(args.a_place) || text(args.place) || undefined,
-    ...(Array.isArray(args.a_present) ? { present: args.a_present.map((p) => (p && typeof p === 'object' ? { name: text((p as Record<string, unknown>).name), how: text((p as Record<string, unknown>).how) } : { name: text(p), how: '' })).filter((p) => p.name && !/^(?:ningu|nenhum)/i.test(p.name)) } : {}),
+    newPlace: text(args.a_new_place) || undefined,
+    moves: objects(args.a_moves).map((m) => ({ name: text(m.name), does: text(m.does), proof: text(m.proof) })).filter((m) => m.name && m.does),
     ...(Array.isArray(args.a_apart) ? { apart: objects(args.a_apart).map((a) => ({ who: text(a.who), where: text(a.where) })).filter((a) => a.who && a.where) } : {}),
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
   };
@@ -303,7 +306,8 @@ export function withholdOutcomes(brief: SceneBrief, unsettled: string[]): SceneB
     npcs: brief.npcs.filter((n) => !depends(n.cause, `${n.name} ${n.reaction}`)),
     reveals: [],
     place: undefined,
-    present: undefined,
+    newPlace: undefined,
+    moves: undefined,
     apart: undefined,
     hook: '',
   };
@@ -355,13 +359,9 @@ export function dropPhantomBlows(brief: SceneBrief, foes: string[], heroes: stri
 }
 
 /** Quem ficou em outro lugar não age nesta, mesmo que o Mestre o tenha escrito de memória. O que um herói fez continua. */
-export function dropAbsent(brief: SceneBrief, absent: string[], heroes: string[]): SceneBrief {
-  const marks = absent.map(contentStems).filter((s) => s.size > 0);
-  if (marks.length === 0) return brief;
-  const cites = (s: string) => {
-    const words = contentStems(s);
-    return marks.some((m) => [...m].every((w) => words.has(w)));
-  };
+export function dropAbsent(brief: SceneBrief, absent: string[], heroes: string[], places: string[] = []): SceneBrief {
+  if (absent.length === 0) return brief;
+  const cites = (s: string) => absent.some((n) => mentions(s, n, places));
   const names = heroes.map((h) => normalizeText(h).split(' ')[0]);
   const byHero = (cause = '') => normalizeText(cause).split(' ').some((w) => names.includes(w));
   const kept = brief.beats.map((t, i) => ({ text: t, cause: brief.causes?.[i] ?? '' })).filter((b) => !cites(b.cause) && (byHero(b.cause) || !cites(b.text)));
@@ -381,7 +381,7 @@ export function dropStale(brief: SceneBrief, before: string[], heroes: string[])
   const byHero = (cause = '') => normalizeText(cause).split(' ').some((w) => names.includes(w));
   const kept = brief.beats.map((t, i) => ({ text: t, cause: brief.causes?.[i] ?? '' })).filter((b) => !b.cause || byHero(b.cause) || !wasShown(b.text, old));
   /** Fala já ouvida não volta igual. Quem foi perguntado pode repetir uma vez. */
-  const heard = (n: SceneBrief['npcs'][number]) => Boolean(n.says) && before.filter((b) => normalizeText(b).includes(normalizeText(n.says!))).length >= (byHero(n.cause) ? 2 : 1);
+  const heard = (n: SceneBrief['npcs'][number]) => Boolean(n.says) && before.filter((b) => sentences(n.says!).every((s) => normalizeText(b).includes(normalizeText(s)))).length >= (byHero(n.cause) ? 2 : 1);
   const npcs = brief.npcs.map((n) => (heard(n) ? { ...n, says: undefined } : n)).filter((n) => byHero(n.cause) || !wasShown(`${n.reaction} ${n.says ?? ''}`, old));
   if (kept.length + npcs.length === 0) return brief;
   return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs, hook: wasShown(brief.hook, old) ? '' : brief.hook };

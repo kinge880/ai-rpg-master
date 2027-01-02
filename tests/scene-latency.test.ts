@@ -86,7 +86,7 @@ describe('O que não muda a cena não segura a cena', () => {
     const t = table((s) =>
       s === 'update_backstage'
         ? { args: { scene: { currentScene: 'Lugar antigo', atmosphere: 'Fria' }, plan: { hiddenThreats: ['Um vulto'] }, npcs: [{ name: 'Borin', role: 'coveiro', publicSummary: 'Homem curvado.' }], search: ['tumba', 'cemitério'] } }
-        : s === 'direcao' ? { args: { a_place: 'Cripta', a_present: [] } } : {}
+        : s === 'direcao' ? { args: { a_place: 'LUGAR NOVO', a_new_place: 'Cripta' } } : {}
     );
     const { narrationEvent } = await t.act();
     await t.ai.backstageDone(t.id);

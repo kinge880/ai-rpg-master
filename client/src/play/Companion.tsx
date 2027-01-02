@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ARCHETYPES, isCompanion, type CampaignPublicState } from '@rpg/shared';
+import { archetypesFor, isCompanion, type CampaignPublicState } from '@rpg/shared';
 import { UserPlus } from 'lucide-react';
 
 interface CompanionProps {
@@ -10,9 +10,10 @@ interface CompanionProps {
 
 /** Aliado guiado pela IA, para quem joga sozinho ou para um grupo pequeno. */
 export const Companion: React.FC<CompanionProps> = ({ state, onAdd, onRemove }) => {
+  const archetypes = archetypesFor(state.campaign.roles);
   const [step, setStep] = useState<'closed' | 'add' | 'leave'>('closed');
   const [name, setName] = useState('');
-  const [role, setRole] = useState(ARCHETYPES.find((a) => a.name !== state.myCharacter?.archetype)?.id ?? ARCHETYPES[0].id);
+  const [role, setRole] = useState(archetypes.find((a) => a.name !== state.myCharacter?.archetype)?.id ?? archetypes[0].id);
   const ally = state.characters.find((c) => isCompanion(c.playerId));
   const fighting = Boolean(state.combat?.active);
 
@@ -52,9 +53,9 @@ export const Companion: React.FC<CompanionProps> = ({ state, onAdd, onRemove }) 
       <div>
         <label htmlFor="ally-role" className="field-label">O que ele faz</label>
         <select id="ally-role" value={role} onChange={(e) => setRole(e.target.value)} className="field">
-          {ARCHETYPES.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          {archetypes.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
-        <p className="field-hint">{ARCHETYPES.find((a) => a.id === role)?.tagline}</p>
+        <p className="field-hint">{archetypes.find((a) => a.id === role)?.tagline}</p>
       </div>
       <div className="flex gap-2">
         <button type="submit" disabled={!name.trim()} className="btn btn-primary flex-1">Chamar</button>

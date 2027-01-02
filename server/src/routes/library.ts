@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { PlayMode, RoomStoryInfo } from '@rpg/shared';
+import { STORY_GENRES, type PlayMode, type RoomStoryInfo, type StoryRoles, type StoryTemplate } from '@rpg/shared';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
 import type { GameDatabase } from '../db/database.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
@@ -7,6 +7,7 @@ import { illustrateScene } from '../media/sceneIllustrator.js';
 import type { RoomManager } from '../rooms/roomManager.js';
 import { startStory } from '../library/startStory.js';
 import { coverFromDataUrl, coverToDataUrl } from '../library/coverFile.js';
+import { inventRoles } from '../library/storyRoles.js';
 import { readAdventure } from '../library/readAdventure.js';
 import { BackupError, exportBackup, restoreBackup } from '../play/campaignBackup.js';
 import { renderBook } from '../library/book.js';
@@ -31,6 +32,28 @@ export function registerLibraryRoutes(
   }
 ): void {
   const { db, store, rooms, ai, imageGen } = deps;
+
+  /** Pedidos em andamento, por história: quem começa a jogar logo depois de salvar espera o mesmo pedido. */
+  const naming = new Map<string, Promise<StoryRoles | undefined>>();
+  const nameRoles = (story: StoryTemplate): Promise<StoryRoles | undefined> => {
+    if (story.roles || story.source === 'catalogo') return Promise.resolve(story.roles);
+    const key = JSON.stringify([story.id, story.genre, story.tone, story.premise]);
+    const running = naming.get(key);
+    if (running) return running;
+    const genre = STORY_GENRES.find((g) => g.id === story.genre)?.label ?? story.genre;
+    const asked = inventRoles(db, ai, { title: story.title, theme: `${genre}, ${story.tone}`, premise: story.premise, heroes: story.heroes })
+      .then((roles) => {
+        if (roles) store.saveRoles(story, roles);
+        return roles;
+      })
+      .finally(() => naming.delete(key));
+    naming.set(key, asked);
+    return asked;
+  };
+  const nameSoon = (story: StoryTemplate): StoryTemplate => {
+    nameRoles(story).catch((err) => console.warn('[Classes da história]', message(err)));
+    return story;
+  };
 
   fastify.get('/api/library', async () => store.list().map(toPublicStory));
 
@@ -131,7 +154,7 @@ export function registerLibraryRoutes(
 
   fastify.post('/api/admin/library', async (req, reply) => {
     try {
-      return reply.code(201).send(store.create(req.body));
+      return reply.code(201).send(nameSoon(store.create(req.body)));
     } catch (err) {
       return reply.code(400).send({ error: message(err) });
     }
@@ -140,7 +163,7 @@ export function registerLibraryRoutes(
   fastify.put('/api/admin/library/:id', async (req, reply) => {
     try {
       const story = store.update((req.params as { id: string }).id, req.body);
-      return story ?? reply.code(404).send({ error: 'Só histórias criadas por você podem ser editadas.' });
+      return story ? nameSoon(story) : reply.code(404).send({ error: 'Só histórias criadas por você podem ser editadas.' });
     } catch (err) {
       return reply.code(400).send({ error: message(err) });
     }
@@ -167,7 +190,7 @@ export function registerLibraryRoutes(
     if (!story) return reply.code(404).send(NOT_FOUND);
     const body = (req.body || {}) as { mode?: string; solo?: boolean };
     const mode: PlayMode = body.mode === 'story' ? 'story' : 'rpg';
-    const campaign = startStory(db, store, story, mode, body.solo === true);
+    const campaign = startStory(db, store, { ...story, roles: await nameRoles(story) }, mode, body.solo === true);
 
     if (!story.coverImageUrl && story.imagePrompt && imageGen) {
       illustrateScene(

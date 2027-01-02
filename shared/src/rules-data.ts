@@ -271,6 +271,7 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
         quantity: 1,
         equipped: true,
         defenseBonus: 4,
+        speed: 4,
         description: 'Anéis metálicos sobre couro macio (+4 Reflexos).',
       },
       {
@@ -278,6 +279,7 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
         name: 'Poção de Cura Menor',
         type: 'consumable',
         quantity: 1,
+        use: { what: 'hp', change: 'gain', intensity: 'minor' },
         description: 'Recupera 25% a 50% dos PV ou 1d8+2 pontos de vida.',
       },
     ],
@@ -339,6 +341,7 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
         quantity: 1,
         equipped: true,
         defenseBonus: 3,
+        speed: 6,
         description: 'Silenciosa e flexível (+3 Reflexos).',
       },
       {
@@ -407,6 +410,7 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
         quantity: 1,
         equipped: true,
         defenseBonus: 1,
+        speed: 6,
         description: 'Tecido leve com runas protetoras (+1 Reflexos).',
       },
       {
@@ -475,6 +479,7 @@ export const ARCHETYPES: ArchetypeTemplate[] = [
         quantity: 1,
         equipped: true,
         defenseBonus: 3,
+        speed: 6,
         description: 'Couro resistente (+3 Reflexos).',
       },
       {
@@ -523,14 +528,6 @@ export const LEVEL_ABILITIES: Record<string, Ability[]> = {
     { id: 'ab-ira-sagrada', name: 'Ira Sagrada', costPE: 4, attribute: 'SAB', damageDice: '3d6', description: 'Uma coluna de luz sobre o alvo.' },
   ],
 };
-
-/** Até três opções, do próprio arquétipo primeiro. Quem já aprendeu todas passa a escolher das outras. */
-export function abilityOffers(c: { archetype: string; abilities: Ability[] }): Ability[] {
-  const known = new Set(c.abilities.map((a) => a.name));
-  const own = LEVEL_ABILITIES[c.archetype] ?? [];
-  const others = Object.values(LEVEL_ABILITIES).flat().filter((a) => !own.includes(a));
-  return [...own, ...others].filter((a) => !known.has(a.name)).slice(0, 3);
-}
 
 /** Estatísticas oficiais (mundo/regras/07) para que um item comprado ou encontrado funcione em combate. */
 export interface EquipmentStats {

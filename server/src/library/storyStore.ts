@@ -6,11 +6,14 @@ import {
   COVER_SCENES,
   STORY_GENRES,
   STORY_LENGTHS,
+  defaultRoles,
+  readRoles,
   type CampaignStoryLink,
   type MapNode,
   type MapNodeType,
   type NPCAttitude,
   type PublicStory,
+  type StoryRoles,
   type StoryTemplate,
 } from '@rpg/shared';
 import { STORY_CATALOG } from './catalog.js';
@@ -115,6 +118,7 @@ export function normalizeStory(
         };
       })
       .filter((h) => h.name),
+    roles: readRoles(r.roles),
     questions: list(r.questions)
       .slice(0, 4)
       .map((item, i) => {
@@ -136,9 +140,12 @@ export function toPublicStory(story: StoryTemplate): PublicStory {
   const { worldBible: _bible, mapNodes: _map, imagePrompt: _prompt, characters, ...rest } = story;
   return {
     ...rest,
+    roles: story.roles ?? defaultRoles(story.genre),
     characters: characters.map(({ name, role, summary, line, attitude }) => ({ name, role, summary, line, attitude })),
   };
 }
+
+const sameWorld = (a: StoryTemplate, b: StoryTemplate): boolean => a.genre === b.genre && a.tone === b.tone && a.premise === b.premise;
 
 /**
  * Histórias criadas pelo anfitrião e o vínculo mesa → história.
@@ -179,10 +186,19 @@ export class StoryStore {
   }
 
   update(id: string, raw: unknown): StoryTemplate | undefined {
-    if (!this.data.stories.some((s) => s.id === id)) return undefined;
-    const story = normalizeStory(raw, { id, source: 'criada' });
+    const old = this.data.stories.find((s) => s.id === id);
+    if (!old) return undefined;
+    const edited = normalizeStory(raw, { id, source: 'criada' });
+    // As classes foram nomeadas para a história como ela era: outro mundo pede outros nomes.
+    const story = { ...edited, roles: sameWorld(old, edited) ? (edited.roles ?? old.roles) : undefined };
     this.commit({ ...this.data, stories: this.data.stories.map((s) => (s.id === id ? story : s)) });
     return story;
+  }
+
+  /** Guarda as classes nomeadas pela IA, se a história ainda é a mesma para a qual foram pedidas. */
+  saveRoles(asked: StoryTemplate, roles: StoryRoles): void {
+    const stories = this.data.stories.map((s) => (s.id === asked.id && sameWorld(s, asked) ? { ...s, roles } : s));
+    this.commit({ ...this.data, stories });
   }
 
   remove(id: string): boolean {

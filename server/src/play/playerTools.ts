@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Socket } from 'socket.io';
 import type { AttributeKey, Character, GmNote, WorldFact } from '@rpg/shared';
-import { ARCHETYPES, ATTRIBUTE_KEYS, isCompanion } from '@rpg/shared';
+import { archetypesFor, ATTRIBUTE_KEYS, isCompanion } from '@rpg/shared';
 import { createCharacterFromInput } from '../engine/rules.js';
 import { endingDetail, MAX_FATE, oneLine } from '../ai/epilogue.js';
 import { askMaster } from '../ai/askMaster.js';
@@ -115,11 +115,12 @@ export function registerPlayerTools(ctx: PlayerToolsContext): void {
     if (db.getCombat(campaignId)?.active) return void fail('Terminem a luta antes de chamar alguém.');
     if (companion()) return void fail('O grupo já tem um companheiro.');
     const name = oneLine(payload?.name, 40).replace(/[:"]/g, '');
-    const archetype = ARCHETYPES.find((a) => a.id === payload?.archetypeId);
+    const roles = db.getCampaignById(campaignId)?.roles;
+    const archetype = archetypesFor(roles).find((a) => a.id === payload?.archetypeId);
     if (!name || !archetype) return;
     if (world.characterNames(campaignId).some((n) => normalizeText(n) === normalizeText(name))) return void fail('Já existe alguém com esse nome no grupo.');
     ctx.forgetTurn();
-    const char = createCharacterFromInput({ campaignId, playerId: db.addCompanionSeat(campaignId, name), name, race: 'Humano', archetypeId: archetype.id });
+    const char = createCharacterFromInput({ campaignId, playerId: db.addCompanionSeat(campaignId, name), name, race: 'Humano', archetypeId: archetype.id, roles });
     db.saveCharacter(char);
     db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `${name}, ${archetype.name}, passa a acompanhar o grupo.` });
     ctx.sync();

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import type { AttributeKey } from '@rpg/shared';
+import type { AttributeKey, StoryRoles } from '@rpg/shared';
 import {
-  ARCHETYPES,
+  archetypesFor,
   ATTRIBUTE_KEYS,
   ATTRIBUTE_LABELS,
   ATTR_SCORE_MAX,
@@ -22,6 +22,7 @@ interface CharacterCreatorProps {
     theme: string;
     publicBriefing?: string;
     visualStyle?: string;
+    roles?: StoryRoles;
   };
   onCreate: (payload: {
     name: string;
@@ -40,13 +41,14 @@ interface CharacterCreatorProps {
 }
 
 export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSummary, onCreate, submitLabel = 'Entrar na história', children }) => {
-  const [selectedArchetype, setSelectedArchetype] = useState(ARCHETYPES[0]);
+  const archetypes = archetypesFor(campaignSummary?.roles);
+  const [selectedArchetype, setSelectedArchetype] = useState(archetypes[0]);
   const [name, setName] = useState('');
   const [race, setRace] = useState('Humano');
   const [appearance, setAppearance] = useState('');
   const [backstory, setBackstory] = useState('');
   const [concept, setConcept] = useState('');
-  const [scores, setScores] = useState<Record<AttributeKey, number>>(ARCHETYPES[0].suggestedScores);
+  const [scores, setScores] = useState<Record<AttributeKey, number>>(archetypes[0].suggestedScores);
   const [explanations, setExplanations] = useState<Partial<Record<AttributeKey, string>>>({});
   const [tacticalTip, setTacticalTip] = useState<string | null>(null);
   const [suggestError, setSuggestError] = useState<string | null>(null);
@@ -59,7 +61,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
   const totalUsed = ATTRIBUTE_KEYS.reduce((sum, k) => sum + (scores[k] ?? 10), 0);
   const remaining = POINT_BUY_TOTAL - totalUsed;
 
-  const handleSelectArchetype = (arch: (typeof ARCHETYPES)[number]) => {
+  const handleSelectArchetype = (arch: (typeof archetypes)[number]) => {
     setSelectedArchetype(arch);
     setScores({ ...arch.suggestedScores });
     setExplanations({});
@@ -114,7 +116,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
           name: name || 'Aventureiro',
           race,
           archetype: selectedArchetype.name,
-          appearance: appearance || 'capa de viagem e olhar determinado',
+          appearance: appearance || 'olhar determinado',
           theme: campaignSummary?.theme || 'Fantasia Sombria',
           visualStyle: campaignSummary?.visualStyle,
         }),
@@ -151,7 +153,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       if (data.name) setName(data.name);
       if (data.race) setRace(data.race);
       if (data.archetypeId) {
-        const found = ARCHETYPES.find((a) => a.id === data.archetypeId);
+        const found = archetypes.find((a) => a.id === data.archetypeId);
         if (found) setSelectedArchetype(found);
       }
       if (data.appearance) setAppearance(data.appearance);
@@ -206,7 +208,7 @@ export const CharacterCreator: React.FC<CharacterCreatorProps> = ({ campaignSumm
       <fieldset>
         <legend className="field-label">O que você faz bem?</legend>
         <div className="grid gap-2 sm:grid-cols-2">
-          {ARCHETYPES.map((arch) => (
+          {archetypes.map((arch) => (
             <button key={arch.id} type="button" aria-pressed={arch.id === selectedArchetype.id} onClick={() => handleSelectArchetype(arch)} className="rounded-xl border border-line p-4 text-left aria-pressed:border-lamp aria-pressed:bg-raised">
               <span className="font-display text-xl leading-tight font-semibold">{arch.name}</span>
               <span className="mt-0.5 block text-sm text-slate-300">{arch.tagline}</span>

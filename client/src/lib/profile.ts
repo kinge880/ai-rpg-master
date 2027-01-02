@@ -7,6 +7,8 @@ export interface SavedHero {
   name: string;
   race: string;
   archetypeId: string;
+  /** Como a classe se chamava na última história. */
+  role?: string;
   appearance?: string;
   backstory?: string;
   portraitUrl?: string;
@@ -108,7 +110,7 @@ export function trackPlay(state: CampaignPublicState): void {
 
   const saved = profile.heroes.find((h) => sameName(h.name, me.name));
   if (saved && (me.level > (saved.level ?? 1) || saved.lastStory !== state.campaign.title || (me.portraitUrl && me.portraitUrl !== saved.portraitUrl))) {
-    saveHero({ ...saved, level: Math.max(me.level, saved.level ?? 1), lastStory: state.campaign.title, portraitUrl: me.portraitUrl ?? saved.portraitUrl });
+    saveHero({ ...saved, level: Math.max(me.level, saved.level ?? 1), lastStory: state.campaign.title, role: me.archetype, portraitUrl: me.portraitUrl ?? saved.portraitUrl });
   }
 
   const names = [me.name, state.players.find((p) => p.id === state.myPlayerId)?.name];

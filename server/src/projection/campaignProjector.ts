@@ -1,3 +1,4 @@
+import type { StoryRoles } from '@rpg/shared';
 import type {
   CampaignSummaryInfo,
   Character,
@@ -192,6 +193,7 @@ export interface CampaignSummaryDTO {
   readonly contentLimits?: string;
   readonly playMode: 'rpg' | 'story';
   readonly visualStyle?: string;
+  readonly roles?: StoryRoles;
   readonly objectives: readonly string[];
   readonly suggestedActions: readonly string[];
   readonly sceneImageUrl?: string;
@@ -278,6 +280,12 @@ function classifyEnemyHealth(hpCurrent: number, hpMax: number): EnemyHealthStatu
   return 'critical';
 }
 
+function toRolesDTO(roles: StoryRoles): StoryRoles {
+  return Object.fromEntries(
+    Object.entries(roles).map(([id, r]) => [id, { name: String(r.name), tagline: String(r.tagline), abilities: r.abilities.map(String), items: r.items.map(String) }])
+  );
+}
+
 function toCampaignSummaryDTO(c: CampaignSummaryInfo): CampaignSummaryDTO {
   return {
     id: String(c.id),
@@ -292,6 +300,7 @@ function toCampaignSummaryDTO(c: CampaignSummaryInfo): CampaignSummaryDTO {
     ...(c.contentLimits !== undefined ? { contentLimits: String(c.contentLimits) } : {}),
     playMode: c.playMode ?? 'rpg',
     ...(c.visualStyle ? { visualStyle: String(c.visualStyle) } : {}),
+    ...(c.roles ? { roles: toRolesDTO(c.roles) } : {}),
     objectives: Array.isArray(c.objectives) ? c.objectives.map(String) : [],
     suggestedActions: Array.isArray(c.suggestedActions) ? c.suggestedActions.map(String) : [],
     ...(c.sceneImageUrl ? { sceneImageUrl: String(c.sceneImageUrl) } : {}),

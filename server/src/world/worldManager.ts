@@ -25,6 +25,7 @@ import type {
   TacticalToken,
   TimedEffect,
 } from '@rpg/shared';
+import { redress, type StoryRoles } from '@rpg/shared';
 import {
   ATTRIBUTE_LABELS,
   ATTR_SCORE_CAP,
@@ -608,7 +609,7 @@ export class WorldManager {
   public learnAbility(campaignId: string, characterName: string, abilityId: string): { ok: boolean; summary: string } {
     const char = this.findCharacter(campaignId, characterName);
     if (!char?.abilityPicks) return { ok: false, summary: 'Você não tem habilidade para escolher. A escolha chega ao subir de nível.' };
-    const ability = abilityOffers(char).find((a) => a.id === abilityId);
+    const ability = abilityOffers(char, this.db.getCampaignById(campaignId)?.roles).find((a) => a.id === abilityId);
     if (!ability) return { ok: false, summary: 'Essa habilidade não está entre as suas opções.' };
     this.db.saveCharacter({ ...char, abilities: [...char.abilities, { ...ability }], abilityPicks: char.abilityPicks - 1 });
     return { ok: true, summary: `${char.name} aprendeu ${ability.name}.` };
@@ -1740,14 +1741,16 @@ export class WorldManager {
   }
 
   /** Outra história na mesma mesa: os heróis chegam inteiros a um mundo que não guarda nada da anterior. */
-  public beginNewStory(campaignId: string, premise: GeneratedPremise): void {
-    const old = this.db.getCampaignById(campaignId)?.title;
+  public beginNewStory(campaignId: string, premise: GeneratedPremise, roles?: StoryRoles): void {
+    const before = this.db.getCampaignById(campaignId);
+    const old = before?.title;
     const since = new Date().toISOString();
     this.db.clearStory(campaignId, since);
     this.db.addEvent({ campaignId, type: 'system', visibility: 'public', content: `${old ? `"${old}" ficou para trás. ` : ''}Começa outra história: ${premise.title}.` });
+    this.db.saveRoles(campaignId, roles);
     for (const c of this.db.listCharacters(campaignId)) {
       if (c.conditions.includes('Morto')) continue;
-      this.db.saveCharacter(syncCharacterDefenses({ ...c, hpCurrent: c.hpMax, peCurrent: c.peMax, conditions: [], effects: [], stance: 'normal' }));
+      this.db.saveCharacter(syncCharacterDefenses({ ...redress(c, before?.roles, roles), hpCurrent: c.hpMax, peCurrent: c.peMax, conditions: [], effects: [], stance: 'normal' }));
     }
     this.db.updateCampaignMeta(campaignId, {
       title: premise.title,

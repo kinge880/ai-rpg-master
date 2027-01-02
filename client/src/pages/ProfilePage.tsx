@@ -42,7 +42,7 @@ export const ProfilePage: React.FC = () => {
               <Portrait name={h.name} url={h.portraitUrl} className="size-16 shrink-0 rounded-lg text-2xl" />
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-xl leading-tight">{h.name}</h2>
-                <p className="text-sm text-slate-300">{h.race}, {ARCHETYPES.find((a) => a.id === h.archetypeId)?.name}</p>
+                <p className="text-sm text-slate-300">{h.race}, {h.role ?? ARCHETYPES.find((a) => a.id === h.archetypeId)?.name}</p>
                 {h.lastStory && <p className="truncate text-sm text-slate-400">Nível {h.level ?? 1} em {h.lastStory}</p>}
               </div>
               <button type="button" aria-label={`Apagar ${h.name}`} onClick={() => window.confirm(`Apagar ${h.name} da sua lista? As mesas em andamento não mudam.`) && removeHero(h.name)} className="btn btn-ghost size-11 px-0"><Trash2 className="size-4" /></button>

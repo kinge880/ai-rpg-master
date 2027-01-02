@@ -83,6 +83,8 @@ export interface InventoryItem {
   critMultiplier?: number; // e.g., 2 or 3
   damageType?: 'C' | 'P' | 'E' | 'M';
   range?: string;
+  /** Casas por turno com esta armadura no corpo. */
+  speed?: number;
   /** O que o item faz quando é usado. */
   use?: ItemUse;
 }
@@ -446,6 +448,18 @@ export interface GameEvent {
 /** rpg: testes, dados e combate por turnos. story: tudo se resolve pela narrativa, e a ficha continua valendo. */
 export type PlayMode = 'rpg' | 'story';
 
+/** Uma classe vestida para a história. Só nomes: os números são sempre os do arquétipo. */
+export interface StoryRole {
+  name: string;
+  tagline: string;
+  /** As três iniciais e as seis de nível, na ordem do livro de regras. */
+  abilities: string[];
+  /** Os três itens iniciais, na ordem do livro de regras. */
+  items: string[];
+}
+/** Por id de arquétipo. */
+export type StoryRoles = Record<string, StoryRole>;
+
 export interface CampaignSummaryInfo {
   id: string;
   roomCode: string;
@@ -461,6 +475,8 @@ export interface CampaignSummaryInfo {
   playMode?: PlayMode;
   /** Id de VISUAL_STYLES ou descrição livre. Vazio: deduzido do tema. */
   visualStyle?: string;
+  /** Como as classes se chamam nesta história. Vazio: os nomes do livro de regras. */
+  roles?: StoryRoles;
   sceneImageUrl?: string;
   sceneImagePrompt?: string;
   suggestedActions?: string[];

@@ -47,6 +47,8 @@ export interface AIProvider {
     /** Formato JSON obrigatório da resposta, nos provedores que aceitam. */
     schema?: Record<string, unknown>;
     maxTokens?: number;
+    /** Quantas chaves tentar quando o provedor recusa por excesso. Pedido que pode ficar para depois não gasta a vez dos outros. */
+    maxKeys?: number;
     signal?: AbortSignal;
     /** Recebe o texto escrito até agora, nos provedores que entregam aos poucos. Só para pedidos sem ferramenta. */
     onText?: (soFar: string) => void;

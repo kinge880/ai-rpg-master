@@ -30,13 +30,14 @@ export const ARBITER_TOOL: AIToolDefinition = {
             f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
             g_item_lost: { type: 'string', description: 'Item próprio que não está mais com a pessoa depois disto: largado, jogado, entregue, escondido, gasto ou quebrado. Usar uma arma ou ferramenta não a gasta. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
+            g_item_to_is: { type: 'string', enum: ['pessoa', 'lugar', 'ninguem'], description: 'O que é quem fica com o item. Largado no chão, jogado no mar ou escondido: lugar.' },
             h_opposed: { type: 'string', description: 'Em um ataque, o inimigo golpeado, com o nome igual ao da lista NA LUTA; vazio se o jogador não disse quem. No resto, quem ou o que resiste a esta ação, se o resultado é incerto: a pessoa segurada, empurrada ou convencida, a porta trancada. Vazio se nada resiste.' },
             h_opposed_is: { type: 'string', enum: ['pessoa_ou_criatura', 'coisa', 'nada'], description: 'O que é aquilo que a pessoa golpeia ou enfrenta. Porta, parede, corda e fechadura são coisa, mesmo que a fala diga atacar.' },
             i_attribute: { type: 'string', enum: ['FOR', 'DES', 'CON', 'INT', 'SAB', 'CAR'], description: 'O que decide o resultado, se alguém resiste.' },
             k_can_fail: { type: 'boolean', description: 'false se qualquer pessoa consegue, como pagar, avisar, esperar, entregar, jogar fora, passar por porta aberta. true se pode dar errado.' },
             j_difficulty: { type: 'number', description: '10 fácil, 13 normal, 16 difícil, 19 heroico.' },
           },
-          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'h_opposed', 'h_opposed_is'],
+          required: ['a_character', 'b_kind', 'c_body', 'd_harm', 'e_fall_meters', 'f_gold_spent', 'g_item_lost', 'g_item_to_is', 'h_opposed', 'h_opposed_is'],
         },
       },
     },
@@ -137,7 +138,8 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const goldSpent = spends ? Math.max(0, Math.round(num(r.f_gold_spent))) : 0;
     // Ninguém perde um item de que não falou.
     const itemLost = spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined;
-    const offersItem = Boolean(itemLost) && !itemTo && Boolean(named(r.g_item_to));
+    // Só uma pessoa pode recusar: o chão e o mar ficam com o que se larga.
+    const offersItem = Boolean(itemLost) && !itemTo && (str(r.g_item_to_is) ? r.g_item_to_is === 'pessoa' : Boolean(named(r.g_item_to)));
     // Oferecer algo não machuca: o perigo que a conversa cita é de outra pessoa.
     const bodily = costs && (r.b_kind !== 'ataca' || thing) && goldSpent === 0 && !offersItem;
     const canFail = r.k_can_fail === true || r.k_can_fail === 'true';
@@ -192,11 +194,12 @@ export const OFFER_TOOL: AIToolDefinition = {
           properties: {
             a_character: { type: 'string', description: 'Quem ofereceu.' },
             b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
-            c_result: { type: 'string', enum: ['aceita', 'recusada', 'em_aberto'], description: 'aceita: pegou, vendeu, serviu ou respondeu o que foi pago, mesmo que tenha negado outro pedido, ou a cena não mostra objeção. recusada: disse não a esta oferta, devolveu, ignorou o dinheiro ou se ofendeu. em_aberto: pediu mais, ainda pensa, ou o jogador pagou por uma resposta que não veio.' },
+            c_payment: { type: 'string', enum: ['pegou', 'nao_quis_ou_devolveu', 'nao_mostra'], description: 'O que a outra pessoa fez com o dinheiro ou objeto oferecido. Pegar com desdém, raiva ou pressa ainda é pegou.' },
+            c_request: { type: 'string', enum: ['atendeu', 'negou', 'ainda_nao_respondeu', 'nada_foi_pedido'], description: 'O que ela fez com o pedido que vinha junto. atendeu: vendeu, serviu, fez ou contou alguma coisa do que foi perguntado, mesmo de má vontade ou mandando embora depois. negou: disse não, pediu mais, e nada entregou nem contou.' },
             d_gets: { type: 'string', description: 'O que quem ofereceu recebeu em troca, só o nome. Vazio se nada.' },
             e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'lugar_ou_coisa_enorme', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila. lugar_ou_coisa_enorme: casa, torre, navio.' },
           },
-          required: ['a_character', 'b_reply', 'c_result', 'd_gets', 'e_gets_is'],
+          required: ['a_character', 'b_reply', 'c_payment', 'c_request', 'd_gets', 'e_gets_is'],
         },
       },
     },
@@ -224,8 +227,9 @@ export function parseOffers(res: AIGenerateResult, characters: Character[], offe
     const found = findByName(characters, str(r?.a_character));
     if (found.status !== 'found') continue;
     const name = found.entry.name;
-    if (r.c_result === 'aceita') accepted.add(name);
-    else if (r.c_result === 'recusada' || r.c_result === 'em_aberto') out.refused.push(name);
+    // São duas perguntas porque uma só se confundia: quem pega as moedas e responde de má vontade aceitou.
+    if (r.c_payment === 'nao_quis_ou_devolveu' || r.c_request === 'negou' || r.c_request === 'ainda_nao_respondeu') out.refused.push(name);
+    else if (r.c_request === 'atendeu' || r.c_request === 'nada_foi_pedido') accepted.add(name);
     if (r.e_gets_is === 'lugar_ou_coisa_enorme') out.tooBig.push(name);
     // Só vale o objeto que o jogador disse querer: o resto é a conferência quem lê no texto.
     const said = contentStems(offers.filter((o) => o.actor === name).map((o) => o.text).join(' '));
@@ -260,10 +264,11 @@ export const MEMORY_TOOL: AIToolDefinition = {
             a_character: { type: 'string', description: 'Quem fala.' },
             b_old_thing: { type: 'string', description: 'Só o nome do objeto que a fala trata como já sendo da pessoa: que ela ganhou, comprou, guardou ou escondeu antes, e agora mostra, usa, busca ou lembra. Comprar, pedir ou achar agora não conta. Vazio se nenhum.' },
             b_thing_is: { type: 'string', enum: ['objeto_dela_de_antes', 'objeto_novo', 'feito_agora', 'lugar_ou_parte_dele', 'pessoa_ou_criatura', 'ideia_ou_sentimento', 'nada'], description: 'O que é isso de que a fala trata.' },
-            c_kind: { type: 'string', enum: ['segredo_ou_medo', 'juramento_ou_acordo', 'senha_ou_nome', 'marca_ou_esconderijo', 'pergunta_ou_lembranca', 'gesto_comum', 'luta'], description: 'O que a fala é.' },
-            c_to_remember: { type: 'string', description: 'O que a pessoa fez ou contou AGORA e que alguém pode perguntar muito tempo depois: segredo, medo, juramento, acordo, senha, marca deixada, lugar onde escondeu algo. Uma frase com o nome dela e o lugar ou a palavra exata. Vazio para pergunta, lembrança, luta, espera ou gesto comum.' },
+            b_thing_past: { type: 'string', enum: ['alguem_deu', 'guardou_ou_escondeu', 'comprou_ou_achou', 'nao_diz'], description: 'Como a pessoa ficou com o objeto, se a fala conta: "que ela me deu" é alguem_deu, "que guardei" é guardou_ou_escondeu. Olhar, usar ou largar sem contar a origem é nao_diz.' },
+            c_kind: { type: 'string', enum: ['segredo_ou_medo', 'juramento_ou_acordo', 'senha_ou_nome', 'marca_ou_esconderijo', 'pergunta_ou_lembranca', 'gesto_comum', 'luta'], description: 'O que a fala é. segredo_ou_medo: a pessoa conta algo de si que os outros não sabiam. gesto_comum: anda, olha, espera, bate na porta, usa um objeto.' },
+            c_to_remember: { type: 'string', description: 'O pedaço da fala, copiado palavra por palavra, que alguém pode perguntar muito tempo depois: segredo, medo, juramento, acordo, senha, marca deixada, lugar onde escondeu algo. Vazio para pergunta, lembrança, luta, espera ou gesto comum.' },
           },
-          required: ['a_character', 'b_old_thing', 'b_thing_is', 'c_kind', 'c_to_remember'],
+          required: ['a_character', 'b_old_thing', 'b_thing_is', 'b_thing_past', 'c_kind', 'c_to_remember'],
         },
       },
     },
@@ -277,6 +282,8 @@ export const buildMemoryMessages = (speeches: Action[], scene: string): AIMessag
 export interface Memories {
   /** Objetos de que cada um falou como já seus: falar deles não faz aparecer outro. */
   had: Map<string, string>;
+  /** Quem afirmou como ou quando ficou com o objeto: só isso é uma lembrança que alguém pode estranhar. Examinar um altar não é. */
+  recalls: Set<string>;
   /** Quem está deixando a marca ou o esconderijo agora: ela nasce nesta cena, não é lembrança inventada. */
   making: Set<string>;
   /** O que cada fala deixa para ser lembrado. */
@@ -286,7 +293,7 @@ const PASSING = new Set(['pergunta_ou_lembranca', 'gesto_comum', 'luta']);
 /** Só vale o que está mesmo na fala. */
 export function parseMemories(res: AIGenerateResult, actions: Action[], characters: Character[]): Memories {
   const raw = res.toolCalls.find((t) => t.name === MEMORY_TOOL.name)?.arguments?.speeches;
-  const out: Memories = { had: new Map(), making: new Set(), notes: [] };
+  const out: Memories = { had: new Map(), recalls: new Set(), making: new Set(), notes: [] };
   const names = contentStems(characters.map((c) => c.name).join(' '));
   for (const r of (Array.isArray(raw) ? raw : []) as Array<Record<string, unknown>>) {
     const found = findByName(characters, str(r?.a_character));
@@ -297,13 +304,25 @@ export function parseMemories(res: AIGenerateResult, actions: Action[], characte
     const thing = (r.b_thing_is ?? 'objeto_dela_de_antes') !== 'objeto_dela_de_antes' ? undefined : named(str(r.b_old_thing).split(/\s(?:que|onde|com que)\s/)[0]);
     const said = contentStems(speech);
     const own = thing ? contentWords(thing).filter((w) => said.has(stem(w))) : [];
-    if (own.length > 0) out.had.set(who, `${out.had.get(who) ?? ''} ${own.join(' ')}`.trim());
+    const stated = speech.replace(/[^.!?…:;]*\?/g, '');
+    const told = contentStems(stated);
+    if (own.length > 0) {
+      out.had.set(who, `${out.had.get(who) ?? ''} ${own.join(' ')}`.trim());
+      // Quem pergunta pelo objeto pode só estar usando outro nome para ele: a resposta é do registro.
+      if (own.some((w) => told.has(stem(w))) && r.b_thing_past !== 'nao_diz') out.recalls.add(who);
+    }
     if (r.c_kind === 'marca_ou_esconderijo') out.making.add(who);
     // Pergunta não conta nada: o que fica é o que foi afirmado.
     const note = PASSING.has(str(r.c_kind)) ? undefined : named(r.c_to_remember);
-    const told = contentStems(speech.replace(/[^.!?…:;]*\?/g, ''));
     const ideas = note && !/\?\s*$/.test(note) ? [...contentStems(note)].filter((w) => !names.has(w)) : [];
-    if (note && ideas.length >= 2 && ideas.filter((w) => told.has(w)).length / ideas.length > 0.5) out.notes.push({ who, text: [...contentStems(who)].some((w) => contentStems(note).has(w)) ? note : `${who}: ${note}` });
+    if (note && ideas.length >= 2 && ideas.filter((w) => told.has(w)).length / ideas.length > 0.5) {
+      // A IA só aponta o trecho. O que se guarda são as palavras do jogador: escrita por ela, a nota já trouxe uma senha que ninguém disse.
+      const parts = stated.match(/[^.!?…;]+[.!?…;]*/g) ?? [stated];
+      const hits = parts.map((p) => [...contentStems(p)].filter((w) => ideas.includes(w)).length);
+      const spoken = hits.flatMap((h, i) => (h > 0 ? [i] : []));
+      const text = parts.slice(spoken[0], spoken[spoken.length - 1] + 1).join('').replace(/\s+/g, ' ').trim();
+      if (text) out.notes.push({ who, text: `${who}: ${text}` });
+    }
   }
   return out;
 }

@@ -46,7 +46,7 @@ function table(reply: (stage: Stage, nth: number) => Reply = () => ({}), provide
       if (stage === 'sugestoes') return { ...base, toolCalls: [], text: '["Recuar", "Gritar", "Acender a tocha"]' };
       if (stage === 'direcao') return { ...base, toolCalls: [...(r.tools ?? []), ...(r.args?.noScript ? [] : [['direct_scene', { ...SCRIPT, ...r.args }] as const])].map(([name, a], i) => ({ id: `d${i}`, name, arguments: a })) };
       // Salvo ordem em contrário, toda oferta é aceita.
-      const args = { ...(req.toolChoice === 'judge_offers' ? { offers: [{ a_character: 'Kael', b_reply: '', c_result: 'aceita', d_gets: '' }] } : {}), ...(stage === 'direct_scene' ? SCRIPT : { changes: [], actors: [], rolls: [] }), ...r.args };
+      const args = { ...(req.toolChoice === 'judge_offers' ? { offers: [{ a_character: 'Kael', b_reply: '', c_payment: 'pegou', c_request: 'atendeu', d_gets: '' }] } : {}), ...(stage === 'direct_scene' ? SCRIPT : { changes: [], actors: [], rolls: [] }), ...r.args };
       return { ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] };
     },
   });

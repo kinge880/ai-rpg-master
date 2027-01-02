@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { AttributeKey, Character, CombatStance } from '@rpg/shared';
+import type { AttributeKey, Character, CombatStance, StoryRoles } from '@rpg/shared';
 import { ATTR_SCORE_CAP, ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, SKILLS, abilityOffers, conditionRule } from '@rpg/shared';
 import { Coins, Plus, Sparkles, Swords, Trash2 } from 'lucide-react';
 import { Portrait } from './Portrait';
@@ -13,9 +13,11 @@ interface CharacterSheetProps {
   onDrop?: (itemId: string) => void;
   onRaise?: (attribute: AttributeKey) => void;
   onLearn?: (abilityId: string) => void;
+  /** Nomes das classes nesta história. */
+  roles?: StoryRoles;
 }
 
-export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onChangeStance, onUse, onEquip, onDrop, onRaise, onLearn }) => {
+export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onChangeStance, onUse, onEquip, onDrop, onRaise, onLearn, roles }) => {
   const [subTab, setSubTab] = useState<'skills' | 'abilities' | 'inventory'>('inventory');
 
   const hpPct = Math.max(0, Math.min(100, (character.hpCurrent / character.hpMax) * 100));
@@ -150,7 +152,7 @@ export const CharacterSheet: React.FC<CharacterSheetProps> = ({ character, onCha
         <section className="rounded-xl border border-lamp/60 p-4">
           <h3 className="text-xl">{character.abilityPicks === 1 ? 'Escolha uma habilidade nova' : `Escolha ${character.abilityPicks} habilidades novas`}</h3>
           <ul className="mt-3 space-y-2">
-            {abilityOffers(character).map((a) => (
+            {abilityOffers(character, roles).map((a) => (
               <li key={a.id}>
                 <button type="button" onClick={() => onLearn(a.id)} className="block w-full rounded-xl border border-line bg-panel p-3.5 text-left hover:border-lamp">
                   <span className="flex items-baseline justify-between gap-3"><span className="font-semibold">{a.name}</span><span className="shrink-0 text-sm text-sky-300">{a.costPE} PE{a.damageDice && `, ${a.damageDice} de dano`}</span></span>

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { BookOpenText, Dices, Download, Pencil, Play, Trash2, User, Users } from 'lucide-react';
-import { ARCHETYPES, STORY_LENGTHS, type PlayMode, type PublicStory, type StoryTemplate } from '@rpg/shared';
+import { archetypesFor, STORY_LENGTHS, type PlayMode, type PublicStory, type StoryTemplate } from '@rpg/shared';
 import { api, asHost, errorText } from '../lib/api';
 import { getPlayerName, joinRoom, startStory } from '../lib/rooms';
 import { Link, useRouter } from '../lib/router';
@@ -142,7 +142,7 @@ export const StoryPage: React.FC<{ id: string }> = ({ id }) => {
               <p className="mt-1 text-slate-300">Escolha um destes ao começar, ou crie o seu do zero.</p>
               <ul className="mt-5 grid gap-4 sm:grid-cols-3">
                 {story.heroes.map((h) => {
-                  const arch = ARCHETYPES.find((a) => a.id === h.archetypeId);
+                  const arch = archetypesFor(story.roles).find((a) => a.id === h.archetypeId);
                   return (
                     <li key={h.name} className="rounded-xl bg-panel p-5">
                       <h3 className="text-xl leading-tight">{h.name}</h3>

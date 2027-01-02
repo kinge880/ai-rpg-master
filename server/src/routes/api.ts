@@ -11,7 +11,8 @@ import type {
   VoiceProviderName,
 } from '@rpg/shared';
 import {
-  ARCHETYPES,
+  archetypesFor,
+  defaultRoles,
   ATTRIBUTE_KEYS,
   ATTR_SCORE_MAX,
   ATTR_SCORE_MIN,
@@ -24,6 +25,7 @@ import { RoomManager } from '../rooms/roomManager.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { illustrateScene } from '../media/sceneIllustrator.js';
 import { voiceNarration } from '@rpg/shared';
+import { inventRoles } from '../library/storyRoles.js';
 import { narrationRequest } from '../ai/sceneDelivery.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
@@ -158,6 +160,9 @@ export function registerApiRoutes(
       publicBriefing: body.publicBriefing?.trim() || '',
       contentLimits: body.contentLimits?.trim() || '',
     });
+
+    const roles = await inventRoles(db, ai, { title: campaign.title, theme: campaign.theme, premise: campaign.publicBriefing ?? '' });
+    db.saveRoles(campaign.id, roles ?? defaultRoles(campaign.theme));
 
     if (body.openingScene || body.suggestedActions?.length || body.imagePrompt) {
       db.updateCampaignMeta(campaign.id, {
@@ -602,7 +607,8 @@ export function registerApiRoutes(
     const effectiveTheme = body.theme || campaign?.theme || 'Fantasia';
     const effectiveBriefing = body.publicBriefing || campaign?.publicBriefing || '';
     const concept = (body.concept || '').trim();
-    const archetype = ARCHETYPES.find((a) => a.id === body.archetypeId) ?? ARCHETYPES[0];
+    const archetypes = archetypesFor(campaign?.roles);
+    const archetype = archetypes.find((a) => a.id === body.archetypeId) ?? archetypes[0];
 
     const clampScores = (raw: Partial<Record<AttributeKey, number>>): Record<AttributeKey, number> => {
       const scores: Record<AttributeKey, number> = { ...archetype.suggestedScores };
@@ -724,6 +730,7 @@ export function registerApiRoutes(
 
     const camp = body.campaignId ? db.getCampaignById(body.campaignId) : undefined;
     const effectiveTheme = body.theme || camp?.theme || 'Fantasia Sombria e Mistério';
+    const archetypes = archetypesFor(camp?.roles);
     const effectiveBriefing = body.publicBriefing || camp?.publicBriefing || '';
 
     const normalizeScores84 = (raw: Partial<Record<AttributeKey, number>>, fallback: Record<AttributeKey, number>): Record<AttributeKey, number> => {
@@ -762,12 +769,12 @@ export function registerApiRoutes(
     let charData = {
       name: 'Kaelen Thorne',
       race: 'Humano',
-      archetypeId: ARCHETYPES[0].id,
+      archetypeId: archetypes[0].id,
       appearance: 'homem jovem de porte ágil, olhos cinzentos atentos, cabelo castanho curto e casaco de viagem gasto pela chuva',
       backstory: `Antigo batedor de estradas que chegou atraído pelos boatos sobre ${effectiveTheme.toLowerCase()}.`,
-      attributeScores: normalizeScores84(ARCHETYPES[0].suggestedScores, ARCHETYPES[0].suggestedScores),
-      explanations: buildExplanations(ARCHETYPES[0].suggestedScores),
-      tacticalTip: `Arquétipo ${ARCHETYPES[0].name} equilibrado para sobreviver e investigar.`,
+      attributeScores: normalizeScores84(archetypes[0].suggestedScores, archetypes[0].suggestedScores),
+      explanations: buildExplanations(archetypes[0].suggestedScores),
+      tacticalTip: `Arquétipo ${archetypes[0].name} equilibrado para sobreviver e investigar.`,
     };
 
     const cfg = db.getInternalAIConfig();
@@ -775,7 +782,7 @@ export function registerApiRoutes(
       try {
         const { provider, providerName } = ai.resolveProvider();
         if (providerName !== 'mock') {
-          const archList = ARCHETYPES.map((a) => `${a.id} (${a.name}: ${a.tagline})`).join('; ');
+          const archList = archetypes.map((a) => `${a.id} (${a.name}: ${a.tagline})`).join('; ');
           const res = await provider.generate({
             model: cfg.fastModel || cfg.masterModel,
             temperature: 0.85,
@@ -787,7 +794,7 @@ export function registerApiRoutes(
                   `Crie um personagem completo e original de RPG (D20 Simplificado, 84 pontos totais nos 6 atributos entre 3 e 18) em Português (Brasil) adequado à campanha.\n` +
                   `Arquétipos válidos: ${archList}.\n` +
                   `Responda APENAS com um JSON válido no formato:\n` +
-                  `{"name":"...","race":"Humano|Elfo|Anão|Tiefling|Halfling|Meio-Orc","archetypeId":"um_dos_ids_validos","appearance":"descrição física clara em PT-BR (altura, biotipo, cabelo, olhos, roupas)","backstory":"2 frases conectando o personagem ao tema sem spoilers","attributeScores":{"FOR":12,"DES":14,"CON":14,"INT":14,"SAB":16,"CAR":14},"explanations":{"FOR":"...","DES":"...","CON":"...","INT":"...","SAB":"...","CAR":"..."},"tacticalTip":"..."}`,
+                  `{"name":"...","race":"Humano, ou outro povo que exista no mundo desta campanha","archetypeId":"um_dos_ids_validos","appearance":"descrição física clara em PT-BR (altura, biotipo, cabelo, olhos, roupas)","backstory":"2 frases conectando o personagem ao tema sem spoilers","attributeScores":{"FOR":12,"DES":14,"CON":14,"INT":14,"SAB":16,"CAR":14},"explanations":{"FOR":"...","DES":"...","CON":"...","INT":"...","SAB":"...","CAR":"..."},"tacticalTip":"..."}`,
               },
               {
                 role: 'user',
@@ -800,8 +807,8 @@ export function registerApiRoutes(
           if (match) {
             const parsed = JSON.parse(match[0]) as Partial<typeof charData>;
             const matchedArch =
-              ARCHETYPES.find((a) => a.id === parsed.archetypeId) ??
-              ARCHETYPES[Math.floor(Math.random() * ARCHETYPES.length)];
+              archetypes.find((a) => a.id === parsed.archetypeId) ??
+              archetypes[Math.floor(Math.random() * archetypes.length)];
             const normalized = normalizeScores84(
               parsed.attributeScores || {},
               matchedArch.suggestedScores
@@ -827,7 +834,7 @@ export function registerApiRoutes(
 
     let portraitUrl: string | undefined;
     if (imageGen && cfg.imageProvider !== 'off') {
-      const archObj = ARCHETYPES.find((a) => a.id === charData.archetypeId) ?? ARCHETYPES[0];
+      const archObj = archetypes.find((a) => a.id === charData.archetypeId) ?? archetypes[0];
       const prompt = await buildFaithfulPortraitPrompt(
         {
           name: charData.name,

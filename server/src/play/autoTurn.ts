@@ -36,7 +36,7 @@ export function growCompanions(db: GameDatabase, world: WorldManager, campaignId
   for (const c of db.listCharacters(campaignId)) {
     if (!isCompanion(c.playerId)) continue;
     for (let n = c.abilityPicks ?? 0; n > 0; n--) {
-      const offer = abilityOffers(db.getCharacterById(campaignId, c.id)!)[0];
+      const offer = abilityOffers(db.getCharacterById(campaignId, c.id)!, db.getCampaignById(campaignId)?.roles)[0];
       if (!offer || !world.learnAbility(campaignId, c.name, offer.id).ok) break;
     }
     const byStrength = (Object.keys(c.attributes) as Array<keyof Character['attributes']>).sort((a, b) => c.attributes[b] - c.attributes[a]);

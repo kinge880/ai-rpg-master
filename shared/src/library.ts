@@ -1,4 +1,4 @@
-import type { CampaignPhase, MapNode, NPCAttitude, PlayMode } from './types.js';
+import type { CampaignPhase, MapNode, NPCAttitude, PlayMode, StoryRoles } from './types.js';
 
 export const STORY_GENRES = [
   { id: 'fantasia', label: 'Fantasia' },
@@ -87,6 +87,8 @@ export interface StoryTemplate {
   suggestedActions: string[];
   characters: StoryNpc[];
   heroes: StoryHero[];
+  /** Nomes das classes nesta história. */
+  roles?: StoryRoles;
   questions: StoryQuestion[];
   mapNodes: MapNode[];
   /** Somente o Mestre e quem edita a história. */

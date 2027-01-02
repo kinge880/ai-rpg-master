@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { defaultRoles } from '@rpg/shared';
+import { inventRoles } from '../library/storyRoles.js';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import type { AttributeKey, CombatStance, DieType, ExplorationRoundState, ThemeVoteState } from '@rpg/shared';
 import { ATTRIBUTE_KEYS, SKILLS, abilityEffect, itemUse, type Character } from '@rpg/shared';
@@ -855,6 +857,7 @@ export class RoomManager {
         playerId,
         name,
         archetypeId: line(sent.archetypeId, 60),
+        roles: this.db.getCampaignById(campaignId)?.roles,
         race: line(sent.race, 60),
         appearance: text(sent.appearance),
         backstory: text(sent.backstory),
@@ -1650,7 +1653,8 @@ export class RoomManager {
     this.setTyping(campaignId, true);
     try {
       const premise = await generateCampaignPremise(this.db, this.ai, { ...ask, contentLimits: this.db.getCampaignById(campaignId)?.contentLimits });
-      this.world.beginNewStory(campaignId, premise);
+      const roles = (await inventRoles(this.db, this.ai, { title: premise.title, theme: premise.theme, premise: premise.publicBriefing })) ?? defaultRoles(premise.theme);
+      this.world.beginNewStory(campaignId, premise, roles);
       this.turns.forget(campaignId);
       this.playedTurns.delete(campaignId);
       this.heldRolls.delete(campaignId);

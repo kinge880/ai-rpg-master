@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ARCHETYPES, type CampaignSummaryInfo, type RoomStoryInfo, type StoryHero } from '@rpg/shared';
+import { archetypesFor, type CampaignSummaryInfo, type RoomStoryInfo, type StoryHero } from '@rpg/shared';
 import { ArrowLeft, UserPlus } from 'lucide-react';
 import { CharacterCreator } from '../components/CharacterCreator';
 import { Portrait } from '../components/Portrait';
@@ -21,6 +21,7 @@ interface PlayerSetupProps {
 
 /** Primeiro contato com a mesa: escolher um herói pronto leva dois toques; criar do zero continua completo. */
 export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, taken, error, onCreate, onLeave }) => {
+  const archetypes = archetypesFor(campaign.roles);
   const free = (h: { name: string }) => !taken.some((n) => n.toLowerCase() === h.name.toLowerCase());
   const ready = (room?.story?.heroes ?? []).filter(free);
   const mine = useProfile().heroes.filter(free);
@@ -49,7 +50,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, taken,
   const create = (payload: CharacterPayload) => {
     setSent(true);
     // Só quem o jogador criou vai para a lista dele; herói pronto pertence à história.
-    if (custom) saveHero(payload);
+    if (custom) saveHero({ ...payload, role: archetypes.find((a) => a.id === payload.archetypeId)?.name });
     onCreate({ ...payload, backstory: withAnswers(payload.backstory) || undefined });
   };
 
@@ -89,7 +90,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, taken,
                 <li key={h.name}>
                   <button type="button" onClick={() => setHero(h)} className="w-full rounded-xl border border-line bg-panel p-5 text-left hover:border-lamp">
                     <span className="font-display text-2xl leading-tight font-semibold">{h.name}</span>
-                    <span className="mt-0.5 block text-sm text-slate-400">{h.race}, {ARCHETYPES.find((a) => a.id === h.archetypeId)?.name}</span>
+                    <span className="mt-0.5 block text-sm text-slate-400">{h.race}, {archetypes.find((a) => a.id === h.archetypeId)?.name}</span>
                     <span className="mt-2 block text-slate-200">{h.hook}</span>
                   </button>
                 </li>
@@ -108,7 +109,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, taken,
                     <li key={h.name}>
                       <button type="button" onClick={() => setHero(h)} className="flex w-full items-center gap-4 rounded-xl border border-line bg-panel p-3 text-left hover:border-lamp">
                         <Portrait name={h.name} url={h.portraitUrl} className="size-14 shrink-0 rounded-lg text-xl" />
-                        <span><span className="block font-display text-xl leading-tight font-semibold">{h.name}</span><span className="text-sm text-slate-400">{h.race}, {ARCHETYPES.find((a) => a.id === h.archetypeId)?.name}</span></span>
+                        <span><span className="block font-display text-xl leading-tight font-semibold">{h.name}</span><span className="text-sm text-slate-400">{h.race}, {archetypes.find((a) => a.id === h.archetypeId)?.name}</span></span>
                       </button>
                     </li>
                   ))}
@@ -123,7 +124,7 @@ export const PlayerSetup: React.FC<PlayerSetupProps> = ({ campaign, room, taken,
             className="space-y-8"
             onSubmit={(e) => {
               e.preventDefault();
-              const arch = ARCHETYPES.find((a) => a.id === hero.archetypeId) ?? ARCHETYPES[0];
+              const arch = archetypes.find((a) => a.id === hero.archetypeId) ?? archetypes[0];
               create({
                 name: hero.name,
                 race: hero.race,

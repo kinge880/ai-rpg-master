@@ -1,3 +1,4 @@
+import type { StoryRoles } from '@rpg/shared';
 import { createRequire } from 'node:module';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
 const require = createRequire(import.meta.url);
@@ -143,6 +144,7 @@ import type { Whereabouts } from '../world/whereabouts.js';
 interface CampaignSettings {
   playMode?: PlayMode;
   visualStyle?: string;
+  roles?: StoryRoles;
   visualCanon?: VisualCanon;
   quests?: Quest[];
   gmNotes?: GmNote[];
@@ -546,6 +548,7 @@ export class GameDatabase {
       contentLimits: r.content_limits ?? undefined,
       playMode: this.getCampaignSettings(r.id).playMode ?? 'rpg',
       visualStyle: this.getCampaignSettings(r.id).visualStyle || undefined,
+      roles: this.getCampaignSettings(r.id).roles,
       sceneImageUrl: r.scene_image_url ?? undefined,
       sceneImagePrompt: r.scene_image_prompt ?? undefined,
       suggestedActions: JSON.parse(r.suggested_actions_json || '[]'),
@@ -634,6 +637,11 @@ export class GameDatabase {
 
   public saveVisualCanon(campaignId: string, visualCanon: VisualCanon): void {
     this.saveCampaignSettings(assertCampaignId(campaignId), { visualCanon });
+  }
+
+  /** Nomes das classes nesta mesa; vazio volta aos do livro de regras. */
+  public saveRoles(campaignId: string, roles?: StoryRoles): void {
+    this.saveCampaignSettings(assertCampaignId(campaignId), { roles });
   }
 
   public getQuests(campaignId: string): Quest[] {

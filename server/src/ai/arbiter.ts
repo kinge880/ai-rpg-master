@@ -178,7 +178,7 @@ export const OFFER_TOOL: AIToolDefinition = {
           properties: {
             a_character: { type: 'string', description: 'Quem ofereceu.' },
             b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
-            c_result: { type: 'string', enum: ['aceita', 'recusada', 'em_aberto'], description: 'aceita: pegou, vendeu, respondeu ou serviu o que foi pago, ou a cena não mostra objeção. recusada: disse não, devolveu, ignorou o dinheiro ou se ofendeu. em_aberto: pediu mais ou ainda pensa.' },
+            c_result: { type: 'string', enum: ['aceita', 'recusada', 'em_aberto'], description: 'aceita: pegou, vendeu, serviu ou respondeu o que foi pago, mesmo que tenha negado outro pedido, ou a cena não mostra objeção. recusada: disse não a esta oferta, devolveu, ignorou o dinheiro ou se ofendeu. em_aberto: pediu mais, ainda pensa, ou o jogador pagou por uma resposta que não veio.' },
             d_gets: { type: 'string', description: 'O que quem ofereceu recebeu em troca, só o nome. Vazio se nada.' },
             e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila.' },
           },
@@ -190,7 +190,7 @@ export const OFFER_TOOL: AIToolDefinition = {
   },
 };
 export const buildOfferMessages = (offers: Action[], scene: string): AIMessage[] => [
-  { role: 'system', content: `Em uma mesa de RPG, jogadores ofereceram dinheiro ou objetos. Leia a cena e diga se cada oferta foi aceita. Responda chamando ${OFFER_TOOL.name}.` },
+  { role: 'system', content: `Em uma mesa de RPG, jogadores ofereceram dinheiro ou objetos. Leia a cena e diga se cada oferta listada foi aceita. Recusas de outros pedidos não contam. Responda chamando ${OFFER_TOOL.name}.` },
   { role: 'user', content: `OFERTAS\n${offers.map((o) => `- ${o.actor}: ${o.text}`).join('\n')}\n\nCENA\n${scene}` },
 ];
 export interface OfferReplies {
@@ -203,17 +203,20 @@ export function parseOffers(res: AIGenerateResult, characters: Character[], offe
   const raw = res.toolCalls.find((t) => t.name === OFFER_TOOL.name)?.arguments?.offers;
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: OfferReplies = { refused: [], gets: {} };
+  const accepted = new Set<string>();
   for (const r of raw as Array<Record<string, unknown>>) {
     const found = findByName(characters, str(r?.a_character));
     if (found.status !== 'found') continue;
     const name = found.entry.name;
-    if (r.c_result === 'recusada' || r.c_result === 'em_aberto') out.refused.push(name);
+    if (r.c_result === 'aceita') accepted.add(name);
+    else if (r.c_result === 'recusada' || r.c_result === 'em_aberto') out.refused.push(name);
     // Só vale o objeto que o jogador disse querer: o resto é a conferência quem lê no texto.
     const said = contentStems(offers.filter((o) => o.actor === name).map((o) => o.text).join(' '));
     const gets = r.e_gets_is === 'objeto_na_mao' ? named(r.d_gets) : undefined;
     if (gets && [...contentStems(gets)].some((w) => said.has(w))) out.gets[name] = gets.slice(0, 60);
   }
-  return out;
+  // Duas entradas para a mesma pessoa: o pedido negado não desfaz o que foi vendido.
+  return { ...out, refused: [...new Set(out.refused)].filter((n) => !accepted.has(n)) };
 }
 
 /** Quem nesta rodada tentou descobrir alguma coisa. */

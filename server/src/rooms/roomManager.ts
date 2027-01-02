@@ -4,7 +4,7 @@ import type { AttributeKey, CombatStance, DieType, ExplorationRoundState, ThemeV
 import { ATTRIBUTE_KEYS, SKILLS, abilityEffect, itemUse, type Character } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
-import { AIOrchestrator, SCENE_CUT } from '../ai/orchestrator.js';
+import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { analyzeIntent } from '../ai/intentAnalyzer.js';
 import { createCharacterFromInput } from '../engine/rules.js';
@@ -1434,8 +1434,8 @@ export class RoomManager {
       await this.narrate(
         campaignId,
         (allies && `${allies}\n`) + (foes.length > 1
-          ? `Turno dos inimigos, nesta ordem: ${foes.map((f) => `"${f.name}"`).join(', ')} (Rodada ${combat.round} de combate). Cada um age uma vez. Chame as ferramentas de todos na mesma resposta e conte tudo em uma cena só, curta.`
-          : `Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`)
+          ? `${ENEMY_TURN} Turno dos inimigos, nesta ordem: ${foes.map((f) => `"${f.name}"`).join(', ')} (Rodada ${combat.round} de combate). Cada um age uma vez. Chame as ferramentas de todos na mesma resposta e conte tudo em uma cena só, curta.`
+          : `${ENEMY_TURN} Turno do inimigo "${current.name}" (Rodada ${combat.round} de combate). Execute a ação tática dele e descreva o resultado.`)
       );
       // Os colegas já agiram na mesma narração. Se o Mestre avançou o turno por conta própria, a chave mudou.
       if (this.turnKey(campaignId) !== played) continue;

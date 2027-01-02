@@ -537,11 +537,8 @@ export async function applyNarratedChanges(params: {
       const mark = lookup(marks, token.name, 'damage');
       if (mark === 'refused') {
         mismatches.push(`O ataque contra ${token.name} errou: não houve ferimento.`);
-      } else if (!mark && db.getCombat(campaignId)?.active && change.kind !== 'death' && !world.findCharacter(campaignId, change.hitBy ?? '')) {
-        const dice = change.severity === 'severe' ? '3d6' : change.severity === 'moderate' ? '2d6' : '1d6';
-        const amount = Math.max(1, Math.round(Math.min(MAX_NARRATED_HP, change.amount || rollDiceExpression(dice).total)));
-        await run('update_tactical_map', { tokenName: token.name, hpDelta: -amount });
       }
+      // Inimigo só perde vida por golpe: ler no texto qual deles foi ferido é incerto demais.
       if (change.kind === 'death') {
         const now = db.getTacticalMap(campaignId)?.tokens.find((t) => t.id === token.id);
         if (now && now.hpCurrent > 0) {

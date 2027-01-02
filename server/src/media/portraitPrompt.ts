@@ -198,9 +198,42 @@ export async function describeLook(input: PortraitPromptInput, llm: LookModel): 
   };
   let look = await ask('JSON only, every value in ENGLISH.');
   const given = [input.appearance, input.race, input.archetype, input.context].join(' ');
-  if (look && notEnglish(look, given)) look = (await ask(`This answer has Portuguese words: ${JSON.stringify(look)}\nWrite the same JSON with every value translated to ENGLISH.`).catch(() => undefined)) ?? look;
+  /** O que toda pessoa tem e a ficha costuma calar. Vazio, o modelo de imagem inventaria outro cabelo a cada cena. */
+  const missing = look && look.kind.toLowerCase() === 'person' ? (['hairColor', 'hairStyle', 'skin', 'clothes'] as const).filter((k) => !look![k] && !(k === 'hairColor' && /\bbald\b/i.test(look!.hairStyle))) : [];
+  const portuguese = look && notEnglish(look, given);
+  if (look && (portuguese || missing.length)) {
+    const fixed = await ask(
+      `Previous answer: ${JSON.stringify(look)}\nWrite the same JSON again, every value in ENGLISH${missing.length ? `, and decide these, left empty: ${missing.join(', ')}` : ''}. Keep the rest unchanged.`
+    ).catch(() => undefined);
+    // O que a primeira resposta já trazia certo não se perde na segunda.
+    if (fixed) look = portuguese ? fixed : (Object.fromEntries(Object.entries(look).map(([k, v]) => [k, v || fixed[k as LookField]])) as LookData);
+  }
   if (!look) return undefined;
-  return look.kind.toLowerCase() === 'thing' ? '' : lookSentence(look);
+  return look.kind.toLowerCase() === 'thing' && !look.gender ? '' : lookSentence(look);
+}
+
+/** O lugar sem a luz, que muda de cena para cena. O nome sozinho engana: uma escada pode estar na adega ou na rua. */
+export async function describePlace(place: string, context: string, theme: string, llm: LookModel): Promise<string | undefined> {
+  const res = await llm.provider.generate({
+    model: llm.model,
+    temperature: 0.2,
+    signal: AbortSignal.timeout(20_000),
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You describe the place of a story for an image model. The text is in Portuguese. Read in the text whether the place is inside, underground or in the open. Answer in ENGLISH, ONLY with JSON: {"where":"indoors, underground or outdoors","look":"kind of place, shape and materials, max 12 words, no light, no weather, no people, no names"}',
+      },
+      { role: 'user', content: `Place: ${place}\nTheme: ${theme}\nText: ${context}\nJSON only, in ENGLISH.` },
+    ],
+  });
+  try {
+    const data = JSON.parse((res.text || '').match(/\{[\s\S]*\}/)?.[0] ?? '') as Record<string, unknown>;
+    const part = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim().slice(0, 140) : '');
+    return part(data.look) ? [part(data.where), part(data.look)].filter(Boolean).join(', ') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A mesma pessoa sem o que vai preso ao corpo: nos modelos de pedido curto, a vela do cinto acaba na mão. */

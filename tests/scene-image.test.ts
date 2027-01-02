@@ -40,6 +40,8 @@ function reader(scene: unknown, looks: Record<string, string>[] = [LOOK], others
     name: 'fake',
     async generate(req) {
       const all = req.messages.map((m) => m.content).join('\n');
+      const placed = { text: JSON.stringify({ where: 'indoors', look: 'low timber tavern with green lanterns' }), toolCalls: [], inputTokens: 1, outputTokens: 1 };
+      if (all.includes('You describe the place')) return scene === tavern || (scene as { seen?: unknown })?.seen ? placed : { ...placed, text: '' };
       const isLook = all.includes('You describe someone');
       (isLook ? asked : seen).push(all);
       const isHero = isLook && !all.includes('Text where it appears');
@@ -59,7 +61,7 @@ const tavern = {
   ],
   event: 'beer splashes across the wood',
   shots: ['low_angle', 'over_shoulder'],
-  placeLook: 'indoors, low timber tavern with green lanterns',
+  light: 'dim firelight',
 };
 
 describe('Imagem fiel à cena', () => {
@@ -88,12 +90,12 @@ describe('Imagem fiel à cena', () => {
     const t = setup();
     const first = reader(tavern);
     await buildScenePrompt(t.db, t.camp.id, 'Kael encara Aldric.', first.llm);
-    const other = reader({ ...tavern, placeLook: 'marble palace', seen: tavern.seen }, [{ ...LOOK, hairColor: 'blond' }], [{ ...OLD, age: 'young' }]);
+    const other = reader({ ...tavern, light: 'grey dawn' }, [{ ...LOOK, hairColor: 'blond' }], [{ ...OLD, age: 'young' }]);
     const { prompt } = await buildScenePrompt(t.db, t.camp.id, 'Kael encara Aldric de novo.', other.llm);
     expect(other.asked).toHaveLength(0);
     expect(prompt).toMatch(/^Over-the-shoulder/);
     expect(other.asked).toHaveLength(0);
-    expect(prompt).toMatch(/bright red hair.*grey beard.*green lanterns/);
+    expect(prompt).toMatch(/bright red hair.*grey beard.*green lanterns, grey dawn/);
     t.db.saveCharacter({ ...t.db.getCharacterById(t.camp.id, t.kael.id)!, appearance: 'rapaz loiro' });
     expect((await buildScenePrompt(t.db, t.camp.id, 'Kael encara Aldric.', other.llm)).prompt).toContain('blond hair');
   });
@@ -161,7 +163,7 @@ describe('Imagem fiel à cena', () => {
     const en = { kind: 'person', age: 'young', gender: 'female', race: 'elf', marks: 'ears', hairColor: 'silver', hairStyle: 'long, loose', skin: 'fair', clothes: 'blue tunic' };
     const { llm, asked } = reader(tavern, [pt, en]);
     const { prompt } = await buildScenePrompt(t.db, t.camp.id, 'Kael bate.', llm);
-    expect(asked.some((a) => a.includes('has Portuguese words'))).toBe(true);
+    expect(asked.some((a) => a.includes('Previous answer'))).toBe(true);
     expect(prompt).toContain('young elf woman, elf ears, long loose silver hair, fair skin, blue tunic');
     expect(prompt).not.toMatch(/prateado|jovem/);
   });
@@ -175,6 +177,16 @@ describe('Imagem fiel à cena', () => {
     const { prompt } = await run('Kael bate. Lá em cima, Aldra segura a vela. A Barreira brilha.');
     expect(prompt).toContain('The elderly woman: elderly woman, short grey hair');
     expect(prompt).not.toMatch(/glows|barrier/i);
+  });
+
+  it('cabelo que a IA deixou em branco é decidido uma vez, e quem está longe só é citado', async () => {
+    const t = setup();
+    const { llm, asked, seen } = reader({ ...tavern, seen: [tavern.seen[0], { name: 'Aldric', does: 'absent' }] }, [{ ...LOOK, hairColor: '', hairStyle: '' }, { ...LOOK, age: 'elderly' }]);
+    const { prompt } = await buildScenePrompt(t.db, t.camp.id, 'Kael bate a caneca e lembra de Aldric.', llm);
+    expect(asked.some((a) => a.includes('left empty: hairColor, hairStyle'))).toBe(true);
+    expect(prompt).toContain('young man, short bright red hair');
+    expect(seen[0]).toMatch(/NAMED: Kael, Aldric/);
+    expect(prompt).not.toMatch(/beard|absent/);
   });
 
   it('o enquadramento comporta quem está na cena, e a mesma pessoa não é descrita como duas', async () => {

@@ -131,7 +131,7 @@ export interface InternalAIConfig {
   liveText: boolean;
 }
 
-const VISUAL_CANON_VERSION = 3;
+const VISUAL_CANON_VERSION = 4;
 
 export interface VisualCanon {
   characters: Record<string, { source: string; look: string }>;

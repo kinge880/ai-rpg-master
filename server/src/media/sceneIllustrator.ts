@@ -4,7 +4,7 @@ import type { GameDatabase, VisualCanon } from '../db/database.js';
 import { normalizeText } from '../engine/transactions.js';
 import { readWhereabouts } from '../world/whereabouts.js';
 import type { ImageGenerator, SceneReference } from './imageGenerator.js';
-import { briefLook, describeLook, fallbackTranslatePortraitPrompt, type PortraitPromptInput } from './portraitPrompt.js';
+import { briefLook, describeLook, describePlace, fallbackTranslatePortraitPrompt, type PortraitPromptInput } from './portraitPrompt.js';
 import { resolveVisualStyle } from './visualStyle.js';
 
 /** Com mais gente que isto, o modelo mistura um com o outro. */
@@ -42,7 +42,7 @@ interface SceneReading {
   shots: string[];
   seen: Seen[];
   event: string;
-  placeLook: string;
+  light: string;
 }
 
 export interface ScenePrompt {
@@ -76,7 +76,7 @@ function parseReading(raw: string): SceneReading | undefined {
       .filter((p) => p.name);
     const event = text(data.event, 160).replace(/[.\s]+$/, '');
     if (!event && !seen.some((p) => p.does)) return undefined;
-    return { shots: (Array.isArray(data.shots) ? data.shots : [data.shots]).filter(isShot), seen, event, placeLook: text(data.placeLook, 160) };
+    return { shots: (Array.isArray(data.shots) ? data.shots : [data.shots]).filter(isShot), seen, event, light: text(data.light, 80).replace(/[.\s]+$/, '') };
   } catch {
     return undefined;
   }
@@ -89,15 +89,16 @@ function remember(known: Record<string, string>, fresh: Record<string, string>):
 
 const SYSTEM = `You are the art director of an RPG. The text is in Portuguese. Choose ONE instant a camera could capture and describe it in ENGLISH.
 Return ONLY JSON:
-{"event":"the strongest physical event of the text and where it happens, max 16 words","seen":[{"name":"exact name","does":"10 to 20 words, starting with an action verb: what the body does in that event, which hand or foot, what is held, toward what"}],"shots":["best shot","second best"],"placeLook":"only for NEEDS LOOK: indoors or outdoors, kind of place, materials, light; max 14 words"}
+{"event":"the strongest physical event of the text and where it happens, max 16 words","seen":[{"name":"exact name","does":"10 to 20 words, starting with an action verb: what the body does in that event, which hand or foot, what is held, toward what"}],"shots":["best shot","second best"],"light":"where the light comes from and how dark it is, as the text tells; max 8 words"}
 Shots: ${Object.keys(SHOTS).join(', ')}.
 Players wait for this answer: compact JSON, no extra text.
 RULES:
 - "event": an attack, a spell, a fall, a thing that breaks or moves. Without one, the body language: leaning, recoiling, reaching out, looking over the shoulder.
 - Show what the text says and nothing it does not say. What the text says did not happen stays undone in the image: a thing that held is drawn intact.
 - Magic and energy are what the eye sees: color, shape, and the path from where it starts to where it hits. Say what a thing is made of when it is not solid matter: a shield of light is a dome of light, never a shield.
+- "light" follows the text and the place: underground or at night it is dark, except around a flame or a glow.
 - Only what can be seen. Leave out sounds, smells, cold, thoughts, and words such as "waits", "feels", "refuses", "answers".
-- "seen": everyone in the event, the one who acts first, then the others, each with an own movement and place in the scene. Only people and creatures of the text, never objects or spells. Everyone in MUST BE SEEN has an entry.
+- "seen": everyone in the event, the one who acts first, then the others, each with an own movement and place in the scene. Only people and creatures of the text, never objects or spells. Every name in NAMED has an entry; when the text only talks about someone who is not there, or the name is not a person or creature, "does" is "absent".
 - An object is called by what it is, in English, never by its Portuguese name. Equipment marked as equipped is in the hands when the action uses it; what hangs from a belt stays there.
 - A dead, unconscious or wounded character must be shown that way.`;
 
@@ -170,6 +171,14 @@ export async function buildScenePrompt(
   /** Quem está ali e o texto cita não pode faltar na imagem, mesmo que a IA esqueça. */
   const cited = [...heroes.map((c) => c.name), ...around].filter((n) => cites(narration, n));
 
+  const told = db.listStoryEvents(campaignId, 40).filter((e) => e.type === 'narration' && e.visibility === 'public' && !narration.includes(e.content)).map((e) => e.content);
+  const before = told.slice(-4).join(' ');
+  /** Nomes próprios no meio das frases que nenhum registro conhece ainda: a IA decide se é gente e se está ali. */
+  const unknown = [...new Set([...narration.matchAll(/(?<=[\p{Ll},;] )\p{Lu}\p{Ll}{2,}(?:[ -]\p{Lu}\p{Ll}{2,})*/gu)].map((m) => m[0]))]
+    .filter((n) => ![...party.map((c) => c.name), ...around, ...Object.keys(where.away), where.place].some((k) => ` ${normalizeText(k)} `.includes(` ${normalizeText(n)} `)))
+    .slice(0, MAX_VISIBLE);
+  const listed = [...cited, ...unknown];
+
   const read = async (): Promise<SceneReading | undefined> => {
     if (!llm) return undefined;
     const roster = heroes.map((c) => {
@@ -191,13 +200,14 @@ export async function buildScenePrompt(
             role: 'user',
             content: [
               `Theme: ${camp?.theme ?? ''}`,
-              `Place: ${where.place}: ${placeKnown ?? 'NEEDS LOOK'}`,
+              `Place: ${where.place}: ${placeKnown ?? ''}`,
+              ...(before ? [`Before this scene, only for context:\n${before.slice(-500)}`] : []),
               ...(camp?.contentLimits ? [`NEVER depict: ${camp.contentLimits}`] : []),
               `Player characters:\n${roster.join('\n') || '(none)'}`,
               ...(folk.length ? [`People near them:\n${folk.join('\n')}`] : []),
               ...(Object.keys(where.away).length ? [`In another place, not visible: ${Object.keys(where.away).join(', ')}`] : []),
               `What happens:\n${narration.slice(-2500)}`,
-              ...(cited.length ? [`MUST BE SEEN: ${cited.join(', ')}`] : []),
+              ...(listed.length ? [`NAMED: ${listed.join(', ')}`] : []),
               'JSON only, every value in ENGLISH, names as they are.',
             ].join('\n'),
           },
@@ -222,10 +232,13 @@ export async function buildScenePrompt(
     const look = await ask({ name, archetype: npc?.role, context: text([npc?.publicSummary, narration.slice(-900)].filter(Boolean).join(' '), 1200) });
     return [name, look || (npc ? undefined : look)];
   };
-  const [reading, described, near] = await Promise.all([read(), Promise.all(heroes.map(describe)).then((l) => new Map(l)), Promise.all(around.map(meet))]);
+  const [reading, placeLook, described, near] = await Promise.all([
+    read(),
+    placeKnown ?? (llm && where.place ? describePlace(where.place, `${before} ${narration}`.slice(-2000), camp?.theme ?? '', llm).catch(() => undefined) : undefined),
+    Promise.all(heroes.map(describe)).then((l) => new Map(l)), Promise.all(around.map(meet))]);
 
   const named: Seen[] = [...(reading?.seen ?? []), ...cited.map((name) => ({ name, does: '' }))].filter(
-    (p, i, all) => !isAway(p.name) && all.findIndex((x) => same(x.name, p.name)) === i
+    (p, i, all) => !isAway(p.name) && !/^absent\b/i.test(p.does) && all.findIndex((x) => same(x.name, p.name)) === i
   );
   const strangers = named.filter((p) => !hero(p.name) && !near.some(([n]) => same(n, p.name))).slice(0, MAX_VISIBLE);
   const others = Object.fromEntries([...near, ...(await Promise.all(strangers.map((p) => meet(p.name))))].filter((x): x is [string, string] => x[1] !== undefined));
@@ -244,7 +257,6 @@ export async function buildScenePrompt(
     return { ...p, look, tag, state: c ? visibleCondition(c) : '' };
   });
   const plain = (s: string) => withoutNames(s, tags).replace(/[.\s]+$/, '');
-  const placeLook = placeKnown ?? reading?.placeLook ?? '';
 
   if (reading) {
     // Relido agora: outra cena pode ter registrado algo enquanto a IA respondia.
@@ -258,7 +270,7 @@ export async function buildScenePrompt(
     });
   }
 
-  const told = reading ? '' : plain(text(narration.slice(-350), 350));
+  const fallback = reading ? '' : plain(text(narration.slice(-350), 350));
   /** "her shield breaks" vira "the young elf woman's shield breaks". */
   const acts = (subject: string, does: string) => {
     const said = plain(does.replace(/^(?:he|she|they|it)\s+/i, ''));
@@ -269,12 +281,13 @@ export async function buildScenePrompt(
   /** A mesma pessoa chamada duas vezes pela descrição vira duas pessoas no desenho. */
   const again = shown.find((p) => p.does && happens.toLowerCase().startsWith(p.tag));
   const event = again ? `${/\b(?:woman|girl)\b/.test(again.tag) ? 'she' : /\b(?:man|boy)\b/.test(again.tag) ? 'he' : 'it'}${happens.slice(again.tag.length)}`.replace(/^she's/, 'her').replace(/^he's/, 'his').replace(/^it's/, 'its') : happens;
-  const setting = placeLook ? `Setting: ${placeLook}` : '';
+  const place = [placeLook, reading?.light].filter(Boolean).join(', ');
+  const setting = place ? `Setting: ${place}` : '';
   const join = (parts: string[]) => parts.filter(Boolean).map(capital).join('. ');
   return {
     prompt: join([
       SHOTS[shot].says,
-      told,
+      fallback,
       ...shown.map((p) => acts(p.tag, p.does)),
       event,
       ...shown.filter((p) => p.look).map((p) => [`${p.tag}: ${p.look.replace(';', ',')}`, p.state].filter(Boolean).join(', ')),
@@ -282,10 +295,10 @@ export async function buildScenePrompt(
     ]).slice(0, 1800),
     brief: join([
       SHOTS[shot].says,
-      told,
+      fallback,
       ...shown.slice(0, 2).map((p) => [p.look ? briefLook(p.look) : p.tag, p.state, plain(p.does.replace(/^(?:he|she|they|it)\s+/i, ''))].filter(Boolean).join(', ')),
       event,
-      placeLook,
+      place,
     ]).slice(0, 700),
     references,
   };

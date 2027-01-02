@@ -1,4 +1,4 @@
-import type { Character, Effect, NPCEntity, WorldFact, WorldFactKind } from '@rpg/shared';
+import type { Character, Effect, GameEvent, NPCEntity, WorldFact, WorldFactKind } from '@rpg/shared';
 import { WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { WorldManager } from '../world/worldManager.js';
@@ -329,8 +329,22 @@ export function parseLedgerResponse(res: AIGenerateResult): NarratedChange[] | u
  */
 export function registeredSinceLastScene(db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] {
   const events = db.listStoryEvents(campaignId, 200);
-  const last = events.map((e) => e.type === 'narration' || (Boolean(playerId) && e.targetPlayerId === playerId && e.metadata?.deliveryChannel === 'player_private')).lastIndexOf(true);
-  return events.slice(last + 1).flatMap((e) => {
+  return registeredIn(events.slice(scenesIn(events, playerId).at(-1)! + 1), playerId);
+}
+
+/** O que a cena anterior registrou: entre a penúltima narração e a última, e o acerto que veio logo depois dela. */
+export function lossesInLastScene(db: GameDatabase, campaignId: string, playerId?: string): ToolExecutionRecord[] {
+  const events = db.listStoryEvents(campaignId, 200);
+  return registeredIn(events.slice((scenesIn(events, playerId).at(-2) ?? -1) + 1), playerId);
+}
+
+const scenesIn = (events: GameEvent[], playerId?: string): number[] => [
+  -1,
+  ...events.flatMap((e, i) => (e.type === 'narration' || (Boolean(playerId) && e.targetPlayerId === playerId && e.metadata?.deliveryChannel === 'player_private') ? [i] : [])),
+];
+
+function registeredIn(events: GameEvent[], playerId?: string): ToolExecutionRecord[] {
+  return events.flatMap((e) => {
     const done = e.metadata?.registered as { toolName: string; args: Record<string, unknown>; missed?: boolean } | undefined;
     if (!done || (e.visibility !== 'public' && e.targetPlayerId !== playerId)) return [];
     return [{ toolName: done.toolName, args: done.args, authorized: true, executed: true, committed: true, output: `${e.content}${done.missed ? ' ERROU.' : ''}` }];

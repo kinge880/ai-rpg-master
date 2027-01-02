@@ -44,9 +44,9 @@ export interface Leak {
 }
 
 /**
- * Trechos que contam um segredo ainda não liberado. `known` é o que já é público ou o que o Mestre decidiu revelar agora.
+ * Trechos que contam um segredo ainda não liberado. `hot`: segredos já contados em outra parte do mesmo texto. `known` é o que já é público ou o que o Mestre decidiu revelar agora.
  */
-export function findLeaks(text: string, secrets: Secret[], known: string[] = []): Leak[] {
+export function findLeaks(text: string, secrets: Secret[], known: string[] = [], hot: Secret[] = []): Leak[] {
   const parts = sentences(text);
   const stems = parts.map(contentStems);
   const public_ = known.flatMap(sentences).map(contentStems);
@@ -54,8 +54,12 @@ export function findLeaks(text: string, secrets: Secret[], known: string[] = [])
   for (const secret of secrets) {
     const idea = contentStems(secret.text);
     if (public_.some((k) => tells(k, idea))) continue;
+    const told = stems.map((said) => tells(said, idea));
+    if (!told.includes(true) && !hot.includes(secret)) continue;
+    // Quem já contou o segredo costuma voltar a ele em pedaços: aí bastam duas ideias que a mesa nunca ouviu.
+    const fresh = [...idea].filter((w) => !public_.some((k) => k.has(w)));
     parts.forEach((sentence, i) => {
-      if (tells(stems[i], idea)) leaks.push({ secret, sentence });
+      if (told[i] || fresh.filter((w) => stems[i].has(w)).length >= 2) leaks.push({ secret, sentence });
     });
   }
   return leaks;

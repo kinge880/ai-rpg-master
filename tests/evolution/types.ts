@@ -22,6 +22,9 @@ export interface TurnResult {
   /** Registro do servidor, quando a versão testada tem um. */
   outcome?: string;
   violations?: string[];
+  /** Segredos que o Mestre liberou, e o último texto que a mesa leu ao vivo. */
+  reveals?: string[];
+  shown?: string;
   sheet: Record<string, { hp: number; gold: number; items: string[]; conditions: string[] }>;
   combat: boolean;
   pendingRolls: number;

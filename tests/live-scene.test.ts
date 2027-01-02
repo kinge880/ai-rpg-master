@@ -66,7 +66,7 @@ function table(write: Writer, provider = 'teste') {
 it('a cena aparece frase por frase, nunca pela metade, e termina no texto final', async () => {
   const t = table(typed(SCENE));
   const { narrationEvent } = await t.act();
-  expect(t.drafts.map((d) => d.text)).toEqual(['A porta cede com um gemido longo.', 'A porta cede com um gemido longo. Lá dentro, algo se arrasta no escuro.']);
+  expect(t.drafts.map((d) => d.text)).toEqual(['A porta cede com um gemido longo.', 'A porta cede com um gemido longo. Lá dentro, algo se arrasta no escuro.', SCENE]);
   expect(narrationEvent!.content).toBe(SCENE);
   expect(db.listTurnTraces(t.id)[0].firstTextMs).toBeGreaterThanOrEqual(0);
 });

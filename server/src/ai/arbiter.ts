@@ -21,7 +21,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
           // As letras mantêm a ordem do raciocínio em modelos que devolvem os campos em ordem alfabética.
           properties: {
             a_character: { type: 'string', description: 'Quem age.' },
-            b_kind: { type: 'string', enum: ['faz', 'ataca', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: o corpo age de fato, agora. ataca: golpeia, atira ou agarra outra pessoa ou criatura, agora, para ferir ou dominar. pergunta e pensa: nada acontece ainda.' },
+            b_kind: { type: 'string', enum: ['faz', 'ataca', 'procura', 'so_fala', 'pergunta', 'pensa', 'ameaca', 'desiste'], description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia, atira ou agarra outra pessoa ou criatura, agora, para ferir ou dominar. procura: examina, lê, segue, escuta ou revista para descobrir algo. pergunta e pensa: nada acontece ainda.' },
             c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 12 palavras.' },
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
             e_fall_meters: { type: 'number', description: 'Metros de queda livre. 0 se não há, ou se corda, água ou magia segura.' },
@@ -83,7 +83,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   const named = (v: unknown) => (/\p{L}{3,}/u.test(str(v)) && !/^(?:nenhum|ningu|none|n\/a|vazio|nada)/i.test(str(v)) ? str(v) : undefined);
   return raw.flatMap((r: Record<string, unknown>): Ruling[] => {
-    if (!r || typeof r !== 'object' || (r.b_kind !== 'faz' && r.b_kind !== 'ataca')) return [];
+    if (!r || typeof r !== 'object' || !['faz', 'ataca', 'procura'].includes(String(r.b_kind))) return [];
     const found = findByName(characters, str(r.a_character));
     if (found.status !== 'found') return [];
     const mine = actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' ');
@@ -92,18 +92,30 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const item = findByName(found.entry.inventory, str(r.g_item_lost));
     const said = contentStems(mine);
     const fall = num(r.e_fall_meters);
+    // O ferimento de um golpe é de quem o leva, e a arma usada não se perde. Quem só examina também não gasta nada.
+    const costs = r.b_kind !== 'ataca';
+    const spends = r.b_kind === 'faz';
     return [{
       character: found.entry.name,
-      harm: (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
-      fallMeters: fall >= 3 ? Math.min(60, fall) : undefined,
-      goldSpent: Math.max(0, Math.round(num(r.f_gold_spent))),
+      harm: !costs ? undefined : (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
+      fallMeters: costs && fall >= 3 ? Math.min(60, fall) : undefined,
+      goldSpent: spends ? Math.max(0, Math.round(num(r.f_gold_spent))) : 0,
       // Ninguém perde um item de que não falou.
-      itemLost: item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
+      itemLost: spends && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
       opposed: named(r.h_opposed),
       attacks: r.b_kind === 'ataca' ? named(r.h_opposed) ?? 'quem está na frente' : undefined,
       attribute: str(r.i_attribute) || undefined,
       dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),
     }];
+  });
+}
+
+/** Quem nesta rodada tentou descobrir alguma coisa. */
+export function parseSeekers(res: AIGenerateResult, characters: Character[]): string[] {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  return (Array.isArray(raw) ? raw : []).flatMap((r: Record<string, unknown>) => {
+    const found = r && (r.b_kind === 'procura' || r.b_kind === 'pergunta') ? findByName(characters, String(r.a_character ?? '')) : undefined;
+    return found?.status === 'found' ? [found.entry.name] : [];
   });
 }
 

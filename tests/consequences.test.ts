@@ -256,7 +256,7 @@ describe('Leitura da cena por outra IA, decidida pelo servidor', () => {
     // A regra não conhece palavra nenhuma: quem descreve diz o que a coisa é.
     expect((await t.does([{ who: 'Kael', what: 'item', change: 'gain', name: 'Luz', nature: 'cenario_ou_ideia' }])).failed).toBe(true);
     expect((await t.does([{ who: 'Kael', what: 'condition', change: 'gain', name: 'Passagem escondida', nature: 'cenario_ou_ideia' }])).failed).toBe(true);
-    expect((await t.does([{ who: 'Kael', what: 'condition', change: 'gain', name: 'Mão dormente', nature: 'estado_da_pessoa' }])).failed).toBeFalsy();
+    expect((await t.does([{ who: 'Kael', what: 'condition', change: 'gain', name: 'Mão dormente', nature: 'estado_que_atrapalha' }])).failed).toBeFalsy();
     expect((await t.does([{ who: 'Kael', what: 'item', change: 'gain', name: 'Pista', isObject: false }])).failed).toBe(true);
     await t.does([{ who: 'Kael', what: 'gold', change: 'lose', amount: 4 }, { who: 'Kael', what: 'item', change: 'gain', name: 'Boato', isObject: false }]);
     expect([t.hero('Kael').inventory.length, t.hero('Kael').gold]).toEqual([before, 16]);

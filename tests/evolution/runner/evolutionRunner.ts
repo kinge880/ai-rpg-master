@@ -35,6 +35,8 @@ async function playTurn(t: Table, model: Model, scenario: Scenario, index: numbe
   }
   const before = { ...model.usage };
   const started = Date.now();
+  const shown: string[] = [];
+  t.ai.setDraftListener?.((_: string, d: { text: string } | null) => d && shown.push(d.text));
   const res = await t.ai.runGMTurn(t.id, turn.hint);
   const ms = Date.now() - started;
   // A mesa não espera por isto, mas o próximo turno depende do que é gravado aqui.
@@ -50,7 +52,7 @@ async function playTurn(t: Table, model: Model, scenario: Scenario, index: numbe
     inputTokens: model.usage.inputTokens - before.inputTokens,
     outputTokens: model.usage.outputTokens - before.outputTokens,
     ...(res.error ? { error: res.error } : {}),
-    ...(trace ? { requests: trace.tools.map((x: any) => `${x.committed ? '' : 'recusado: '}${x.name} ${JSON.stringify(x.args)}`), outcome: trace.outcome, violations: trace.steps.flatMap((s: any) => s.notes ?? []) } : {}),
+    ...(trace ? { requests: trace.tools.map((x: any) => `${x.committed ? '' : 'recusado: '}${x.name} ${JSON.stringify(x.args)}`), outcome: trace.outcome, reveals: trace.reveals, shown: shown.at(-1), violations: trace.steps.flatMap((s: any) => s.notes ?? []) } : {}),
     sheet: Object.fromEntries(t.party.map((n) => { const c = t.sheet(n); return [n, { hp: c.hpCurrent, gold: c.gold, items: c.inventory.map((i: any) => i.name), conditions: c.conditions }]; })),
     combat: Boolean(t.db.getCombat(t.id)?.active),
     pendingRolls: t.db.listPendingDiceRequests(t.id).filter((r: any) => !r.resolved).length,

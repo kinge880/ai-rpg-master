@@ -1,5 +1,6 @@
 import type { MapNode, StoryTemplate } from '@rpg/shared';
 import { NEW_ENTRIES } from './catalogNovas.js';
+import { CATALOG_ROLES } from './catalogRoles.js';
 
 const UPDATED = '2027-01-01T00:00:00.000Z';
 const SAFE_LIMITS = 'Sem conteúdo sexual explícito e sem violência contra crianças.';
@@ -550,6 +551,7 @@ const ENTRIES: CatalogEntry[] = [
 
 export const STORY_CATALOG: StoryTemplate[] = [...ENTRIES, ...NEW_ENTRIES].map(({ places, ...entry }) => ({
   ...entry,
+  roles: CATALOG_ROLES[entry.id],
   source: 'catalogo',
   contentLimits: SAFE_LIMITS,
   updatedAt: UPDATED,

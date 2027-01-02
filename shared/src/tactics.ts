@@ -1,5 +1,5 @@
 import type { Ability, Character, InventoryItem, ItemUse, Scenery, TacticalTileType } from './types.js';
-import { EQUIPMENT_CATALOG } from './rules-data.js';
+import { ARCHETYPES, EQUIPMENT_CATALOG, LEVEL_ABILITIES } from './rules-data.js';
 
 /** Regras de movimento e alcance usadas pelo servidor, que decide, e pela tela, que mostra antes de tocar. */
 const METERS_PER_SQUARE = 1.5;
@@ -49,9 +49,12 @@ export function weaponReach(weapon?: Pick<InventoryItem, 'name' | 'range'>): num
 
 /** Casas por turno (mundo/regras 02 e 07): 9 m, ou menos com armadura pesada; anões andam 6 m. */
 export function characterSpeed(c: Pick<Character, 'race' | 'inventory'>): number {
-  const worn = c.inventory.filter((i) => i.type === 'armor' && i.equipped).map((i) => plain(i.name));
+  const armor = c.inventory.filter((i) => i.type === 'armor' && i.equipped);
+  // O nome só decide em armaduras que não dizem a própria velocidade.
+  const worn = armor.filter((i) => !i.speed).map((i) => plain(i.name));
+  const slowest = Math.min(6, ...armor.map((i) => i.speed ?? 6));
   if (worn.some((n) => /armadura de (talas|batalha)|escudo de corpo/.test(n))) return 3;
-  if (worn.some((n) => /armadura de (aneis|aco)/.test(n)) || /\ban(a|ao|oes)\b/.test(plain(c.race))) return 4;
+  if (worn.some((n) => /armadura de (aneis|aco)/.test(n)) || slowest <= 4 || /\ban(a|ao|oes)\b/.test(plain(c.race))) return 4;
   return 6;
 }
 export const ENEMY_SPEED = 6;
@@ -90,7 +93,9 @@ const EFFECTS: Record<string, AbilityEffect> = {
   'Olhar da Alma': { kind: 'expose', reach: 12, penalty: 3, rounds: '2', quick: true, note: 'Alvo com defesa -3' },
   'Áurea de Defesa': { kind: 'guard', reach: 6, fortitude: 5, reflexos: 5, vontade: 5, rounds: '1d6', note: '+5 em toda defesa' },
 };
-export const abilityEffect = (a: Pick<Ability, 'name'>): AbilityEffect | undefined => EFFECTS[a.name];
+/** Cada história dá outro nome à mesma habilidade: quem diz o que ela faz é o id. */
+const BOOK_NAME = new Map([...ARCHETYPES.flatMap((a) => a.abilities), ...Object.values(LEVEL_ABILITIES).flat()].map((a) => [a.id, a.name]));
+export const abilityEffect = (a: Pick<Ability, 'name'> & { id?: string }): AbilityEffect | undefined => EFFECTS[BOOK_NAME.get(a.id ?? '') ?? a.name];
 
 /** Magia de dano alcança 9 m; golpe físico usa o alcance da arma empunhada. */
 export function abilityReach(ability: Ability, weapon?: Pick<InventoryItem, 'name' | 'range'>): number {

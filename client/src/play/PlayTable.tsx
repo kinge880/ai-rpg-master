@@ -381,6 +381,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                   onDrop={actions.dropItem}
                   onRaise={actions.raiseAttribute}
                   onLearn={actions.learnAbility}
+                  roles={state.campaign.roles}
                 />
                 {(party.length > 0 || solo) && (
                   <section>

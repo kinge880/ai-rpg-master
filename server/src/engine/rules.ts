@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { AttributeKey, Character, CombatStance, Defenses, Intensity, InventoryItem, NPCAttitude } from '@rpg/shared';
+import { archetypesFor, type StoryRoles } from '@rpg/shared';
 import { rollDiceExpression } from './dice.js';
 import {
-  ARCHETYPES,
   ATTRIBUTE_KEYS,
   ATTR_SCORE_MAX,
   ATTR_SCORE_MIN,
@@ -119,8 +119,11 @@ export function createCharacterFromInput(params: {
   attributeScores?: Record<AttributeKey, number>;
   attributes?: Record<AttributeKey, number>;
   proficientSkills?: string[];
+  /** Nomes das classes na história da mesa. */
+  roles?: StoryRoles;
 }): Character {
-  const archetype = ARCHETYPES.find((a) => a.id === params.archetypeId) ?? ARCHETYPES[0];
+  const archetypes = archetypesFor(params.roles);
+  const archetype = archetypes.find((a) => a.id === params.archetypeId) ?? archetypes[0];
 
   let scores: Record<AttributeKey, number> = { ...archetype.suggestedScores };
   if (params.attributeScores) {

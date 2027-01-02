@@ -17,6 +17,7 @@ import { cameFromOutside, OutsideAccess } from './net/outsideAccess.js';
 import { createLocalHttps } from './net/localHttps.js';
 import { getLanIp, registerApiRoutes } from './routes/api.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { dressWaitingTables } from './library/startStory.js';
 import { StoryStore } from './library/storyStore.js';
 import { ImageGenerator } from './media/imageGenerator.js';
 import { voiceNarration } from '@rpg/shared';
@@ -105,6 +106,7 @@ export async function createAppServer(options?: {
   const library = new StoryStore(
     db.dbPath === ':memory:' ? undefined : path.join(path.dirname(db.dbPath), 'biblioteca.json')
   );
+  dressWaitingTables(db, library);
   registerLibraryRoutes(fastify, { db, store: library, rooms, ai, imageGen });
 
   await fastify.register(fastifyStatic, {

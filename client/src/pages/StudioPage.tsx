@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ImagePlus, Plus, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
-  ARCHETYPES, COVER_SCENES, STORY_GENRES, STORY_LENGTHS, VISUAL_STYLES,
+  ARCHETYPES, archetypesFor, readRoles, COVER_SCENES, STORY_GENRES, STORY_LENGTHS, VISUAL_STYLES,
   type CoverScene, type StoryHero, type StoryNpc, type StoryTemplate,
 } from '@rpg/shared';
 import { api, ApiError, asHost, errorText, hostFetch, storage } from '../lib/api';
@@ -62,6 +62,7 @@ const tidy = (d: Draft): Draft => ({
   tags: words(d.tags),
   objectives: words(d.objectives),
   suggestedActions: words(d.suggestedActions),
+  roles: readRoles(d.roles),
 });
 
 /** Só aceita campos conhecidos e do tipo certo; o servidor confere de novo ao salvar. */
@@ -69,7 +70,7 @@ const importStory = (raw: unknown): Draft => {
   const source = raw as Record<string, unknown> | null;
   if (!source || typeof source.title !== 'string' || typeof source.premise !== 'string') throw new Error('formato');
   const known = Object.entries({ ...EMPTY, visualStyle: '' }).filter(([k, v]) => typeof source[k] === typeof v && Array.isArray(source[k]) === Array.isArray(v));
-  return tidy({ ...EMPTY, ...Object.fromEntries(known.map(([k]) => [k, source[k]])) });
+  return tidy({ ...EMPTY, ...Object.fromEntries(known.map(([k]) => [k, source[k]])), roles: readRoles(source.roles) });
 };
 
 const DRAFT_NOTE = 'Aventura importada. Confira os segredos e a primeira cena antes de salvar.';
@@ -193,7 +194,8 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setDraft((prev) => {
-      const next = { ...prev, [key]: value };
+      // As classes foram nomeadas para outro mundo: ao salvar, o servidor pede novas.
+      const next = { ...prev, [key]: value, ...(['genre', 'tone', 'premise'].includes(key) ? { roles: undefined } : {}) };
       if (!storyId) storage.write(DRAFT_KEY, JSON.stringify(next));
       return next;
     });
@@ -294,7 +296,7 @@ const Editor: React.FC<{ initial: Draft; storyId?: string; note?: string; onDisc
             <div className="grid gap-4 sm:grid-cols-3">
               <Field id={`hero-name-${i}`} label="Nome"><input id={`hero-name-${i}`} value={h.name} onChange={(e) => patchHero(i, { name: e.target.value })} className="field" /></Field>
               <Field id={`hero-race-${i}`} label="Povo"><input id={`hero-race-${i}`} value={h.race} onChange={(e) => patchHero(i, { race: e.target.value })} className="field" /></Field>
-              <Field id={`hero-arch-${i}`} label="Arquétipo"><select id={`hero-arch-${i}`} value={h.archetypeId} onChange={(e) => patchHero(i, { archetypeId: e.target.value })} className="field">{ARCHETYPES.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+              <Field id={`hero-arch-${i}`} label="Arquétipo"><select id={`hero-arch-${i}`} value={h.archetypeId} onChange={(e) => patchHero(i, { archetypeId: e.target.value })} className="field">{archetypesFor(draft.roles).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
             </div>
             <Field id={`hero-hook-${i}`} label="Em uma frase"><input id={`hero-hook-${i}`} value={h.hook} onChange={(e) => patchHero(i, { hook: e.target.value })} className="field" /></Field>
             <Field id={`hero-look-${i}`} label="Aparência"><input id={`hero-look-${i}`} value={h.appearance} onChange={(e) => patchHero(i, { appearance: e.target.value })} className="field" /></Field>

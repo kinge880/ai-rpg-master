@@ -26,11 +26,12 @@ export function unheardNames(db: GameDatabase, campaignId: string, spoken: strin
 }
 
 /** O objeto de que o jogador fala como seu não está com ninguém do grupo, e a história nunca o mostrou. */
-export function neverSeen(db: GameDatabase, campaignId: string, thing: string): boolean {
+export function neverSeen(db: GameDatabase, campaignId: string, thing: string, /** As palavras contam juntas: moedas de prata não provam um anel de prata. */ whole = false): boolean {
   const roots = [...contentStems(thing)];
   if (roots.length === 0) return false;
   const world = [db.listCharacters(campaignId), db.listNPCs(campaignId), db.getWorldFacts(campaignId), db.getQuests(campaignId), db.getCampaignSecrets(campaignId)];
   const heard = hearing(db, campaignId, world);
+  if (whole) return !heard(roots.map((root) => `${root}*`).join(' '), (words) => roots.every((root) => words.some((w) => stem(w) === root)));
   return !roots.some((root) => heard(`${root}*`, (words) => words.some((w) => stem(w) === root)));
 }
 

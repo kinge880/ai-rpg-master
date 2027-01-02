@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Character, CombatState, DieType, ExplorationRoundState, Player, TacticalMapView } from '@rpg/shared';
+import { heroDecidedFor, notYours } from '@rpg/shared';
 import { Dices, EyeOff, Hourglass, SendHorizontal, SkipForward, Swords, X } from 'lucide-react';
 import { VoiceMicButton } from '../components/VoiceMicButton';
 import { ActionCards } from './ActionCards';
@@ -24,6 +25,7 @@ interface ComposerProps {
   onAsk: (text: string) => Promise<{ answer?: string; error?: string }>;
   /** Modo história: quem joga também escreve a história. */
   canTell?: boolean;
+  heroes: Array<{ name: string; playerId?: string }>;
   /** Só existe com mais gente na mesa. */
   onTalk?: (text: string) => void;
   /** Colegas que ainda vão rolar um dado desta cena. */
@@ -47,6 +49,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
   const { draft, onDraft, onSend, onFreeRoll, onAsk, onTalk, awaitedDice, gmTyping, combat, tacticalMap, round, players, myPlayerId } = props;
   const [mode, setMode] = useState<Mode>('fazer');
   const [asked, setAsked] = useState<{ question: string; answer?: string; error?: string }>();
+  const [refused, setRefused] = useState<string>();
   const [diceOpen, setDiceOpen] = useState(false);
   const [secret, setSecret] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -79,6 +82,10 @@ export const Composer: React.FC<ComposerProps> = (props) => {
   const submit = async (text: string, as: Mode = mode) => {
     const clean = text.trim();
     if (!clean || lockedIn(as)) return;
+    const other = as === 'contar' ? heroDecidedFor(clean, props.heroes, myPlayerId) : undefined;
+    // O texto fica na caixa, para a pessoa só trocar o trecho.
+    setRefused(other && notYours(other));
+    if (other) return;
     setDiceOpen(false);
     onDraft('');
     if (as === 'perguntar') {
@@ -96,7 +103,7 @@ export const Composer: React.FC<ComposerProps> = (props) => {
     setMode('fazer');
   };
 
-  const status = props.disabled
+  const status = refused && mode === 'contar' && !props.disabled && !gmTyping ? refused : props.disabled
     ? props.disabledReason
     : gmTyping
       ? undefined

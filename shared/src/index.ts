@@ -6,3 +6,4 @@ export * from './tactics.js';
 export * from './roles.js';
 export * from './ambience.js';
 export * from './models.js';
+export * from './telling.js';

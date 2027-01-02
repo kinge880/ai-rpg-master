@@ -166,6 +166,8 @@ export interface SceneBrief {
   newPlace?: string;
   /** Resposta do Mestre sobre aonde cada um chegou. */
   goes?: Record<string, string>;
+  /** Quem estava no lugar quando a cena começou. */
+  hereBefore?: string[];
   /** Quem do mundo mudou de lugar. */
   moves?: Move[];
   /** O que o Mestre respondeu a quem perguntou sobre o passado. */
@@ -176,7 +178,7 @@ export interface SceneBrief {
 }
 
 /** O preço da escolha entra no roteiro como acontecimento: avisar o narrador não basta. */
-export function withPrices(brief: SceneBrief, outcomes: StoryOutcome[]): SceneBrief {
+export function withPrices(brief: SceneBrief, outcomes: Array<Pick<StoryOutcome, 'who' | 'price'>>): SceneBrief {
   const fresh = outcomes.filter((o) => o.price && !wasShown(o.price, brief.beats.map(contentStems)));
   return { ...brief, beats: [...brief.beats, ...fresh.map((o) => o.price!)], causes: [...(brief.causes ?? brief.beats.map(() => '')), ...fresh.map((o) => o.who)] };
 }
@@ -213,6 +215,7 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     place: text(args.a_place) || text(args.place) || undefined,
     newPlace: text(args.a_new_place) || undefined,
     goes: Object.fromEntries(Object.entries(args).filter(([k]) => k.startsWith('a_goes_')).map(([k, v]) => [k, text(v)])),
+    hereBefore: list(args.a_here_before).map(text).filter(Boolean),
     moves: objects(args.a_moves).map((m) => ({ name: text(m.name), does: text(m.does), proof: text(m.proof) })).filter((m) => m.name && m.does),
     answers: objects(args.a_answers).map((a) => ({ who: text(a.a_who), about: text(a.b_about), basis: text(a.c_basis), text: text(a.d_answer) })).filter((a) => a.who),
     ...(Array.isArray(args.a_apart) ? { apart: objects(args.a_apart).map((a) => ({ who: text(a.who), where: text(a.where) })).filter((a) => a.who && a.where) } : {}),

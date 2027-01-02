@@ -64,6 +64,8 @@ interface PlayTableProps {
   draft?: SceneDraft | null;
   lastRoll: DiceRollResult | null;
   errorMsg: string | null;
+  /** Texto recusado, que volta para a caixa. */
+  returned?: { text: string };
   actions: PlayActions;
   onLeave: () => void;
   /** Quem perdeu o personagem entra com outro. */
@@ -113,7 +115,7 @@ const Vital: React.FC<{ label: string; value: number; max: number; tone: string;
  * A mesa inteira em uma tela: a história fica sempre à vista. Ficha, mapa e códice abrem por cima
  * no celular e ao lado no computador; escolher algo neles devolve o jogador à história com o texto pronto.
  */
-export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, draft: sceneDraft, lastRoll, errorMsg, actions, onLeave, onNewHero }) => {
+export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connected, gmTyping: writing, draft: sceneDraft, lastRoll, errorMsg, returned, actions, onLeave, onNewHero }) => {
   const scene = useSyncedScene(live);
   useTableSound(scene.state, false, live.comfortPause);
   const state = scene.state ?? live;
@@ -127,6 +129,9 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
   const withDice = state.campaign.playMode !== 'story';
   const [panel, setPanel] = useState<Panel | null>(() => (isWide() ? 'ficha' : null));
   const [draft, setDraft] = useState('');
+  useEffect(() => {
+    if (returned) setDraft((now) => now || returned.text);
+  }, [returned]);
   const [shownRoll, setShownRoll] = useState<DiceRollResult | null>(null);
   // Enquanto o dado gira, a história não pode entregar o resultado: guarda o último evento de antes da rolagem.
   const [beforeRoll, setBeforeRoll] = useState<string>();
@@ -333,6 +338,7 @@ export const PlayTable: React.FC<PlayTableProps> = ({ state: live, cover, connec
                 onDraft={setDraft}
                 onSend={actions.sendAction}
                 onFreeRoll={withDice ? roll : undefined}
+                heroes={state.characters}
                 canTell={!withDice && state.campaign.phase === 'active'}
                 onAsk={actions.askMaster}
                 onTalk={state.players.length > 1 ? actions.tableTalk : undefined}

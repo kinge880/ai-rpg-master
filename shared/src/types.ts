@@ -199,10 +199,17 @@ export interface WorldFact {
   pinned?: boolean;
   /** O grupo corrigiu o texto. */
   edited?: boolean;
+  /** Quando deixou de valer. */
+  closedAt?: string;
+  /** O que uma tentativa custou no modo história. Vale até alguém resolver. */
+  price?: boolean;
   /** Só este jogador sabe. */
   playerId?: string;
   createdAt: string;
 }
+
+/** O nome do que foi guardado, como a mesa e o Mestre leem. */
+export const factLabel = (f: Pick<WorldFact, 'kind' | 'price'>): string => (f.price ? 'Preço' : WORLD_FACT_LABELS[f.kind]);
 
 export interface PublicNPC {
   id: string;
@@ -266,6 +273,12 @@ export interface StoryPath {
   /** Cenas jogadas fora de luta, e em qual delas o último passo foi dado. */
   scenes: number;
   lastStep: number;
+  /** Cenas seguidas em que o grupo cuidou de outra coisa. */
+  away?: number;
+  /** O mesmo número antes da última cena: a leitura dela parte daqui. */
+  awayBefore?: number;
+  /** O fio esquecido que o Mestre está vendo, e desde que cena. */
+  reminder?: { text: string; since: number };
   /** Cada fio solto e a última cena que tocou nele. */
   threads: Record<string, number>;
 }

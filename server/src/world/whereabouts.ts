@@ -74,44 +74,131 @@ export function placesKnown(w: Whereabouts, map: WorldMapState): string[] {
   return all.map(unlabeled).filter((p, i, list) => p && list.findIndex((x) => same(x, p)) === i).slice(0, 12);
 }
 
-/** Uma fala que cita outro lugar conhecido. O Mestre diz se a pessoa chegou lá antes de escrever a cena, e essa resposta vale para o texto e para o registro. */
+/** Uma fala que cita outro lugar conhecido, ou um dado que decidia uma chegada. O Mestre diz se a pessoa chegou antes de escrever a cena. */
 export interface Trip {
   key: string;
   who: string;
   said: string;
   options: string[];
+  /** O dado que segurava a chegada já saiu. */
+  rolled?: boolean;
 }
+const ARRIVES = 'chega';
+const LOOKS = 'so_olha_ou_cita';
 const STAYS = 'nao_foi';
 const BLOCKED = 'algo_impediu';
-export function tripsIn(w: Whereabouts, known: string[], speeches: Array<{ who: string; text: string }>): Trip[] {
-  const current = contentStems(w.place);
-  return speeches
+const ROLLS = 'depende_do_dado';
+/** O que o nome de um lugar tem de diferente do nome de outro. */
+const markOf = (place: string, from: string) => [...contentStems(place)].filter((x) => !contentStems(from).has(x));
+/** O texto fala deste lugar por algo que só ele tem no nome. */
+export const tells = (text: string, place: string, from: string) => markOf(place, from).some((x) => contentStems(text).has(x));
+
+export function tripsIn(w: Whereabouts, known: string[], speeches: Array<{ who: string; text: string }>, rolled: Array<{ who: string; text: string }> = []): Trip[] {
+  const own = contentStems(speeches.map((s) => s.who).join(' '));
+  const spoken = speeches
     .map(({ who, text }) => {
       const said = contentStems(text);
-      const own = contentStems(speeches.map((s) => s.who).join(' '));
-      return { who, said: text.replace(/\s+/g, ' ').trim().slice(0, 200), options: known.filter((p) => !same(p, w.place) && [...contentStems(p)].some((x) => said.has(x) && !current.has(x) && !own.has(x))) };
+      return { who, said: text.replace(/\s+/g, ' ').trim().slice(0, 200), options: known.filter((p) => !same(p, w.place) && markOf(p, w.place).some((x) => said.has(x) && !own.has(x))) };
     })
-    .filter((t) => t.options.length > 0)
-    .map((t, i) => ({ key: `a_goes_${i + 1}`, ...t }));
+    .filter((t) => t.options.length > 0);
+  const waited = w.heading && !same(w.heading, w.place) ? rolled.filter((r) => !spoken.some((t) => t.who === r.who)).map((r) => ({ who: r.who, said: r.text, options: [w.heading!], rolled: true })) : [];
+  return [...spoken, ...waited].map((t, i) => ({ key: `a_goes_${i + 1}`, ...t }));
 }
-export const tripFields = (trips: Trip[]): Record<string, unknown> =>
-  Object.fromEntries(
-    trips.map((t) => [
+/** Uma pergunta por pessoa, e quem estava com elas na partida: é o que decide quem fica. */
+export const tripFields = (trips: Trip[], from = '', people: string[] = []): Record<string, unknown> =>
+  Object.fromEntries([
+    ...trips.map((t): [string, unknown] => [
       t.key,
       {
         type: 'string',
-        enum: [...t.options, BLOCKED, STAYS],
-        description: `${t.who} disse: "${t.said}". Aonde ${t.who} chega nesta cena? O lugar, se a fala é ir ou voltar para lá: a cena inteira já se passa nele. ${BLOCKED}: beats mostra o obstáculo no caminho. ${STAYS}: só falou dele ou olhou para ele.`,
+        enum: [...t.options.map((p) => `${LOOKS}: ${p}`), ...t.options.map((p) => `${ARRIVES}: ${p}`), BLOCKED, ...(t.rolled ? [] : [ROLLS])],
+        description: t.rolled
+          ? `${t.who} ia para ${t.options[0]}, e o dado já saiu (${t.said}). Com o que o dado decidiu, chega?`
+          : `${t.who} disse: "${t.said}". ${ARRIVES}: a fala é ir ou voltar para lá, e a cena inteira já se passa nele. ${LOOKS}: anda por aqui, olha para ele ou só fala dele. ${BLOCKED}: beats mostra o obstáculo no caminho. ${ROLLS}: só quando o dado de a_rules é para conseguir chegar; dado para notar, achar ou convencer não segura a chegada.`,
       },
-    ])
-  );
-/** Aonde cada um chegou. Sem lugar: ficou, por vontade ou por um obstáculo. Quem o Mestre não respondeu não aparece. */
-export const readTrips = (trips: Trip[], goes: Record<string, string> = {}): Array<Trip & { to?: string }> =>
-  trips.flatMap((t) => {
+    ]),
+    ...(trips.length > 0 && people.length > 0 ? [['a_here_before', { type: 'array', items: { type: 'string', enum: people }, description: `Quem do mundo está em ${from} quando a cena começa, antes de alguém sair.` }] as [string, unknown]] : []),
+  ]);
+export type TripAnswer = Trip & { to?: string; rolls?: boolean };
+/** Aonde cada um chegou. Sem lugar: ficou, por vontade, por um obstáculo ou à espera de um dado. Quem o Mestre não respondeu não aparece. */
+export const readTrips = (trips: Trip[], goes: Record<string, string> = {}): TripAnswer[] =>
+  trips.flatMap((t): TripAnswer[] => {
     const said = goes[t.key];
-    const to = t.options.find((p) => said && same(p, said));
-    return to ? [{ ...t, to }] : said === STAYS || said === BLOCKED ? [t] : [];
+    if (!said) return [];
+    const to = t.options.find((p) => same(p, said) || same(`${ARRIVES}: ${p}`, said));
+    if (to) return [{ ...t, to }];
+    if (said === ROLLS) return [{ ...t, rolls: true }];
+    return said === STAYS || said === BLOCKED || said.startsWith(LOOKS) ? [t] : [];
   });
+
+/** O que o árbitro leu de cada fala. */
+export interface Step {
+  who: string;
+  goes?: boolean;
+  seeks?: boolean;
+  strikes?: boolean;
+  /** Faz alguma coisa com o corpo que não é ir a outro lugar, e o quê. */
+  acts?: string;
+}
+export interface Journey {
+  /** Onde o grupo está ao fim da cena. */
+  place: string;
+  /** Aonde um dado aberto ainda pode levar. */
+  heading?: string;
+  /** Quem chegou a outro lugar nesta cena. */
+  arrived: string[];
+  /** O Mestre levou a outro lugar quem não foi. */
+  misled: string[];
+}
+/**
+ * O único ponto que decide o destino e quando a chegada vale. A resposta do Mestre vem primeiro; o árbitro decide por quem ele
+ * não respondeu; e o lugar que a cena escolheu vale quando a fala não cita nenhum.
+ */
+export function journey(w: Whereabouts, scene: { /** O lugar que o Mestre escolheu. */ chosen: string; known: string[]; trips: Trip[]; answers: TripAnswer[]; steps: Step[]; speeches: Array<{ who: string; text: string }>; /** Dados ainda abertos. */ rolling: Array<{ who: string; reason: string }> }): Journey {
+  const { chosen, known, trips, answers, steps, speeches, rolling } = scene;
+  const stepOf = (who: string) => steps.find((x) => same(x.who, who));
+  const acting = speeches.length > 0;
+  const stay = { place: w.place, arrived: [], misled: [] };
+  // Duas leituras da mesma fala: se o corpo faz outra coisa, e ela não cita o lugar, a pessoa só falou dele.
+  const elsewhere = (t: TripAnswer) => { const acts = stepOf(t.who)?.acts; return Boolean(t.to && acts && contentStems(acts).size > 0 && !tells(acts, t.to, w.place)); };
+  const misled = answers.filter(elsewhere).map((t) => t.who);
+  // Esperava um dado que ninguém vai rolar: não havia o que pudesse dar errado, e a pessoa chega.
+  const settled = answers.map((t) => (t.rolls && rolling.length === 0 ? { ...t, to: t.options.find((p) => same(p, chosen)) ?? t.options[0] } : t));
+  const there = settled.filter((t) => t.to && !elsewhere(t));
+  if (there.length > 0 && there.every((t) => same(t.to!, there[0].to!))) {
+    const to = there[0].to!;
+    // Só o dado da própria travessia segura a chegada.
+    if (rolling.some((r) => there.some((t) => same(t.who, r.who)) && tells(r.reason, to, w.place))) return { ...stay, heading: to };
+    return { place: to, arrived: there.map((t) => t.who), misled };
+  }
+  const waits = answers.find((t) => t.rolls);
+  if (waits && rolling.length > 0) return { ...stay, heading: waits.options.find((p) => same(p, chosen)) ?? waits.options[0], misled };
+  const walkers = steps.filter((x) => x.goes && !answers.some((t) => same(t.who, x.who)));
+  const textOf = (who: string) => speeches.filter((x) => same(x.who, who)).map((x) => x.text).join(' ');
+  const headed = same(chosen, w.place) ? known.filter((p) => markOf(p, w.place).length > 0 && walkers.some((x) => markOf(p, w.place).every((m) => contentStems(textOf(x.who)).has(m)))) : [];
+  const every = (test: (x: Step) => boolean | undefined) => acting && speeches.every((x) => { const step = stepOf(x.who); return step && test(step); });
+  const target = headed.length === 1
+    ? headed[0]
+    : // Ninguém foi, e ainda assim a cena mudou para o lugar citado.
+      answers.length > 0 && answers.length === trips.length && answers.some((t) => t.options.some((p) => same(p, chosen)))
+      ? w.place
+      : // Quem só examina ou golpeia continua onde está, a não ser que tenha dito que ia para lá.
+        every((x) => x.seeks || x.strikes) && !speeches.some((x) => tells(x.text, chosen, w.place))
+        ? w.place
+        : every((x) => x.strikes) && w.trail.includes(chosen)
+          ? w.place
+          : chosen;
+  const lost = same(target, chosen) || headed.length === 1 ? misled : [...new Set([...misled, ...(every((x) => x.strikes) ? speeches.map((x) => x.who) : [])])];
+  if (rolling.length > 0) return { ...stay, misled: lost, ...(same(target, w.place) ? (w.heading ? { heading: w.heading } : {}) : { heading: target }) };
+  return { place: target, arrived: same(target, w.place) ? [] : walkers.filter(() => headed.length === 1).map((x) => x.who), misled: lost };
+}
+
+/** Quem fica no lugar de onde o grupo saiu, mesmo que o registro não soubesse que estava ali. */
+export function stayBehind(from: string, to: string, scene: { /** Quem o Mestre disse que estava ali. */ before: string[]; /** Quem aparece na cena. */ met: string[]; /** Quem já aparecia na cena anterior, ou foi descrito no lugar de partida. */ seen: string[]; people: Array<{ name: string; home: string }> }): string[] {
+  const lives = (n: { home: string }, here: string, there: string) => tells(n.home, here, there);
+  const has = (list: string[], name: string) => list.some((x) => same(x, name));
+  return scene.people.filter((n) => !(lives(n, to, from) && !has(scene.before, n.name)) && (has(scene.before, n.name) || lives(n, from, to) || (has(scene.met, n.name) && has(scene.seen, n.name)))).map((n) => n.name);
+}
 
 /** O lugar depois da cena. */
 export function placeAfter(w: Whereabouts, known: string[], chosen: string | undefined, fresh: string | undefined): string {
@@ -127,7 +214,7 @@ export function placeAfter(w: Whereabouts, known: string[], chosen: string | und
 }
 
 /** A posição de todos depois da cena. Quem não tem um fato que o mova fica onde estava. */
-export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]; met: string[]; apart?: Array<{ who: string; where: string }>; heroes: string[]; /** Quem já aparecia na cena anterior. */ seen?: string[] }): Whereabouts {
+export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]; met: string[]; apart?: Array<{ who: string; where: string }>; heroes: string[]; /** Quem ficou no lugar de onde saíram. */ behind?: string[] }): Whereabouts {
   const moved = !same(place, w.place);
   const does = (name: string, ...what: string[]) => scene.moves.some((m) => same(m.name, name) && what.includes(m.does));
   const [joins, arrives, stays, leaves] = MOVES;
@@ -139,7 +226,7 @@ export function afterScene(w: Whereabouts, place: string, scene: { moves: Move[]
     else if (moved && !does(name, joins, arrives) && !follows.some((f) => same(f, name))) away[name] = w.place;
   }
   // Já estava com eles antes de saírem, mesmo que o registro não soubesse: também ficou.
-  if (moved) for (const name of scene.met) if (scene.seen?.some((s) => same(s, name)) && !w.here.some((h) => same(h, name)) && !Object.keys(w.away).some((h) => same(h, name)) && !does(name, joins, arrives) && !follows.some((f) => same(f, name))) away[name] = w.place;
+  if (moved) for (const name of scene.behind ?? []) if (![...w.here, ...Object.keys(w.away)].some((h) => same(h, name)) && !does(name, joins, arrives) && !follows.some((f) => same(f, name))) away[name] = w.place;
   for (const a of scene.apart ?? []) if (!same(a.where, place)) away[a.who] = a.where;
   const gone = (name: string) => Object.keys(away).some((n) => same(n, name));
   const back = Object.keys(w.away).filter((n) => !hero(n));

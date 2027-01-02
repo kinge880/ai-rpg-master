@@ -1358,6 +1358,17 @@ describe('Décima terceira medição na mesa de verdade', () => {
     expect(t.hero('Brida').gold).toBe(gold);
   });
 
+  it('bastidores recusados por excesso de pedidos tentam de novo, sem prender a cena', async () => {
+    hurry();
+    const t = table({});
+    const seen = nvidia(t, (stage, nth) => (stage === 'update_backstage' && nth === 1 ? 'NVIDIA NIM (429): limite' : undefined));
+    t.act('Brida', 'Olho o mar');
+    const scene = await t.turn();
+    expect(scene.narrationEvent).toBeTruthy();
+    await t.ai.backstageDone(t.id);
+    expect(seen.update_backstage).toBe(2);
+  });
+
   it('a cobrança não espera os bastidores da cena anterior', async () => {
     const t = table({ reply: 'aceita', getsIs: 'informacao', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })] });
     hurry();
@@ -1747,6 +1758,56 @@ describe('Memória longa, terceira volta', () => {
     await t.turn();
     expect(t.told.at(-1)).not.toMatch(/não tem nem conhece/);
   });
+  /** Como na prova com a IA real: o Mestre anotou "sem registro" e, na mesma resposta, deu o anel. */
+  it.each<[string, Row | undefined]>([
+    ['a leitura das falas não chegou', undefined],
+    ['a leitura viu só uma lembrança', { c_kind: 'pergunta_ou_lembranca', b_thing_is: 'nada', b_thing_past: 'nao_diz' }],
+    ['a leitura quis guardar a fala', { c_kind: 'juramento_ou_acordo', c_to_remember: 'anel de prata que Iracema me deu' }],
+  ])('a lembrança inventada não entra no texto, na mochila nem nos fatos: %s', async (_n, read) => {
+    const t = table({
+      ...(read ? { recall: () => read } : {}),
+      rules: () => [['apply_consequences', { cause: 'Brida mostra o anel', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Anel de prata', nature: 'coisa_que_se_guarda' }] }]],
+      brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }], beats: [{ cause: 'Brida', text: 'Brida ergue o anel de prata diante da lanterna.' }] }),
+      after: () => ({ facts: [{ a_replaces: [], kind: 'note', text: 'Iracema deu a Brida um anel de prata.', people: ['Brida'], witnesses: [], evidence: 'o anel de prata que Iracema me deu' }] }),
+    });
+    // A prata de outra coisa não prova o anel.
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Um castiçal de prata brilha sobre a mesa do armazém.' });
+    t.act('Brida', 'Lembro bem. Mostro o anel de prata que Iracema me deu');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name))).toBe(false);
+    expect(t.told.at(-1)).not.toContain('ergue o anel');
+    expect(t.told.at(-1)).toMatch(/nunca apareceu na história/);
+    expect(db.getWorldFacts(t.id)).toEqual([]);
+  });
+  it('nem pela outra ferramenta que mexe na ficha', async () => {
+    const t = table({ rules: () => [['update_character', { characterName: 'Brida', addItem: 'Anel de prata' }]], brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }] }) });
+    t.act('Brida', 'Mostro o anel de prata que Iracema me deu');
+    await t.turn();
+    expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name))).toBe(false);
+  });
+  it('o que se acha procurando agora entra na mochila, mesmo sem registro antes', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'procura', { k_can_fail: false })],
+      rules: () => [['apply_consequences', { cause: 'Brida acha o anel', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Anel de prata', nature: 'coisa_que_se_guarda' }] }]],
+      brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }] }),
+    });
+    t.act('Brida', 'Procuro um anel de prata na gaveta');
+    await t.turn();
+    expect(t.hero('Brida').inventory.some((i) => /anel/i.test(i.name))).toBe(true);
+  });
+  it.each([['a_historia_negou', 0], ['a_historia_aceitou', 1]])('o que o Mestre negou não fica guardado: %s', async (status, left) => {
+    const t = table({
+      recall: () => ({ c_kind: 'marca_ou_esconderijo', c_to_remember: 'Enterro minha faca sob a figueira' }),
+      story: () => 'Brida leva a mão ao cinto e não encontra faca nenhuma. A terra sob a figueira continua intacta.',
+      after: () => ({ a_spoken: [{ number: 1, status }], facts: status === 'a_historia_negou' ? [{ a_replaces: [], kind: 'note', text: 'Brida enterrou a faca sob a figueira.', people: ['Brida'], witnesses: [], evidence: 'Enterro minha faca sob a figueira' }] : [] }),
+    });
+    t.act('Brida', 'Enterro minha faca sob a figueira');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(db.getWorldFacts(t.id)).toHaveLength(left);
+  });
+
   it('pergunta não vira fato, e a leitura que demora não segura a cena mas ainda guarda', async () => {
     const t = table({ recall: () => ({ c_to_remember: 'Brida pergunta quem foi a última pessoa a subir no farol' }) });
     t.act('Brida', 'Quem foi a última pessoa a subir no farol?');
@@ -2608,6 +2669,91 @@ describe('Onde cada um está', () => {
     await t.turn();
     expect(where(t)).toMatchObject({ place: 'Farol de Sal-Gema', away: { Iracema: 'O Cais de Sal-Gema' } });
     expect(t.told.at(-1)).toContain('A maré cobre');
+  });
+  /** A história inteira do farol, com o que a IA real respondeu na prova: o registro acompanha cada passo, e o texto acompanha o registro. */
+  const CAIS = 'O Cais de Sal-Gema';
+  const FAROL = 'Farol de Sal-Gema';
+  const roll = (reason: string): Tool => ['request_roll', { targetCharacterName: 'Brida', reason, attribute: 'SAB', dc: 12 }];
+  const rolled = (t: ReturnType<typeof table>, reason: string, degree = 'success') => {
+    for (const r of t.pending()) db.saveDiceRequest({ ...r, resolved: true });
+    db.addEvent({ campaignId: t.id, type: 'roll_result', visibility: 'public', actorName: 'Brida', content: 'Brida rolou.', metadata: { degree, reason } });
+  };
+  const island = (ai: Parameters<typeof table>[0]) => {
+    const t = table(ai);
+    db.updateCampaignMeta(t.id, { currentScene: `Capítulo I · ${CAIS}` });
+    t.world.updateWorldMap({ campaignId: t.id, addOrUpdateNodes: [{ id: 'farol', name: FAROL, type: 'ruins', x: 300, y: 300, discovered: true, description: '' }] });
+    // Ninguém anotou onde ela está: o papel dela diz.
+    t.world.upsertNPC({ campaignId: t.id, name: 'Iracema Valadares', role: 'Dona do armazém do cais', publicSummary: 'Voz baixa.' });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Anselmo Valadares', role: 'Faroleiro desaparecido', publicSummary: 'Sumiu.' });
+    return t;
+  };
+  it('só olhar, ir, rolar um dado à toa e voltar: lugar, texto e quem ficou andam juntos', async () => {
+    let brief: Row = {};
+    let judge: Row[] = [];
+    let rules: Tool[] = [];
+    const t = island({ brief: () => brief, judge: () => judge, rules: () => rules });
+    const go = async (speech: string) => { if (speech) t.act('Brida', speech); await t.turn(); await t.ai.backstageDone(t.id); };
+
+    judge = [judged('Brida', 'faz', { c_body: 'Andar na areia', k_can_fail: false })];
+    brief = { a_goes_1: `chega: ${FAROL}`, a_place: FAROL, beats: [{ cause: 'Brida', text: 'Brida chega ao farol e toca a porta.' }] };
+    await go('Ando pela praia olhando o farol');
+    expect(where(t).place).toBe(CAIS);
+    expect(t.told.at(-1)).not.toContain('toca a porta');
+
+    judge = [judged('Brida', 'vai', { k_can_fail: false })];
+    brief = { a_goes_1: `chega: ${FAROL}`, a_here_before: [], a_place: FAROL, beats: [{ cause: 'Brida', text: 'Brida chega à porta do farol.' }] };
+    await go('Sigo sozinha até a porta do farol');
+    expect(where(t)).toMatchObject({ place: FAROL, here: [], away: { 'Iracema Valadares': CAIS } });
+    expect(where(t).away).not.toHaveProperty('Anselmo Valadares');
+
+    rules = [roll('Perceber o erro da luz falsa no mar')];
+    brief = { a_goes_1: `chega: ${CAIS}`, a_place: CAIS, beats: [] };
+    await go('Volto ao cais para falar com Iracema, de olho na luz do mar');
+    expect(t.pending()).toHaveLength(1);
+    expect(where(t)).toMatchObject({ place: CAIS, here: ['Iracema Valadares'], away: {} });
+    expect(db.getCampaignById(t.id)!.currentScene).toBe(CAIS);
+    expect(t.told.at(-1)).toContain(`chega a outro lugar: ${CAIS}`);
+
+    rules = [];
+    rolled(t, 'Perceber o erro da luz falsa no mar');
+    brief = { a_place: CAIS };
+    await go('');
+    expect(where(t)).toMatchObject({ place: CAIS, here: ['Iracema Valadares'] });
+  });
+  it.each([['success', `chega: ${FAROL}`, FAROL], ['failure', 'algo_impediu', CAIS]])('o dado da própria travessia segura a chegada e a decide depois: %s', async (degree, after, place) => {
+    let brief: Row = { a_goes_1: 'depende_do_dado', a_place: FAROL };
+    let rules = [roll('Cruzar as pedras molhadas')];
+    const t = island({ brief: () => brief, rules: () => rules, judge: () => [judged('Brida', 'vai')] });
+    t.act('Brida', 'Corro pelas pedras até o farol');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: CAIS, heading: FAROL });
+    rules = [];
+    rolled(t, 'Cruzar as pedras molhadas', degree);
+    brief = { a_goes_1: after, a_place: CAIS };
+    await t.turn();
+    expect(where(t).place).toBe(place);
+    expect(where(t).heading).toBeUndefined();
+    if (place === FAROL) expect(where(t).away).toEqual({ 'Iracema Valadares': CAIS });
+  });
+  it('se ninguém precisa rolar, a chegada não fica esperando um dado', async () => {
+    const t = island({ brief: () => ({ a_goes_1: 'depende_do_dado', a_place: CAIS }), rules: () => [roll('Cruzar as pedras')], judge: () => went });
+    t.act('Brida', 'Caminho até o farol');
+    await t.turn();
+    expect(t.pending()).toHaveLength(0);
+    expect(where(t).place).toBe(FAROL);
+  });
+  it('quem o Mestre disse que estava ali fica, e o dado que cita o destino segura a chegada', async () => {
+    let rules: Tool[] = [];
+    const t = island({ rules: () => rules, brief: () => ({ a_goes_1: `chega: ${FAROL}`, a_here_before: ['Anselmo Valadares'], a_place: FAROL }) });
+    rules = [roll('Alcançar o farol antes da maré')];
+    t.act('Brida', 'Corro até o farol');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: CAIS, heading: FAROL });
+    for (const r of t.pending()) db.saveDiceRequest({ ...r, resolved: true });
+    rules = [];
+    t.act('Brida', 'Sigo até o farol');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: FAROL, away: { 'Iracema Valadares': CAIS, 'Anselmo Valadares': CAIS } });
   });
   it('a pergunta sobre o destino só existe quando a fala cita outro lugar conhecido', () => {
     table({});

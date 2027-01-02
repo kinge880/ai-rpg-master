@@ -3,7 +3,7 @@ import { defaultRoles } from '@rpg/shared';
 import { inventRoles } from '../library/storyRoles.js';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import type { AttributeKey, CombatStance, DieType, ExplorationRoundState, ThemeVoteState } from '@rpg/shared';
-import { ATTRIBUTE_KEYS, SKILLS, abilityEffect, itemUse, type Character } from '@rpg/shared';
+import { ATTRIBUTE_KEYS, SKILLS, TELLING, abilityEffect, heroDecidedFor, itemUse, notYours, type Character } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
 import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../ai/orchestrator.js';
@@ -511,6 +511,18 @@ export class RoomManager {
       if (roundBlock) {
         if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
         socket.emit('error:message', roundBlock);
+        return;
+      }
+
+      // Recusado antes de virar história: depois, o trecho voltaria como lembrança.
+      const told = payload.text.trim();
+      const other =
+        TELLING.test(told) && campaign?.playMode === 'story'
+          ? heroDecidedFor(told.replace(TELLING, ''), this.db.listCharacters(campaignId), playerId)
+          : undefined;
+      if (other) {
+        if (dedupKey) this.actionDeduplicator.releaseOnConfirmedRollback(dedupKey);
+        socket.emit('error:message', notYours(other));
         return;
       }
 
@@ -1273,6 +1285,10 @@ export class RoomManager {
         this.io.to(`admin:${campaignId}`).emit('admin:error', res.error);
         if (!res.narrationEvent) this.io.to(`room:${campaignId}`).emit('scene:draft', null);
         if (!res.narrationEvent) this.failedScenes.set(campaignId, { promptHint, secretPlayerId });
+      }
+      for (const { event, hero } of res.refused ?? []) {
+        const teller = this.db.listCharacters(campaignId).find((c) => c.name === event.actorName)?.playerId;
+        this.io.to(`player:${teller}`).emit('action:returned', { text: event.content.replace(TELLING, ''), reason: notYours(hero) });
       }
       growCompanions(this.db, this.world, campaignId);
       this.broadcastStateSync(campaignId);

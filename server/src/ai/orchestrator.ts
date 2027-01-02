@@ -11,7 +11,7 @@ import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntent
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
 import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readTrips, readWhereabouts, journey, stayBehind, tells as namesPlace, type Journey, same as samePlace, tripFields, tripsIn, whereLines } from '../world/whereabouts.js';
 import { readChange } from '../engine/consequences.js';
-import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withCreatures, withTargets, type Ruling } from './arbiter.js';
+import { ANY_FOE, ARBITER_TOOL, arbiterTool, parseEnds, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withCreatures, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { CHAPTER_SYSTEM_PROMPT, NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
@@ -792,12 +792,22 @@ export class AIOrchestrator {
         for (const id of c.name === 'start_combat' ? attackers : [heroOf(rest.targetCharacterName ?? rest.attackerName)]) if (id) against.set(id, said === 'objeto_ou_construcao');
       }
     };
+    /** Onde cada um está quando a cena começa, e de quem os jogadores falaram: quem ficou longe ainda pode responder de lá. */
+    const where = readWhereabouts(this.db, campaignId);
+    const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
+    // Em luta, a distância é do mapa tático.
+    const trips = audience.mode === 'public' && !this.db.getCombat(campaignId)?.active
+      ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })), decided.tries.filter((t) => heroOf(t.actor)).map((t) => ({ who: heroName(t.actor), text: t.text })))
+      : [];
+    const destinations = [...new Set(trips.filter((t) => !t.rolled).flatMap((t) => t.options))];
+    /** Onde cada um termina, pela leitura do árbitro. */
+    let ends: Array<{ who: string; at: string }> = [];
     const judging: Promise<Ruling[] | undefined> =
       ledgerEnabled && declared.length > 0
         ? ask('arbitro', {
             model: cfg.fastModel || model,
             messages: buildArbiterMessages(declared, this.db.listCharacters(campaignId), camp?.currentScene || '', this.db.listNPCs(campaignId), foesUp().map((f) => f.name)),
-            tools: [ARBITER_TOOL],
+            tools: [arbiterTool(destinations)],
             toolChoice: ARBITER_TOOL.name,
             temperature: 0,
           }, 20000)
@@ -817,6 +827,7 @@ export class AIOrchestrator {
             })
             .then((res) => {
               const rulings = parseRulings(res, declared, this.db.listCharacters(campaignId));
+              ends = parseEnds(res, this.db.listCharacters(campaignId), destinations);
               for (const r of rulings ?? []) if (r.goldSpent > 0) spenders.add(heroName(r.character));
               if (!storyMode) for (const r of rulings ?? []) if (r.attacks) this.world.markStriker(campaignId, r.character);
               // Uma luta aberta contra um objeto, enquanto o árbitro não respondia, prenderia a mesa em turnos com uma porta.
@@ -850,17 +861,10 @@ export class AIOrchestrator {
     const dangerSeen = this.db.getCampaignSecrets(campaignId).narrativePlan.approachingDanger;
 
     const directed = direct;
-    /** Onde cada um está quando a cena começa, e de quem os jogadores falaram: quem ficou longe ainda pode responder de lá. */
-    const where = readWhereabouts(this.db, campaignId);
     const spokenNow = contentStems(roundActions.map((e) => e.content).join(' '));
     const heroWords = contentStems(this.db.listCharacters(campaignId).map((c) => c.name).join(' '));
     const called_ = Object.keys(where.away).filter((n) => [...contentStems(n)].some((w) => spokenNow.has(w) && !heroWords.has(w)));
     const ruleNames = turnTools.map((t) => t.name);
-    const decided = decidedSinceLastScene(this.db, campaignId, factOwnerOf(audience));
-    // Em luta, a distância é do mapa tático.
-    const trips = audience.mode === 'public' && !this.db.getCombat(campaignId)?.active
-      ? tripsIn(where, placesKnown(where, this.db.getWorldMap(campaignId)), [...new Set(roundActions.map((e) => e.actorName ?? ''))].filter((n) => heroOf(n)).map((who) => ({ who, text: roundActions.filter((e) => e.actorName === who).map((e) => e.content).join(' ') })), decided.tries.filter((t) => heroOf(t.actor)).map((t) => ({ who: heroName(t.actor), text: t.text })))
-      : [];
     const sceneTool = briefTool(ruleNames, audience.mode === 'public' ? placesKnown(where, this.db.getWorldMap(campaignId)) : [where.place].filter(Boolean), { ...(compiled.record.length > 0 ? ANSWER_FIELD : {}), ...owedFields(openPrices), ...tryFields(tries) }, tripFields(trips, where.place, this.db.listNPCs(campaignId).filter((n) => n.status !== 'dead').map((n) => n.name).slice(0, 12)));
     if (directed) messages.push({ role: 'user', content: [...(decided.lines.length ? [`[JÁ DECIDIDO · a cena parte daqui, e a_rules registra o que isto muda na ficha]:\n${decided.lines.map((l) => `- ${l}`).join('\n')}`] : []), ...(audience.mode === 'public' ? [whereLines(where, this.db.getWorldMap(campaignId), called_)] : []), storyMode ? DIRECT_STORY : DIRECT_NOW].join('\n\n') });
     /** O que saiu do bolso ou da mochila na cena anterior, para reconhecer a mesma cobrança voltando. */
@@ -1868,8 +1872,13 @@ export class AIOrchestrator {
       /** Atacado e nunca acertado: dito como fato, porque só "errou" ainda virava ferimento no texto. */
       /** O que só existe na lembrança do jogador: quem escreve a cena precisa saber que ninguém a confirma. */
       const stranger = brief?.npcs[0]?.name ?? 'Quem está por perto';
+      /** Alguém do grupo carrega algo com esse nome: pode ser dele que o jogador fala. */
+      const packed = (thing: string) => { const head = [...contentStems(thing)][0]; return this.db.listCharacters(campaignId).some((c) => c.inventory.some((i) => contentStems(i.name).has(head))); };
+      /** O que a história já negou continua negado quando alguém volta a falar disso, mesmo só perguntando. */
+      const refutedBefore = this.db.listStoryEvents(campaignId, 200).flatMap((e) => (e.metadata?.imagined as string[] | undefined) ?? []);
+      const refuted = (thing: string) => { const roots = [...contentStems(thing)]; return roots.length > 0 && refutedBefore.some((x) => roots.every((w) => contentStems(x).has(w))); };
       const imagined = (): Array<{ of: string; line: string }> => [
-        ...[...recalled.had].filter(([hero, thing]) => recalled.recalls.has(hero) && !recalled.making.has(hero) && neverSeen(this.db, campaignId, thing)).map(([hero, thing]) => (unreal.set(hero, thing), { of: thing, line: `${hero} não tem ${thing} nenhum, e isso nunca apareceu na história: a mão está vazia. ${stranger} estranha e diz que não sabe do que se trata` })),
+        ...[...recalled.had].filter(([hero, thing]) => (recalled.recalls.has(hero) || refuted(thing)) && !recalled.making.has(hero) && !packed(thing) && !everOwned(hero, thing) && neverSeen(this.db, campaignId, thing, true)).map(([hero, thing]) => (unreal.set(hero, thing), { of: thing, line: `${hero} não tem ${thing} nenhum, e isso nunca apareceu na história: ${recalled.recalls.has(hero) ? 'a mão está vazia' : 'ninguém viu nem deu'}. ${stranger} estranha e diz que não sabe do que se trata` })),
         ...compiled.unheard.map((name) => ({ of: name, line: `Ninguém na história conhece ${name}, e nada do que foi dito sobre esse nome aconteceu. ${stranger} diz que nunca ouviu falar` })),
       ];
       const unhurt = () => {
@@ -1894,12 +1903,13 @@ export class AIOrchestrator {
             steps: (rulings ?? []).map((r) => ({ who: heroName(r.character), goes: r.goes, seeks: r.seeks, strikes: r.strikes, acts: r.acts })),
             speeches: [...new Set(roundActions.map((e) => e.actorName ?? ''))].map((n) => ({ who: heroOf(n) ? heroName(n) : n, text: roundActions.filter((e) => (e.actorName ?? '') === n).map((e) => e.content).join(' ') })),
             rolling: pending.map((d) => ({ who: heroName(d.targetCharacterName), reason: d.reason })),
+            ends,
           })
         : { place: where.place, arrived: [], misled: [] };
       const place = route.place;
       const reached = !samePlace(place, where.place);
       // O Mestre trocou a ação por um passeio: o que o jogador escreveu é o que acontece.
-      const swapped = roundActions.filter((e) => route.misled.includes(heroName(e.actorName ?? '')) && (samePlace(safe, where.place) ? false : true)).filter((e) => { const did = contentStems(heroBeats(e.actorName ?? '')); return trips.some((t) => t.who === heroName(e.actorName ?? '')) || ![...contentStems(e.content)].some((w) => did.has(w)); });
+      const swapped = roundActions.filter((e) => { const who = heroName(e.actorName ?? ''); return route.misled.includes(who) && (!samePlace(safe, where.place) || trips.some((t) => t.who === who && t.options.some((p) => namesPlace(heroBeats(who), p, where.place)))); }).filter((e) => { const did = contentStems(heroBeats(e.actorName ?? '')); return trips.some((t) => t.who === heroName(e.actorName ?? '')) || ![...contentStems(e.content)].some((w) => did.has(w)); });
       const npcNames = [...new Set([...this.db.listNPCs(campaignId).map((n) => n.name), ...where.here, ...Object.keys(where.away)])].map((name) => ({ name }));
       const asNpc = (said: string) => {
         const hit = findByName(npcNames, said);
@@ -1935,8 +1945,9 @@ export class AIOrchestrator {
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);
       if (swapped.length > 0) {
         const gone = swapped.map((e) => heroOf(e.actorName));
-        const kept = plan.brief.beats.map((text, i) => ({ text, cause: plan.brief.causes?.[i] ?? '' })).filter((x) => !gone.includes(heroOf(x.cause)));
-        plan.brief = { ...plan.brief, beats: [...swapped.map((e) => `${e.actorName}: ${e.content}`), ...kept.map((x) => x.text)], causes: [...swapped.map((e) => e.actorName ?? ''), ...kept.map((x) => x.cause)], hook: '' };
+        const kept = plan.brief.beats.map((text, i) => ({ text, cause: plan.brief.causes?.[i] ?? '' })).filter((x) => !gone.includes(heroOf(x.cause)) && (samePlace(safe, place) || heroOf(x.cause)));
+        // O resto do roteiro era do outro lugar: sai junto, para o texto e o registro dizerem o mesmo.
+        plan.brief = { ...plan.brief, npcs: samePlace(safe, place) ? plan.brief.npcs : plan.brief.npcs.filter((n) => stands.here.some((h) => asNpc(n.name).includes(h))), beats: [...swapped.map((e) => `${e.actorName}: ${e.content}`), ...kept.map((x) => x.text)], causes: [...swapped.map((e) => e.actorName ?? ''), ...kept.map((x) => x.cause)], hook: '' };
         trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro trocou a ação de ${swapped.map((e) => e.actorName).join(', ')}: vale a fala do jogador.`] });
       }
       // Chegaram, e o roteiro continuou no lugar de partida: a cena passa a ser a da chegada, para o texto e o registro dizerem o mesmo.
@@ -1957,7 +1968,7 @@ export class AIOrchestrator {
         trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`O roteiro ficou no lugar de partida: a cena passa a ser a chegada de ${astray.join(', ')} a ${place}.`] });
       }
       // Uma linha só para conferir destino, chegada e quem ficou.
-      if (trips.length > 0 || reached || route.heading) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [...trips.map((t) => `Aonde ${t.who} foi: ${brief?.goes?.[t.key] || 'sem resposta do Mestre'}${route.misled.includes(t.who) ? ', mas o árbitro leu outra ação' : ''}.`), `Lugar: ${where.place} -> ${place}${route.heading ? `, à espera do dado para ${route.heading}` : ''}. Ali: ${stands.here.join(', ') || 'ninguém'}. Longe: ${Object.entries(stands.away).map(([n, at]) => `${n} em ${at}`).join(', ') || 'ninguém'}.`] });
+      if (trips.length > 0 || reached || route.heading) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [...trips.map((t) => `Aonde ${t.who} foi: ${brief?.goes?.[t.key] || 'sem resposta do Mestre'}; árbitro: ${ends.filter((e) => e.who === t.who).map((e) => e.at || 'fica')[0] ?? 'sem leitura'}${route.misled.includes(t.who) ? ', mas o árbitro leu outra ação' : ''}.`), `Lugar: ${where.place} -> ${place}${route.heading ? `, à espera do dado para ${route.heading}` : ''}. Ali: ${stands.here.join(', ') || 'ninguém'}. Longe: ${Object.entries(stands.away).map(([n, at]) => `${n} em ${at}`).join(', ') || 'ninguém'}.`] });
       brief = dropAbsent(plan.brief, absent, characters.map((c) => c.name), placesKnown(where, map));
       if (audience.mode === 'public' && !waitsDice && (waiting.length === 0 || reached) && roundActions.length + decided.tries.length > 0) {
         const newcomer = stands.here.some((n) => !where.here.includes(n) && !(n in where.away));
@@ -1993,7 +2004,11 @@ export class AIOrchestrator {
         const cites = (s = '') => [...contentStems(s)].some((w) => roots.has(w));
         brief = { ...brief!, beats: [...myths.map((m) => m.line), ...brief!.beats.filter((b) => !cites(b))], npcs: brief!.npcs.map((n) => ({ ...n, ...(cites(n.reaction) ? { reaction: 'estranha o que ouviu' } : {}), ...(cites(n.says) ? { says: '' } : {}) })), ...(cites(brief!.hook) ? { hook: '' } : {}) };
       };
-      deny(imagined());
+      const myths = imagined();
+      deny(myths);
+      const pastRead = [...recalled.had].filter(([hero]) => recalled.recalls.has(hero)).map(([hero, thing]) => `${hero}: ${thing}, ${unreal.has(hero) ? 'sem registro, negado' : 'com registro'}`);
+      if (pastRead.length + myths.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: [`Objeto lembrado: ${[...pastRead, ...compiled.unheard].join('; ')}`] });
+      else if (!heardPast && declared.length > 0) trace.steps.push({ stage: 'avaliacao', ms: 0, notes: ['A leitura das lembranças não chegou antes do texto.'] });
       // A resposta sobre o passado também entra como acontecimento, e o servidor confere se ela chegou ao texto.
       const past = settleAnswers({
         answers: (brief.answers ?? []).map((a) => ({ ...a, who: heroName(a.who) })),

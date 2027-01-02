@@ -1780,6 +1780,46 @@ describe('Memória longa, terceira volta', () => {
     expect(t.told.at(-1)).toMatch(/nunca apareceu na história/);
     expect(db.getWorldFacts(t.id)).toEqual([]);
   });
+  /** A prova do 641c064: a leitura das falas acertou, o Mestre não respondeu nada sobre o passado, e o texto aceitou o anel. */
+  it('a leitura da fala basta para negar, mesmo com um anel aqui e uma prata ali, e a negativa vale na pergunta seguinte', async () => {
+    let read: Row = { b_old_thing: 'anel de prata', b_thing_is: 'objeto_dela_de_antes', b_thing_past: 'alguem_deu', c_kind: 'gesto_comum' };
+    const t = table({
+      recall: () => read,
+      brief: () => ({ a_answers: [], beats: [{ cause: 'Brida', text: 'Brida coloca o anel de prata no dedo.' }], npcs: [{ name: 'Iracema', cause: 'Brida', reaction: 'sorri', says: 'Sim, eu te dei esse anel.' }] }),
+    });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Iracema', role: 'Dona do armazém', publicSummary: 'Voz baixa.', location: 'Cais' });
+    db.saveWorldFacts(t.id, [
+      { id: 'a', kind: 'note', text: 'O faroleiro usava um anel de ferro.', people: [], status: 'open', createdAt: new Date().toISOString() },
+      { id: 'b', kind: 'note', text: 'A lanterna da capela é de prata.', people: [], status: 'open', createdAt: new Date().toISOString() },
+    ]);
+    t.act('Brida', 'Mostro o anel de prata que Iracema me deu');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.told.at(-1)).toMatch(/Brida não tem anel prata nenhum/);
+    expect(t.told.at(-1)).not.toMatch(/coloca o anel|eu te dei/);
+    read = { b_old_thing: 'anel de prata', b_thing_is: 'objeto_dela_de_antes', b_thing_past: 'nao_diz', c_kind: 'pergunta_ou_lembranca' };
+    t.act('Brida', 'Pergunto a Iracema se ela se lembra do anel de prata');
+    await t.turn();
+    expect(t.told.at(-1)).toMatch(/Brida não tem anel prata nenhum/);
+    expect(t.told.at(-1)).not.toContain('eu te dei');
+  });
+  it.each(['na ficha', 'na história'])('o objeto lembrado que existe continua aceito: %s', async (where_) => {
+    const t = table({ recall: () => ({ b_old_thing: 'anel de prata', b_thing_is: 'objeto_dela_de_antes', b_thing_past: 'alguem_deu', c_kind: 'gesto_comum' }), brief: () => ({ beats: [{ cause: 'Brida', text: 'Brida coloca o anel de prata no dedo.' }] }) });
+    if (where_ === 'na ficha') db.saveCharacter(withItem(t.hero('Brida'), { name: 'Anel de Prata' }));
+    else db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'Iracema põe um anel de prata na palma de Brida.' });
+    t.act('Brida', 'Coloco no dedo o anel de prata que Iracema me deu');
+    await t.turn();
+    expect(t.told.at(-1)).toContain('coloca o anel');
+    expect(t.told.at(-1)).not.toContain('nunca apareceu');
+  });
+  it('a resposta do passado não leva o rótulo do registro', async () => {
+    const t = table({ recall: () => ({ c_kind: 'pergunta_ou_lembranca' }), brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'chave', c_basis: 'esta_registrado', d_answer: 'Anotação: a chave ficou sob a figueira' }] }) });
+    db.saveWorldFacts(t.id, [{ id: 'a', kind: 'note', text: 'A chave ficou sob a figueira.', people: [], status: 'open', createdAt: new Date().toISOString() }]);
+    t.act('Brida', 'Onde deixamos a chave?');
+    await t.turn();
+    expect(t.told.at(-1)).toContain('figueira');
+    expect(db.listStoryEvents(t.id, 5).map((e) => e.content).join(' ') + t.told.at(-1)).not.toContain('se lembra: Anotação');
+  });
   it('nem pela outra ferramenta que mexe na ficha', async () => {
     const t = table({ rules: () => [['update_character', { characterName: 'Brida', addItem: 'Anel de prata' }]], brief: () => ({ a_answers: [{ a_who: 'Brida', b_about: 'anel de prata', c_basis: 'nao_esta_registrado', d_answer: '' }] }) });
     t.act('Brida', 'Mostro o anel de prata que Iracema me deu');
@@ -2719,6 +2759,36 @@ describe('Onde cada um está', () => {
     brief = { a_place: CAIS };
     await go('');
     expect(where(t)).toMatchObject({ place: CAIS, here: ['Iracema Valadares'] });
+  });
+  /** A prova do 641c064: a resposta do Mestre errou nos dois sentidos. O árbitro lê a mesma fala sem ver o roteiro. */
+  const reads = (c_ends_at: string, kind = 'vai') => [judged('Brida', kind, { k_can_fail: false, c_ends_at })];
+  const back = { beats: [{ cause: 'Brida', text: 'Brida volta ao cais.' }, { cause: 'mundo', text: 'A escada em caracol range.' }] };
+  it.each<[string, Row, Row[] | undefined]>([
+    ['o árbitro leu a volta, roteiro no cais', { a_goes_1: `so_olha_ou_cita: ${CAIS}`, a_place: CAIS, beats: [] }, reads(CAIS)],
+    ['o árbitro leu a volta, roteiro no farol', { a_goes_1: `so_olha_ou_cita: ${CAIS}`, a_place: FAROL, ...back }, reads(CAIS)],
+    ['o árbitro leu como conversa, mas com destino', { a_goes_1: `so_olha_ou_cita: ${CAIS}`, a_place: FAROL, ...back }, reads(CAIS, 'so_fala')],
+    ['o árbitro só disse que ela vai', { a_goes_1: `so_olha_ou_cita: ${CAIS}`, a_place: FAROL, ...back }, went],
+    ['sem árbitro, com o roteiro já no cais', { a_goes_1: `so_olha_ou_cita: ${CAIS}`, a_place: CAIS, beats: [{ cause: 'Brida', text: 'Brida volta ao cais.' }] }, undefined],
+    ['o Mestre não respondeu', { a_place: FAROL, ...back }, reads(CAIS)],
+  ])('"só olha" por engano não prende quem voltou: %s', async (_n, brief, judge) => {
+    const t = atLighthouse({ brief: () => brief, ...(judge ? { judge: () => judge } : {}) });
+    t.act('Brida', 'Volto ao cais para falar com Iracema');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: CAIS, here: ['Iracema'], away: {} });
+    expect(t.told.at(-1)).toMatch(/volta ao cais|chega a outro lugar: O Cais/i);
+  });
+  it.each<[string, Row]>([
+    ['roteiro no farol', { a_goes_1: `chega: ${FAROL}`, a_place: FAROL }],
+    ['roteiro na praia, contando a chegada', { a_goes_1: `chega: ${FAROL}`, a_place: CAIS }],
+    ['só o lugar mudou', { a_goes_1: `so_olha_ou_cita: ${FAROL}`, a_place: FAROL }],
+  ])('"chega" por engano não leva quem só anda por perto: %s', async (_n, brief) => {
+    const t = island({ judge: () => reads('continua_por_aqui'), brief: () => ({ ...brief, beats: [{ cause: 'Brida', text: 'Brida chega ao farol e toca a porta.' }, { cause: 'mundo', text: 'O mar bate na praia.' }] }) });
+    t.act('Brida', 'Ando pela praia olhando o farol');
+    await t.turn();
+    expect(where(t)).toMatchObject({ place: CAIS });
+    expect(where(t).away).toEqual({});
+    expect(t.told.at(-1)).not.toContain('toca a porta');
+    expect(t.told.at(-1)).toContain('Ando pela praia');
   });
   it.each([['success', `chega: ${FAROL}`, FAROL], ['failure', 'algo_impediu', CAIS]])('o dado da própria travessia segura a chegada e a decide depois: %s', async (degree, after, place) => {
     let brief: Row = { a_goes_1: 'depende_do_dado', a_place: FAROL };

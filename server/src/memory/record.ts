@@ -1,4 +1,4 @@
-import type { Character, GameEvent, WorldFact } from '@rpg/shared';
+import { WORLD_FACT_LABELS, type Character, type GameEvent, type WorldFact } from '@rpg/shared';
 import { closeness, contentStems, contentWords, excerpt, stem } from '../ai/lexicon.js';
 import type { GameDatabase } from '../db/database.js';
 import { normalizeText } from '../engine/transactions.js';
@@ -9,9 +9,17 @@ function hearing(db: GameDatabase, campaignId: string, world: unknown[]): (query
   // A cena em que alguém disse "não sei de anel nenhum" cita o anel, e não o torna verdadeiro.
   const shows = (e: GameEvent, test: (words: string[]) => boolean) =>
     e.type !== 'player_action' && e.type !== 'table_talk' && test(words(e.content)) && !test(((e.metadata?.imagined as string[] | undefined) ?? []).flatMap(words));
-  const known = words(JSON.stringify(world));
+  // Cada coisa do mundo à parte: um anel aqui e uma moeda de prata ali não fazem um anel de prata.
+  const units = (v: unknown): string[] => {
+    if (typeof v === 'string') return [v];
+    if (Array.isArray(v)) return v.flatMap(units);
+    if (!v || typeof v !== 'object') return [];
+    const parts = Object.values(v);
+    return [parts.filter((p) => typeof p === 'string').join(' '), ...parts.filter((p) => typeof p === 'object').flatMap(units)];
+  };
+  const known = units(world).map(words);
   const latest = db.listStoryEvents(campaignId, 40);
-  return (query, test) => test(known) || latest.some((e) => shows(e, test)) || db.searchEventsFts(campaignId, query, 20).some((e) => shows(e, test));
+  return (query, test) => known.some(test) || latest.some((e) => shows(e, test)) || db.searchEventsFts(campaignId, query, 20).some((e) => shows(e, test));
 }
 
 /** Nomes próprios que o jogador disse e que a história nunca trouxe. */
@@ -75,6 +83,11 @@ export interface PastAnswer {
   text: string;
 }
 const bare = (s: string) => s.replace(/[.\s]+$/, '');
+/** O nome da gaveta em que o fato está guardado é do registro, não da história. */
+const unlabeled = (s: string) => {
+  const [head, ...rest] = s.split(':');
+  return rest.length > 0 && Object.values(WORLD_FACT_LABELS).some((l) => normalizeText(l) === normalizeText(head)) ? rest.join(':').trim() : s;
+};
 /** "Brida: Tenho medo de sinos" é a fala guardada palavra por palavra. */
 const asTold = (fact: string) => fact.replace(/^([^:]{2,40}): (.+)$/, '$1 disse: "$2"');
 /** A lembrança contada pelo narrador, sem repetir o nome de quem lembra. */
@@ -110,7 +123,7 @@ export function settleAnswers(source: {
     const wants = source.asks.has(who) || (Boolean(source.unread) && /\?/.test(text));
     const fresh = wants && given?.basis === 'esta_registrado' ? adds(given.text) : [];
     const answered = fresh.length > 0 && fresh.filter((w) => ground.has(w)).length * 2 >= fresh.length;
-    if (answered) told.push({ who, line: remembers(who, given!.text), adds: fresh });
+    if (answered) told.push({ who, line: remembers(who, asTold(unlabeled(given!.text))), adds: fresh });
     // O Mestre não respondeu, ou deu voltas sem tocar no que está anotado: vale o fato que trata do mesmo assunto, além do nome das pessoas.
     const subject = contentWords(text).filter((w) => !names.has(stem(w))).join(' ');
     const fact = source.facts.filter((f) => f.status === 'open').map((f) => ({ f, near: closeness(subject, f.text) })).filter((x) => x.near >= 2 && adds(x.f.text).some((w) => !names.has(w))).sort((a, b) => b.near - a.near)[0]?.f;

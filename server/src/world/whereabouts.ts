@@ -119,7 +119,7 @@ export const tripFields = (trips: Trip[], from = '', people: string[] = []): Rec
     ]),
     ...(trips.length > 0 && people.length > 0 ? [['a_here_before', { type: 'array', items: { type: 'string', enum: people }, description: `Quem do mundo está em ${from} quando a cena começa, antes de alguém sair.` }] as [string, unknown]] : []),
   ]);
-export type TripAnswer = Trip & { to?: string; rolls?: boolean };
+export type TripAnswer = Trip & { to?: string; rolls?: boolean; /** Só olhou ou citou, sem obstáculo nenhum. */ looks?: boolean };
 /** Aonde cada um chegou. Sem lugar: ficou, por vontade, por um obstáculo ou à espera de um dado. Quem o Mestre não respondeu não aparece. */
 export const readTrips = (trips: Trip[], goes: Record<string, string> = {}): TripAnswer[] =>
   trips.flatMap((t): TripAnswer[] => {
@@ -128,7 +128,7 @@ export const readTrips = (trips: Trip[], goes: Record<string, string> = {}): Tri
     const to = t.options.find((p) => same(p, said) || same(`${ARRIVES}: ${p}`, said));
     if (to) return [{ ...t, to }];
     if (said === ROLLS) return [{ ...t, rolls: true }];
-    return said === STAYS || said === BLOCKED || said.startsWith(LOOKS) ? [t] : [];
+    return said === STAYS || said === BLOCKED || said.startsWith(LOOKS) ? [{ ...t, ...(said.startsWith(LOOKS) ? { looks: true } : {}) }] : [];
   });
 
 /** O que o árbitro leu de cada fala. */
@@ -151,17 +151,36 @@ export interface Journey {
   misled: string[];
 }
 /**
- * O único ponto que decide o destino e quando a chegada vale. A resposta do Mestre vem primeiro; o árbitro decide por quem ele
- * não respondeu; e o lugar que a cena escolheu vale quando a fala não cita nenhum.
+ * O único ponto que decide o destino e quando a chegada vale. Aonde a pessoa quer ir é a leitura do árbitro, que só vê a fala; o que
+ * a impede ou segura é do Mestre, que escreve a cena. Sem o árbitro, vale a resposta do Mestre, e um roteiro que já está no destino conta
+ * como chegada. O lugar que a cena escolheu vale quando a fala não cita nenhum.
  */
-export function journey(w: Whereabouts, scene: { /** O lugar que o Mestre escolheu. */ chosen: string; known: string[]; trips: Trip[]; answers: TripAnswer[]; steps: Step[]; speeches: Array<{ who: string; text: string }>; /** Dados ainda abertos. */ rolling: Array<{ who: string; reason: string }> }): Journey {
-  const { chosen, known, trips, answers, steps, speeches, rolling } = scene;
+export function journey(w: Whereabouts, scene: { /** O lugar que o Mestre escolheu. */ chosen: string; known: string[]; trips: Trip[]; answers: TripAnswer[]; steps: Step[]; speeches: Array<{ who: string; text: string }>; /** Dados ainda abertos. */ rolling: Array<{ who: string; reason: string }>; /** Onde cada um termina, pelo árbitro. Vazio: onde já está. */ ends?: Array<{ who: string; at: string }> }): Journey {
+  const { chosen, known, trips, steps, speeches, rolling } = scene;
   const stepOf = (who: string) => steps.find((x) => same(x.who, who));
+  const endOf = (t: Trip) => (t.rolled ? undefined : scene.ends?.find((e) => same(e.who, t.who))?.at);
+  /** O árbitro leu que a pessoa fica, e o roteiro a levou. */
+  const kept: string[] = [];
+  const answers = trips.flatMap((t): TripAnswer[] => {
+    const told = scene.answers.find((x) => x.key === t.key);
+    const scripted = t.options.find((p) => same(p, chosen));
+    const end = endOf(t);
+    if (end !== undefined) {
+      const to = t.options.find((p) => same(p, end));
+      if (!to) return (told?.to || scripted) && kept.push(t.who), [t];
+      return [told && !told.to && !told.looks ? told : { ...t, to }];
+    }
+    if (!told?.looks) return told ? [told] : [];
+    // Sem essa leitura: quem o árbitro viu ir foi, e com o roteiro já no destino o texto vai contar a chegada.
+    const to = scripted ?? (stepOf(t.who)?.goes && t.options.length === 1 ? t.options[0] : undefined);
+    const other = stepOf(t.who);
+    return [to && (!other || other.goes) ? { ...t, to } : told];
+  });
   const acting = speeches.length > 0;
   const stay = { place: w.place, arrived: [], misled: [] };
   // Duas leituras da mesma fala: se o corpo faz outra coisa, e ela não cita o lugar, a pessoa só falou dele.
-  const elsewhere = (t: TripAnswer) => { const acts = stepOf(t.who)?.acts; return Boolean(t.to && acts && contentStems(acts).size > 0 && !tells(acts, t.to, w.place)); };
-  const misled = answers.filter(elsewhere).map((t) => t.who);
+  const elsewhere = (t: TripAnswer) => { if (endOf(t)) return false; const acts = stepOf(t.who)?.acts; return Boolean(t.to && acts && contentStems(acts).size > 0 && !tells(acts, t.to, w.place)); };
+  const misled = [...new Set([...answers.filter(elsewhere).map((t) => t.who), ...kept])];
   // Esperava um dado que ninguém vai rolar: não havia o que pudesse dar errado, e a pessoa chega.
   const settled = answers.map((t) => (t.rolls && rolling.length === 0 ? { ...t, to: t.options.find((p) => same(p, chosen)) ?? t.options[0] } : t));
   const there = settled.filter((t) => t.to && !elsewhere(t));

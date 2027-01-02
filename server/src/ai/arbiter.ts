@@ -45,6 +45,26 @@ export const ARBITER_TOOL: AIToolDefinition = {
   },
 };
 
+const HERE = 'continua_por_aqui';
+/** Quando a fala cita outro lugar conhecido, o árbitro também diz onde a pessoa termina: é a segunda leitura da mesma fala, e não vê o roteiro. */
+export const arbiterTool = (places: string[]): AIToolDefinition => {
+  if (places.length === 0) return ARBITER_TOOL;
+  const tool = structuredClone(ARBITER_TOOL) as unknown as { parameters: { properties: { actions: { items: { properties: Record<string, unknown>; required: string[] } } } } };
+  const row = tool.parameters.properties.actions.items;
+  row.properties = { ...row.properties, c_ends_at: { type: 'string', enum: [HERE, ...places], description: `Onde a pessoa quer estar quando a ação acabar, só pelo que ela disse. ${HERE}: anda por perto, olha para o outro lugar ou só fala dele.` } };
+  row.required = [...row.required, 'c_ends_at'];
+  return tool as unknown as AIToolDefinition;
+};
+/** Onde cada um termina, pela leitura do árbitro. Vazio: continua onde está. Quem ele não leu não aparece. */
+export const parseEnds = (res: AIGenerateResult, characters: Character[], places: string[]): Array<{ who: string; at: string }> => {
+  const raw = res.toolCalls.find((t) => t.name === ARBITER_TOOL.name)?.arguments?.actions;
+  return (Array.isArray(raw) ? raw : []).flatMap((r: Record<string, unknown>) => {
+    const found = findByName(characters, str(r?.a_character));
+    const said = str(r?.c_ends_at);
+    return found.status === 'found' && (said === HERE || places.includes(said)) ? [{ who: found.entry.name, at: said === HERE ? '' : said }] : [];
+  });
+};
+
 const SYSTEM = `Você é o árbitro de uma mesa de RPG. Leia a ação de cada jogador e diga o que ela causa no mundo real a quem a faz. Não conte história.
 - Corpo humano comum: fogo queima, queda quebra, lâmina corta, veneno adoece, gelo congela. Coragem não protege. Poder ou equipamento da ficha pode proteger.
 - Plano, pergunta, ameaça, hipótese e desistência não são feitos.

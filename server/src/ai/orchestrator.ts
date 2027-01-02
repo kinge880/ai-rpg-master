@@ -125,6 +125,10 @@ const WRITER_LIMIT_MS = 9000;
 const LEDGER_LIMIT_MS = 3500;
 /** Com o texto já na tela, esperar mais só adia os botões: a mesma conferência continua e acerta a ficha em seguida. */
 const LIVE_LEDGER_LIMIT_MS = 50;
+/** Quanto as opções esperam pela conferência. */
+const OPTIONS_LIMIT_MS = 4000;
+/** A conferência que passa disto travou: outra tentativa responde antes. */
+const LEDGER_ANSWER_MS = 12_000;
 /** O árbitro completa o que o Mestre esqueceu. Depois disto, a mesa vale mais que ele. */
 const ARBITER_LIMIT_MS = 4500;
 /** Quanto a cena pronta ainda espera por quem lê a oferta. Depois disso ela sai, e a cobrança vem em seguida. */
@@ -209,6 +213,7 @@ const isEffort = (e: Record<string, unknown>) => e?.what === 'pe' && e.change ==
 const isAfflict = (e: Record<string, unknown>) => e?.what === 'condition' && e.change === 'gain';
 /** Vida e experiência que alguém ganha. */
 const isBoost = (e: Record<string, unknown>) => (e?.what === 'hp' || e?.what === 'xp') && e.change === 'gain';
+const saysAmount = (speech: string, amount: number) => amount > 0 && normalizeText(speech).split(' ').some((w) => w && (Number(w) || counted(w)) === amount);
 const isLoss = (e: Record<string, unknown>) => (e?.what === 'gold' || e?.what === 'item') && e.change === 'lose';
 
 /** Este pedido já tirou o objeto da ficha de alguém. */
@@ -239,6 +244,8 @@ export class AIOrchestrator {
   private backstage = new Map<string, Promise<void>>();
   /** Cobrança da cena anterior que ainda espera a leitura da oferta. */
   private payments = new Map<string, Promise<void>>();
+  /** O acerto da ficha de cada cena, na ordem delas. */
+  private settlements = new Map<string, Promise<boolean>>();
   private latestTurn = new Map<string, string>();
   private lastConsistencyReports = new Map<string, EvaluationResult>();
 
@@ -271,6 +278,7 @@ export class AIOrchestrator {
     this.lastConsistencyReports.delete(campaignId);
     this.backstage.delete(campaignId);
     this.payments.delete(campaignId);
+    this.settlements.delete(campaignId);
     this.latestTurn.delete(campaignId);
   }
 
@@ -1069,6 +1077,8 @@ export class AIOrchestrator {
       const saidBy = (id: string | undefined) => contentStems(roundActions.filter((e) => heroOf(e.actorName) === id).map((e) => e.content).join(' '));
       const speaksOf = (id: string | undefined, thing: unknown) => [...contentStems(String(thing ?? ''))].some((w) => saidBy(id).has(w));
       /** Tudo o que já mudou de mãos neste turno e logo antes dele. */
+      /** A última cena recusou este pagamento, que nunca saiu do bolso. */
+      const neverPaid = (this.db.listStoryEvents(campaignId, 60).filter((x) => x.type === 'narration').at(-1)?.metadata?.unpaid ?? []) as Array<{ hero: string; amount: number }>;
       const moved = [...registeredSinceLastScene(this.db, campaignId, factOwnerOf(audience)), ...toolExecutions.filter((t) => t.committed)].flatMap((t) => effectsOf(t.args));
       const charged = effectsOf(args).some((e) => e?.what === 'gold' && e.change === 'lose');
       // "Teodoro escorrega", com a vida saindo de Brida: a causa diz quem foi.
@@ -1124,6 +1134,8 @@ export class AIOrchestrator {
           // Nem o colega recebe o que foi oferecido e recusado: esse dinheiro nunca mudou de mãos.
           const onTable = e.what === 'gold' && roundActions.length > 0 && !moved.some((m) => isLoss(m) && m.what === 'gold');
           if (onTable && (rulings ? rulings.some((r) => r.goldSpent > 0 && r.goldSpent === Number(e.amount)) : noDeal)) return [];
+          // Nem volta ao bolso o que nunca saiu: a oferta que a cena anterior recusou.
+          if (e.what === 'gold' && !moved.some((m) => isLoss(m) && m.what === 'gold' && heroOf(m.who) === hero) && neverPaid.some((p) => heroOf(p.hero) === hero && p.amount === Number(e.amount))) return [];
           // O outro lado de uma entrega que já valeu.
           if (moved.some((m) => isLoss(m) && m.what === e.what && heroOf(m.to) === hero && (e.what === 'gold' || sameThing(m.name, e.name)))) return [];
           // Moedas pagas a alguém do mundo não caem no bolso de um colega de quem ninguém falou.
@@ -1183,6 +1195,8 @@ export class AIOrchestrator {
           if (striker.status === 'found' && target.status === 'found' && !strikes(e.by)) blow ??= { attackerName: striker.entry.name, targetName: target.entry.name };
           return [];
         }
+        // Ninguém fica sem um objeto de que não falou, a não ser que um dado tenha decidido isso.
+        if (isLoss(e) && hero && e.what === 'item' && roundActions.length > 0 && !roundActions.some((x) => cited(x.actorName, e.name)) && !decided.tries.some((t) => heroOf(t.actor) === hero) && !rulingOf(rulings, e.who)?.itemLost) return [];
         if (isLoss(e) && hero && turnedDown && (e.what === 'gold' || rulingOf(rulings, e.who)?.offersItem)) return [];
         if (e?.what === 'gold' && e.change === 'lose' && hero) {
           const said = rulingOf(rulings, e.who)?.goldSpent ?? 0;
@@ -1191,7 +1205,7 @@ export class AIOrchestrator {
           // O mesmo valor de há pouco, sem ninguém dizer que paga agora, é a cobrança antiga voltando.
           if (said === 0 && paidBefore.includes(entryKey(e))) return [];
           // Sem o árbitro, as falas ainda dizem quem ofereceu este valor.
-          const offers = (id: string | undefined) => roundActions.some((x) => heroOf(x.actorName) === id && normalizeText(x.content).split(' ').some((w) => w && (Number(w) || counted(w)) === Number(e.amount)));
+          const offers = (id: string | undefined) => roundActions.some((x) => heroOf(x.actorName) === id && saysAmount(x.content, Number(e.amount)));
           if (!rulings && !offers(hero) && this.db.listCharacters(campaignId).some((c) => c.id !== hero && offers(c.id))) return [];
           if (said === 0) return [e];
           // O jogador disse quanto paga: o valor é esse, uma vez só.
@@ -1578,6 +1592,8 @@ export class AIOrchestrator {
         .filter((e) => !scriptedUpTo!.has(e.id) && (e.type === 'roll_result' || e.metadata?.card === 'fight' || (e.metadata?.registered && !toolExecutions.some((t) => t.output.includes(e.content)))))
         .map((e) => e.id);
     const unmet = new Set<string>();
+    /** Fica com a cena: na próxima, ninguém "devolve" o que nunca saiu. */
+    const unpaid: Array<{ hero: string; amount: number }> = [];
     /** Cobra o que foi aceito e entrega o que foi comprado. Sem resposta nenhuma, quem decide é a conferência, pelo texto. */
     const charge = async (answer: OfferReplies, since?: string) => {
       // Uma cena posterior já pode ter cobrado: a leitura atrasada não cobra de novo.
@@ -1589,6 +1605,9 @@ export class AIOrchestrator {
       for (const h of held.splice(0)) {
         if (answer.refused.includes(h.hero)) {
           unmet.add(h.hero);
+          for (const e of effectsOf(h.args)) if (isLoss(e) && e.what === 'gold') unpaid.push({ hero: h.hero, amount: Number(e.amount) });
+          const scene = since && this.db.listStoryEvents(campaignId, 60).find((e) => e.id === since);
+          if (scene) this.db.updateEventMetadata(campaignId, scene.id, { ...scene.metadata, unpaid });
           continue;
         }
         const committed = [...paidLater, ...toolExecutions.filter((t) => t.committed).flatMap((t) => effectsOf(t.args).length ? effectsOf(t.args) : t.toolName === 'update_character' && Number(t.args.goldDelta) < 0 ? [{ who: t.args.characterName, what: 'gold', change: 'lose' }] : t.toolName === 'trade' ? [{ who: t.args.characterName, what: t.args.itemName && t.args.action !== 'buy' ? 'item' : 'gold', change: 'lose' }] : [])];
@@ -1899,7 +1918,7 @@ export class AIOrchestrator {
           let res: AIGenerateResult;
           if (audience.mode === 'private') res = await ask('conferencia', ledgerRequest(current, facts), ...ledgerPatience);
           else {
-            const answer = ask('conferencia', ledgerRequest(current, facts), 20000, 1);
+            const answer = ask('conferencia', ledgerRequest(current, facts), LEDGER_ANSWER_MS, 1);
             optionsRead = answer.then(parseOptions, () => []);
             let over: NodeJS.Timeout | undefined;
             const first = await Promise.race([answer, new Promise<undefined>((r) => (over = setTimeout(() => r(undefined), trace.firstTextMs ? LIVE_LEDGER_LIMIT_MS : LEDGER_LIMIT_MS)))]).finally(() => clearTimeout(over));
@@ -2137,7 +2156,10 @@ export class AIOrchestrator {
           // Não segura a cena: se demorar mais que voz e imagem, as opções aparecem em seguida.
           const read = outcome === 'replaced' ? undefined : optionsRead;
           // A conferência foi recusada: outro pedido agora também seria, e a releitura dela traz as opções.
-          void (read ?? Promise.resolve(undefined)).then((options) => options?.length || (options && providerName === 'nvidia') ? options : suggest(cleanNarration)).then((options) => {
+          // Quem já leu a cena não espera uma conferência lenta: com vaga no provedor, as opções vêm de um pedido pequeno.
+          let wait: NodeJS.Timeout | undefined;
+          const slow = new Promise<undefined>((r) => (wait = setTimeout(() => (providerName !== 'nvidia' || this.hasRoom()) && r(undefined), OPTIONS_LIMIT_MS).unref()));
+          void Promise.race([read ?? Promise.resolve(undefined), slow]).finally(() => clearTimeout(wait)).then((options) => options?.length || (options && providerName === 'nvidia') ? options : suggest(cleanNarration)).then((options) => {
             try {
               if (showOptions(options) && delivery.published) this.onMediaReady?.(campaignId);
             } catch {
@@ -2165,6 +2187,7 @@ export class AIOrchestrator {
           ...(ready?.audioUrl ? { audioUrl: ready.audioUrl } : {}),
           deliveryChannel: isPrivateDelivery ? 'player_private' : 'public',
           ...(unreal.size + compiled.unheard.length > 0 ? { imagined: [...unreal.values(), ...compiled.unheard] } : {}),
+          ...(unpaid.length ? { unpaid } : {}),
           ...(untoldNow().length ? { untold: untoldNow() } : {}),
           ...(ignored.length ? { unanswered: roundActions.filter((e) => ignored.includes(e.actorName ?? '')).map((e) => `${e.actorName}: ${e.content}`.slice(0, 400)) } : {}),
         },
@@ -2222,10 +2245,20 @@ export class AIOrchestrator {
           if (providerName !== 'nvidia' && stands()) await chargeSure(scene.id);
         })
         .catch(() => {});
+      // A ficha não espera os bastidores das cenas anteriores, só o acerto delas: atrás daquela fila, ela chegava um minuto depois.
+      const settling = (this.settlements.get(campaignId) ?? Promise.resolve(false))
+        .then(() => paying)
+        .then(() => (ledger.status === 'unavailable' && audience.mode !== 'private' ? settleLate(cleanNarration, stands, inFight) : false))
+        .then((done) => {
+          if (done) this.onMediaReady?.(campaignId);
+          return done;
+        })
+        .catch(() => false);
+      this.settlements.set(campaignId, settling);
+      void settling.then(() => this.settlements.get(campaignId) === settling && this.settlements.delete(campaignId));
       const run = async () => {
-        await paying;
-        if (ledger.status === 'unavailable' && audience.mode !== 'private') changed = await settleLate(cleanNarration, stands, inFight).catch(() => false);
-        if (changed) this.onMediaReady?.(campaignId);
+        // Os bastidores contam com a ficha já acertada.
+        if (await settling) changed = true;
         // O que o jogador disse já está dito: não depende de a IA dos bastidores se lembrar de anotar.
         await recalling;
         if (unread && stands()) {

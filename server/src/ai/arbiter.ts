@@ -251,7 +251,7 @@ export const OFFER_TOOL: AIToolDefinition = {
           properties: {
             a_character: { type: 'string', description: 'Quem ofereceu.' },
             b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
-            c_payment: { type: 'string', enum: ['pegou', 'nao_quis_ou_devolveu', 'nao_mostra'], description: 'O que a outra pessoa fez com o dinheiro ou objeto oferecido. Pegar com desdém, raiva ou pressa ainda é pegou.' },
+            c_payment: { type: 'string', enum: ['com_a_outra_pessoa', 'com_quem_ofereceu', 'nao_mostra'], description: 'Com quem o dinheiro ou objeto oferecido está na última frase da cena. Pego com desdém, raiva ou pressa: com_a_outra_pessoa. Recusado, empurrado de volta ou devolvido: com_quem_ofereceu.' },
             c_request: { type: 'string', enum: ['atendeu', 'negou', 'ainda_nao_respondeu', 'nada_foi_pedido'], description: 'O que ela fez com o pedido que vinha junto. atendeu: vendeu, serviu, fez ou contou alguma coisa do que foi perguntado, mesmo de má vontade ou em voz baixa, com uma resposta vaga ou mandando embora depois. negou: disse não, pediu mais, e nada entregou nem contou. ainda_nao_respondeu: a cena termina sem nenhuma palavra dela sobre o que foi pedido.' },
             d_gets: { type: 'string', description: 'O que quem ofereceu recebeu em troca, só o nome. Vazio se nada.' },
             e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'lugar_ou_coisa_enorme', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila. lugar_ou_coisa_enorme: casa, torre, navio.' },
@@ -285,7 +285,7 @@ export function parseOffers(res: AIGenerateResult, characters: Character[], offe
     if (found.status !== 'found') continue;
     const name = found.entry.name;
     // São duas perguntas porque uma só se confundia: quem pega as moedas e responde de má vontade aceitou.
-    if (r.c_payment === 'nao_quis_ou_devolveu' || r.c_request === 'negou' || r.c_request === 'ainda_nao_respondeu') out.refused.push(name);
+    if (r.c_payment === 'com_quem_ofereceu' || r.c_request === 'negou' || r.c_request === 'ainda_nao_respondeu' || (r.c_payment === 'nao_mostra' && r.c_request !== 'atendeu')) out.refused.push(name);
     else if (r.c_request === 'atendeu' || r.c_request === 'nada_foi_pedido') accepted.add(name);
     if (r.e_gets_is === 'lugar_ou_coisa_enorme') out.tooBig.push(name);
     // Só vale o objeto que o jogador disse querer: o resto é a conferência quem lê no texto.

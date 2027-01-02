@@ -1,5 +1,5 @@
 import type { Character, Effect, GameEvent, NPCEntity, WorldFact, WorldFactKind } from '@rpg/shared';
-import { WORLD_FACT_LABELS } from '@rpg/shared';
+import { CONDITION_RULES, WORLD_FACT_LABELS } from '@rpg/shared';
 import type { GameDatabase } from '../db/database.js';
 import type { WorldManager } from '../world/worldManager.js';
 import { rollDiceExpression } from '../engine/dice.js';
@@ -61,7 +61,7 @@ export const LEDGER_TOOL: AIToolDefinition = {
             },
             b_nature: NATURE_SCHEMA,
             c_wound: { type: 'string', enum: ['ferimento_novo', 'dor_ou_ferida_antiga', 'nenhum_ferimento'], description: 'ferimento_novo: o trecho mostra o corpo sendo atingido, cortado, queimado ou envenenado agora. dor_ou_ferida_antiga: o que já doía continua doendo. nenhum_ferimento: ouviu, viu, achou, temeu, ou o perigo só se aproximou.' },
-            d_hit_by: { type: 'string', description: 'Só em ferimento: quem deu o golpe. "ambiente" em queda, fogo, veneno, armadilha. Vazio se não há ferimento.' },
+            d_hit_by: { type: 'string', description: 'Em ferimento ou condição: quem ou o que causou. "ambiente" em queda, fogo, veneno, armadilha. "ninguém" se a própria pessoa fez ou só está assim.' },
             kind: {
               type: 'string',
               enum: [
@@ -474,6 +474,8 @@ export async function applyNarratedChanges(params: {
   paidBefore?: (hero: string, amount: number | undefined) => boolean;
   /** A cena contou uma luta, mesmo já encerrada: quem tira vida nela é o combate, nunca o texto. */
   fight?: boolean;
+  /** A cena já foi lida: só se acerta o que mudou de mãos ou feriu. */
+  late?: boolean;
 }): Promise<{ applied: ToolExecutionRecord[]; mismatches: string[]; denied: string[] }> {
   const { db, world, campaignId, narration } = params;
   const applied: ToolExecutionRecord[] = [];
@@ -697,7 +699,9 @@ export async function applyNarratedChanges(params: {
         const named = readCondition(change.condition);
         if (!named) break;
         // Na luta, o que o golpe causa é do combate: o texto costuma trocar quem bateu por quem apanhou.
-        if (fight && adding) break;
+        // Ficar parado, calado ou atento não é condição: ela precisa de causa de fora e de uma regra que a explique.
+        const outside = change.hitBy && !/^(?:ningu|nenhum|nada|vazio)/i.test(change.hitBy) && world.findCharacter(campaignId, change.hitBy)?.id !== char.id;
+        if (adding && (fight || params.late || !outside || !Object.keys(CONDITION_RULES).some((c) => normalizeText(c) === normalizeText(named)))) break;
         const cond = normalizeText(named);
         // Morte, desmaio e sangramento decorrem dos PV, nunca só do texto.
         if (['morto', 'inconsciente', 'sangrando'].includes(cond)) break;

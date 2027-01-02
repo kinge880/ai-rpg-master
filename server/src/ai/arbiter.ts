@@ -26,7 +26,7 @@ export const ARBITER_TOOL: AIToolDefinition = {
             b_kind: { type: 'string', enum: KINDS, description: 'faz: a pessoa age de fato, agora: mexe, usa, paga, entrega. ataca: golpeia ou atira em outra pessoa ou criatura, agora, para ferir. Segurar, empurrar e jogar algo fora é faz. procura: examina, lê, segue, escuta, revista ou paga para descobrir algo. pergunta e pensa: nada acontece ainda.' },
             c_body: { type: 'string', description: 'O que acontece com o corpo de quem faz. Até 12 palavras.' },
             d_harm: { type: 'string', enum: ['none', 'minor', 'moderate', 'severe', 'deadly'], description: 'Gravidade do ferimento de quem faz.' },
-            e_fall_meters: { type: 'number', description: 'Metros de queda livre. 0 se não há, ou se corda, água ou magia segura.' },
+            e_fall_meters: { type: 'number', description: 'Metros que o corpo de QUEM FAZ cai. Queda de outra pessoa não conta. 0 se não há, ou se corda, água ou magia segura.' },
             f_gold_spent: { type: 'number', description: 'Quantas moedas o jogador disse que entrega agora. 0 se não disse quantas, ou se ainda está negociando.' },
             g_item_lost: { type: 'string', description: 'Item próprio que acaba, quebra ou vai embora. Vazio se nenhum.' },
             g_item_to: { type: 'string', description: 'Quem fica com esse item, pelo nome. "ninguém" se ele acaba, quebra ou se perde.' },
@@ -59,6 +59,8 @@ export interface Ruling {
   itemTo?: string;
   /** O item foi oferecido a alguém do mundo, que pode não querer. */
   offersItem?: boolean;
+  /** Pode dar errado. */
+  canFail?: boolean;
   /** O que resiste é um objeto: nunca vira inimigo. */
   thing?: boolean;
   /** Alguém resiste: o resultado é do dado. */
@@ -118,17 +120,24 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
     const costs = !target;
     // Quem paga para descobrir também paga.
     const spends = costs;
+    const goldSpent = spends ? Math.max(0, Math.round(num(r.f_gold_spent))) : 0;
+    // Ninguém perde um item de que não falou.
+    const itemLost = spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined;
+    const offersItem = Boolean(itemLost) && !itemTo && Boolean(named(r.g_item_to));
+    // Oferecer algo não machuca: o perigo que a conversa cita é de outra pessoa.
+    const bodily = costs && goldSpent === 0 && !offersItem;
+    const canFail = r.k_can_fail === true || r.k_can_fail === 'true';
     return [{
       character: found.entry.name,
-      harm: !costs ? undefined : (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
-      fallMeters: costs && fall >= 3 ? Math.min(60, fall) : undefined,
-      goldSpent: spends ? Math.max(0, Math.round(num(r.f_gold_spent))) : 0,
-      // Ninguém perde um item de que não falou.
-      itemLost: spends && r.b_kind !== 'procura' && item.status === 'found' && [...contentStems(item.entry.name)].some((s) => said.has(s)) ? item.entry.name : undefined,
+      harm: !bodily ? undefined : (['minor', 'moderate', 'severe', 'deadly'] as const).find((h) => h === r.d_harm),
+      fallMeters: bodily && fall >= 3 ? Math.min(60, fall) : undefined,
+      goldSpent,
+      itemLost,
       itemTo,
-      offersItem: !itemTo && Boolean(named(r.g_item_to)),
+      offersItem,
       thing,
-      opposed: named(r.h_opposed),
+      canFail,
+      opposed: named(r.h_opposed) ?? (canFail && bodily && kindOf(r) === 'faz' ? 'obstáculo' : undefined),
       attacks: target,
       attribute: str(r.i_attribute) || undefined,
       dc: Math.max(8, Math.min(22, num(r.j_difficulty) || 13)),
@@ -152,6 +161,43 @@ export function parseCertain(res: AIGenerateResult, actions: Action[], character
     const said = contentStems(actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' '));
     const withSomeone = npcs.some((n) => [...contentStems(n.name)].some((w) => said.has(w)));
     return withSomeone && !hurtsSelf && !(Number(r.f_gold_spent) > 0) ? [] : [found.entry.name];
+  });
+}
+
+/** Lê no roteiro se a oferta foi aceita. Roda enquanto o narrador escreve: a cobrança espera por ela, a mesa não. */
+export const OFFER_TOOL: AIToolDefinition = {
+  name: 'judge_offers',
+  description: 'Uma entrada para cada oferta.',
+  parameters: {
+    type: 'object',
+    properties: {
+      offers: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            a_character: { type: 'string', description: 'Quem ofereceu.' },
+            b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
+            c_result: { type: 'string', enum: ['aceita', 'recusada', 'em_aberto'], description: 'aceita: pegou, vendeu, respondeu ou serviu o que foi pago, ou a cena não mostra objeção. recusada: disse não, devolveu, ignorou o dinheiro ou se ofendeu. em_aberto: pediu mais ou ainda pensa.' },
+          },
+          required: ['a_character', 'b_reply', 'c_result'],
+        },
+      },
+    },
+    required: ['offers'],
+  },
+};
+export const buildOfferMessages = (offers: Action[], scene: string): AIMessage[] => [
+  { role: 'system', content: `Em uma mesa de RPG, jogadores ofereceram dinheiro ou objetos. Leia a cena e diga se cada oferta foi aceita. Responda chamando ${OFFER_TOOL.name}.` },
+  { role: 'user', content: `OFERTAS\n${offers.map((o) => `- ${o.actor}: ${o.text}`).join('\n')}\n\nCENA\n${scene}` },
+];
+/** Quem não foi aceito. undefined quando não houve resposta. */
+export function parseOffers(res: AIGenerateResult, characters: Character[]): string[] | undefined {
+  const raw = res.toolCalls.find((t) => t.name === OFFER_TOOL.name)?.arguments?.offers;
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((r: Record<string, unknown>) => {
+    const found = r && (r.c_result === 'recusada' || r.c_result === 'em_aberto') ? findByName(characters, str(r.a_character)) : undefined;
+    return found?.status === 'found' ? [found.entry.name] : [];
   });
 }
 

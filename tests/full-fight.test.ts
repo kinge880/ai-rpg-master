@@ -14,7 +14,7 @@ beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
 
 /** Uma mesa com IA roteirizada: cada etapa responde o que o teste mandar, inclusive os erros vistos com a IA de verdade. */
-function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean }) {
+function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean; reply?: string }) {
   db = new GameDatabase(':memory:');
   const world = new WorldManager(db);
   const ai = new AIOrchestrator(db, world);
@@ -36,6 +36,7 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Ro
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const call = (args: Row) => ({ ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] });
       if (req.toolChoice === 'judge_actions') return ai_.judge ? call({ actions: ai_.judge() }) : base;
+      if (req.toolChoice === 'judge_offers') return ai_.reply ? call({ offers: [{ a_character: 'Brida', b_reply: '', c_result: ai_.reply }] }) : base;
       if (req.toolChoice === 'direct_scene') return call({ a_rules: (ai_.rules?.() ?? []).map(([tool, args]) => ({ tool, args })), beats: [{ cause: 'mundo', text: 'A areia range.' }], hook: 'A luta segue.', ...ai_.brief?.() });
       // A conferência lenta: falha dentro do prazo da cena e responde depois dela.
       if (ai_.late && req.toolChoice === 'report_narrated_changes' && reads++ % 2 === 0) throw new Error('prazo');
@@ -461,5 +462,82 @@ describe('Terceira medição na mesa de verdade', () => {
     expect(dropSentences(text, ['"Ladrões!'])).toBe('"Não levem o selo! Fora daqui!", grita o guarda. A maré sobe.');
     expect(dropSentences(text, ['Fora daqui!", grita o guarda.'])).toBe('"Ladrões! Não levem o selo!" A maré sobe.');
     expect(repeatedSentences('"Não levem o selo!" O vento muda.', ['O guarda cospe. "Não levem o selo!"'])).toHaveLength(1);
+  });
+});
+
+describe('Quarta medição na mesa de verdade', () => {
+  const pay = (amount = 5, more: Row[] = []): Tool => ['apply_consequences', { cause: 'Pagamento', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount }, ...more] }];
+  const rope = { who: 'Brida', what: 'item', change: 'gain', name: 'Corda', nature: 'coisa_que_se_guarda' };
+
+  it('sem resposta do Mestre sobre a oferta, quem lê o roteiro decide, e a cobrança espera', async () => {
+    for (const [reply, paid] of [['recusada', 0], ['em_aberto', 0], ['aceita', 5], [undefined, 5]] as const) {
+      for (const byMaster of [true, false]) {
+        const t = table({ reply, judge: () => [judged('Brida', 'faz', { f_gold_spent: 5, e_fall_meters: 5, d_harm: 'severe' })], rules: () => (byMaster ? [pay(5, [rope])] : []), brief: () => ({ deal: 'sem_oferta' }) });
+        const { gold, hpCurrent } = t.hero('Brida');
+        t.act('Brida', 'Ofereço cinco moedas a Iracema se ela se jogar no mar');
+        await t.turn();
+        const now = t.hero('Brida');
+        expect(gold - now.gold, `${reply} ${byMaster}`).toBe(paid);
+        expect(now.inventory.some((i) => i.name === 'Corda')).toBe(byMaster && paid > 0);
+        expect([now.hpCurrent, now.conditions]).toEqual([hpCurrent, []]);
+        expect(t.told.at(-1)).toContain('Brida oferece 5 moedas');
+        db.close();
+      }
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('sem dinheiro, a recusa já chega ao narrador', async () => {
+    const t = table({ judge: () => [judged('Brida', 'faz', { f_gold_spent: 500 })], rules: () => [pay(500)] });
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Compro o farol por 500 moedas');
+    await t.turn();
+    expect(t.hero('Brida').gold).toBe(gold);
+    expect(t.told.at(-1)).toContain('NÃO ACONTECEU');
+  });
+
+  it('quem não agiu não foge, não rola e não ataca; golpe só existe quando o combate o resolve', async () => {
+    const t = table({
+      rules: () => [
+        ['request_roll', { targetCharacterName: 'Teodoro', reason: 'Fugir da ponte', dc: 13, failHarm: 'minor' }],
+        ['resolve_attack', { attackerName: 'Teodoro', targetName: 'Guarda' }],
+        ['update_tactical_map', { tokenName: 'Guarda', hpDelta: -2 }],
+      ],
+      brief: () => ({ beats: [{ cause: 'Teodoro', text: 'Teodoro corre para fora da ponte.' }, { cause: 'mundo', text: 'A ponte balança.' }] }),
+    });
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 14 }] });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === 'Brida') });
+    t.act('Brida', 'Recuo um passo');
+    await t.turn();
+    expect(t.pending()).toHaveLength(0);
+    expect(t.foes()[0].hpCurrent).toBe(14);
+    expect(t.told.at(-1)).not.toContain('corre para fora');
+    expect(t.told.at(-1)).toContain('A ponte balança');
+  });
+
+  it('o golpe do inimigo que errou chega ao narrador como erro, sem o acerto que o Mestre previu', async () => {
+    const t = table({
+      rules: () => [['resolve_attack', { attackerName: 'Guarda', targetName: 'Brida' }]],
+      brief: () => ({ beats: [{ cause: 'mundo', text: 'O guarda acerta Brida na coxa.' }, { cause: 'mundo', text: 'A chuva aperta.' }] }),
+    });
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 14 }] });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === 'Guarda') });
+    vi.spyOn(Math, 'random').mockReturnValue(0.06);
+    await t.turn();
+    expect(t.told.at(-1)).not.toContain('na coxa');
+    expect(t.told.at(-1)).toMatch(/Guarda atacou Brida e (?:ERROU|ACERTOU)/);
+    expect(t.told.at(-1)).not.toMatch(/d20|PV restante/);
+  });
+
+  it('obstáculo que pode dar errado pede dado, mesmo sem nome, e ficar parado não é condição', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'faz', { h_opposed_is: 'coisa' })],
+      story: () => 'Brida encosta o ombro na madeira da porta. Teodoro fica parado, em silêncio, junto da escada.',
+      read: () => ({ changes: ['Paralisado', 'Silêncio', 'Parado'].map((condition) => ({ a_status: 'concluido', b_nature: 'estado_que_atrapalha', c_wound: 'nenhum_ferimento', d_hit_by: 'ninguém', kind: 'condition_add', character: 'Teodoro', condition, evidence: 'Teodoro fica parado, em silêncio' })) }),
+    });
+    t.act('Brida', 'Arrombo a porta');
+    await t.turn();
+    expect(t.pending()).toHaveLength(1);
+    expect(t.hero('Teodoro').conditions).toEqual([]);
   });
 });

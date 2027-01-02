@@ -70,6 +70,8 @@ export interface Ruling {
   seeks?: boolean;
   /** Vai a outro lugar. */
   goes?: boolean;
+  /** O que o corpo faz, quando a ação não é ir a outro lugar. */
+  acts?: string;
   /** É um golpe, mesmo que contra uma coisa. */
   strikes?: boolean;
   /** A ação tenta ferir alguém: nunca se resolve sem dado. */
@@ -232,6 +234,7 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
       opposed: opponent(r) ?? ((canFail && bodily && kindOf(r) === 'faz') || (thing && r.b_kind === 'ataca') ? 'obstáculo' : undefined),
       seeks: r.b_kind === 'procura',
       goes: r.b_kind === 'vai',
+      ...(r.b_kind === 'faz' && str(r.c_body) ? { acts: str(r.c_body) } : {}),
       strikes: r.b_kind === 'ataca',
       attacks: target,
       attribute: str(r.i_attribute) || undefined,

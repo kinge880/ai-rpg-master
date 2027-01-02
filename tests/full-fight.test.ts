@@ -5,7 +5,7 @@ import { parseOffers } from '../server/src/ai/arbiter.js';
 import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../server/src/ai/orchestrator.js';
 import { parseLedgerNews } from '../server/src/ai/stateLedger.js';
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
-import { repeatedSentences } from '../server/src/ai/sceneBrief.js';
+import { repeatedSentences, rulesIn } from '../server/src/ai/sceneBrief.js';
 import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
@@ -1949,5 +1949,35 @@ describe('Décima oitava medição na mesa de verdade', () => {
     await t.turn();
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').inventory.map((i) => [i.name, i.quantity])).toEqual(before);
+  });
+});
+
+describe('Resposta curta do Mestre', () => {
+  it('com um dado pedido, o roteiro pode vir sem acontecimentos: a cena sai sem pedir outro', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'procura')],
+      rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Achar pegadas', dc: 13 }]],
+      brief: () => ({ beats: [], hook: undefined }),
+    });
+    const asked: string[] = [];
+    const { customProviders: all } = t.ai as unknown as { customProviders: Map<string, { generate: (r: AIGenerateParams) => Promise<AIGenerateResult> }> };
+    const mine = all.get('teste')!;
+    all.set('teste', { ...mine, generate: (r: AIGenerateParams) => (asked.push(`${r.toolChoice}:${r.tools?.length ?? 0}`), mine.generate(r)) });
+    t.act('Brida', 'Procuro pegadas no píer');
+    const { narrationEvent } = await t.turn();
+    expect(asked.filter((a) => a.startsWith('direct_scene'))).toHaveLength(1);
+    expect(t.pending()).toHaveLength(1);
+    expect(t.told.at(-1)).toMatch(/AINDA NÃO ACONTECEU.*Procuro pegadas/s);
+    expect(narrationEvent?.content).toMatch(/areia range/);
+  });
+
+  it('as regras escritas como texto, com um fecho trocado, ainda chegam ao servidor', () => {
+    db = new GameDatabase(':memory:');
+    const roll = { tool: 'request_roll', args: { targetCharacterName: 'Brida', reason: 'Achar "pegadas" no píer]', dc: 13 } };
+    const pay = { tool: 'apply_consequences', args: { cause: 'Corda', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 2 }] } };
+    const good = JSON.stringify([roll, pay]);
+    const read = (a_rules: unknown) => rulesIn({ id: 'x', name: 'direct_scene', arguments: { a_rules } }, ['request_roll', 'apply_consequences']).map((c) => ({ tool: c.name, args: c.arguments }));
+    for (const broken of [good, [roll, pay], good.slice(0, -1), good.slice(0, -4), good.replace('}]}}]', '}}}]'), `${good}}`, good.replace(/\}\]$/, ']')]) expect(read(broken), String(broken)).toEqual([roll, pay]);
+    expect(read('nada muda')).toEqual([]);
   });
 });

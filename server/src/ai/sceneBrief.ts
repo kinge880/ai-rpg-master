@@ -22,12 +22,12 @@ const SCENE_TOOL: AIToolDefinition = {
         type: 'array',
         maxItems: 3,
         description:
-          'De 1 a 3 acontecimentos novos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Nunca explique o motivo escondido.',
+          'De 1 a 3 acontecimentos novos em ordem, só o que se vê, ouve ou sente: primeiro o resultado do que CADA personagem fez, pelo nome, depois a reação do mundo. Quem vai rolar um dado agora não entra aqui: a cena para antes do resultado, e basta um acontecimento do mundo. Nunca explique o motivo escondido.',
         items: {
           type: 'object',
           properties: {
             cause: CAUSE,
-            text: { type: 'string', description: 'O que acontece, em até 15 palavras.' },
+            text: { type: 'string', description: 'O que acontece, em até 12 palavras, sem descrever de novo a pessoa ou o lugar. O que alguém diz vai só em npcs.' },
           },
           required: ['cause', 'text'],
         },
@@ -35,13 +35,13 @@ const SCENE_TOOL: AIToolDefinition = {
       npcs: {
         type: 'array',
         maxItems: 2,
-        description: 'Até 2 NPCs que agem na cena, cada um com jeito próprio. Quem já está em beats não se repete aqui.',
+        description: 'Até 2 NPCs que agem na cena, cada um com jeito próprio. Quem já está em beats não se repete aqui, nem quem só reagiria a uma ação que o dado ainda vai decidir.',
         items: {
           type: 'object',
           properties: {
             name: { type: 'string' },
             cause: CAUSE,
-            reaction: { type: 'string', description: 'O que faz de novo e o tom, em até 15 palavras, conforme o temperamento, o que quer e o que já viveu com o grupo.' },
+            reaction: { type: 'string', description: 'O que faz de novo e o tom, em até 12 palavras, conforme o temperamento, o que quer e o que já viveu com o grupo.' },
             says: { type: 'string', description: 'O que afirma em voz alta. Pode ser mentira: não avise que é. Se alguém pagou por uma resposta e foi aceito, a resposta vem aqui, completa.' },
           },
           required: ['name', 'cause', 'reaction'],
@@ -50,22 +50,21 @@ const SCENE_TOOL: AIToolDefinition = {
       reveals: {
         type: 'array',
         maxItems: 1,
-        description: 'Segredos que um personagem descobre DE VERDADE nesta cena, por mérito do que fez. Quase sempre vazio.',
+        description: 'Segredos que um personagem descobre DE VERDADE nesta cena, por mérito do que fez. Só escreva este campo se houver um.',
         items: {
           type: 'object',
           properties: {
             earnedBy: { type: 'string', description: 'O personagem de jogador que descobriu, ou "ninguém" se só aconteceu na frente deles.' },
-            how: { type: 'string', description: 'O que ele fez nesta rodada que levou ao segredo.' },
             secret: { type: 'string' },
           },
-          required: ['earnedBy', 'how', 'secret'],
+          required: ['earnedBy', 'secret'],
         },
       },
-      place: { type: 'string', description: 'Só se o grupo mudou de lugar: o nome do lugar novo.' },
-      hook: { type: 'string', description: 'A situação em aberto que pede uma decisão dos jogadores.' },
+      place: { type: 'string', description: 'Só escreva este campo se o grupo mudou de lugar: o nome do lugar novo.' },
+      hook: { type: 'string', description: 'A situação em aberto que pede uma decisão, em até 12 palavras, sem perguntar o que fazem. Não escreva este campo se alguém vai rolar um dado.' },
       pace: { type: 'string', enum: ['rapido', 'normal', 'lento'], description: 'rapido em luta e fuga, lento em mistério e conversa.' },
     },
-    required: ['deal', 'beats', 'hook'],
+    required: ['deal', 'beats'],
   },
 };
 
@@ -81,7 +80,7 @@ export const briefTool = (rules: string[]): AIToolDefinition => ({
       a_rules: {
         type: 'array',
         maxItems: 6,
-        description: 'O que muda na mesa. Primeiro apply_consequences para tudo que acontece com certeza: pagar, gastar, entregar, beber, queimar-se, cair. request_roll só se alguém ou algo resiste e a falha mudaria a cena. Vazio se nada muda.',
+        description: 'O que muda na mesa. Primeiro apply_consequences para tudo que acontece com certeza: pagar, gastar, entregar, beber, queimar-se, cair. request_roll só se alguém ou algo resiste e a falha mudaria a cena. Só o que muda AGORA: o que já foi pago, entregue ou ferido em cenas anteriores não volta. Vazio se nada muda.',
         items: {
           type: 'object',
           properties: { tool: { type: 'string', enum: [...rules].sort((a, b) => Number(b === 'apply_consequences') - Number(a === 'apply_consequences')) }, args: { type: 'object', description: 'Os campos dessa ferramenta, só os necessários.' } },
@@ -90,7 +89,7 @@ export const briefTool = (rules: string[]): AIToolDefinition => ({
       },
       ...(SCENE_TOOL.parameters.properties as object),
     },
-    required: ['a_rules', 'deal', 'beats', 'hook'],
+    required: ['a_rules', 'deal', 'beats'],
   },
 });
 /** Só a cena, para quando ela faltou. */
@@ -98,10 +97,35 @@ export const BRIEF_TOOL = SCENE_TOOL;
 
 /** As ferramentas pedidas dentro do roteiro viram chamadas comuns, conferidas pelo servidor como sempre. */
 export function rulesIn(call: AIToolCall, allowed: string[]): AIToolCall[] {
-  return objects(call.arguments?.a_rules).flatMap((r, i) => {
+  const given = call.arguments?.a_rules;
+  return objects(typeof given === 'string' ? mended(given) : given).flatMap((r, i) => {
     const args = typeof r.args === 'string' ? parsed(r.args) : r.args;
     return allowed.includes(text(r.tool)) && args && typeof args === 'object' ? [{ id: `${call.id}-${i}`, name: text(r.tool), arguments: args as Record<string, unknown> }] : [];
   });
+}
+/** A lista veio escrita como texto, às vezes com um colchete ou uma chave trocados: fecha o que ficou aberto e ignora o que fecha sem ter aberto. */
+function mended(s: string): unknown {
+  const whole = parsed(s);
+  if (whole !== undefined) return Array.isArray(whole) ? whole : [whole];
+  const open: string[] = [];
+  let out = '';
+  let quoted = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quoted && c === '\\') out += c + (s[++i] ?? '');
+    else if (c === '"') {
+      quoted = !quoted;
+      out += c;
+    } else if (!quoted && (c === '{' || c === '[')) {
+      open.push(c === '{' ? '}' : ']');
+      out += c;
+    } else if (!quoted && (c === '}' || c === ']')) {
+      // Fecha também o que ficou aberto por dentro.
+      if (open.includes(c)) for (let end = ''; end !== c; out += end) end = open.pop()!;
+    } else out += c;
+  }
+  const fixed = parsed(out + (quoted ? '"' : '') + open.reverse().join(''));
+  return Array.isArray(fixed) ? fixed : fixed ? [fixed] : [];
 }
 const parsed = (s: string): unknown => {
   try {
@@ -157,7 +181,9 @@ export function readBrief(args: Record<string, unknown> | undefined): SceneBrief
     place: text(args.place) || undefined,
     pace: args.pace === 'rapido' || args.pace === 'lento' ? args.pace : 'normal',
   };
-  return brief.beats.length > 0 || brief.npcs.length > 0 ? brief : undefined;
+  // Com um dado pedido, a cena pode não ter mais nada a contar: ela para antes dele.
+  const rolls = typeof args.a_rules === 'string' ? /request_roll|resolve_attack/.test(args.a_rules) : objects(args.a_rules).some((r) => r.tool === 'request_roll' || r.tool === 'resolve_attack');
+  return brief.beats.length > 0 || brief.npcs.length > 0 || rolls ? brief : undefined;
 }
 
 /** Trechos { ... } completos de um texto, mesmo com chaves dentro de aspas. Um bloco cortado no meio vai até o fim. */
@@ -397,7 +423,7 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
 
 /** Ficha, dado e roteiro saem da mesma resposta: pedidos separados decidiam finais diferentes para a mesma ação. */
 export const DIRECT_NOW = `[DIREÇÃO] Decida uma vez só, em uma única chamada de ${SCENE_TOOL.name}. Em a_rules, as ferramentas que a situação exige. Em beats, a cena que elas produzem: nada ganho, perdido, pago ou ferido em um só dos dois. Dano só quando algo machuca o corpo nesta cena, nunca por ver, ouvir, achar ou temer.
-O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Por dinheiro ninguém arrisca a vida, trai os seus nem entrega o que ama: a pessoa recusa do jeito dela. Se a ação de alguém pede um dado, não conte o resultado dela.
+O que é certo acontece sem dado e vai para a ficha. Atacar alguém sempre pede dado. Por dinheiro ninguém arrisca a vida, trai os seus nem entrega o que ama: a pessoa recusa do jeito dela. Quem vai rolar um dado agora fica fora de beats, npcs, reveals e hook: isso só se decide depois do dado.
 A cena anda: cada acontecimento muda algo. Imagem, gesto, fala e ameaça que as últimas cenas já mostraram não voltam iguais: aproxime, transforme ou encerre.
 Seja breve: cada campo com o mínimo de palavras.`;
 export const SCRIPT_MISSING = `[ROTEIRO] Falta entregar a cena. Chame ${BRIEF_TOOL.name} agora, de acordo com os resultados acima.`;

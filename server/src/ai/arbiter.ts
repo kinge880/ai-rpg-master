@@ -131,6 +131,19 @@ export function withTargets(res: AIGenerateResult, types: Map<string, boolean>):
   return { ...res, toolCalls: res.toolCalls.map((t) => (t.name === ARBITER_TOOL.name ? { ...t, arguments: { ...t.arguments, actions } } : t)) };
 }
 
+/** Quem já luta, ou age na cena, é criatura, mesmo feito de pedra: o golpe contra ele não é um teste contra um objeto. */
+export function withCreatures(res: AIGenerateResult, actions: Action[], creatures: string[]): AIGenerateResult {
+  const heads = creatures.map((name) => ({ name, head: [...contentStems(name)][0] })).filter((c) => c.head);
+  if (heads.length === 0) return res;
+  const row = (r: Record<string, unknown>) => {
+    if (r.b_kind !== 'ataca' || r.h_opposed_is !== 'coisa') return r;
+    const said = contentStems(str(r.h_opposed) || actions.filter((a) => findByName([{ name: a.actor }], str(r.a_character)).status === 'found').map((a) => a.text).join(' '));
+    const hit = heads.find((c) => said.has(c.head));
+    return hit ? { ...r, h_opposed: hit.name, h_opposed_is: 'pessoa_ou_criatura' } : r;
+  };
+  return { ...res, toolCalls: res.toolCalls.map((t) => (t.name === ARBITER_TOOL.name ? { ...t, arguments: { ...t.arguments, actions: entriesOf(res).map(row) } } : t)) };
+}
+
 /** Quem golpeia, e se o alvo é uma coisa. */
 export function parseTargets(answer: AIGenerateResult | undefined, actions: Action[]): Map<string, boolean> {
   const blows = answer?.toolCalls.find((t) => t.name === TARGET_TOOL.name)?.arguments?.blows;

@@ -1808,8 +1808,14 @@ describe('Décima sexta medição na mesa de verdade', () => {
 
   it('a luta aberta por engano contra um objeto se desfaz quando o árbitro volta; contra gente, não', async () => {
     for (const foe of ['Porta', 'Guarda']) {
-      const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'coisa', h_opposed_is: 'coisa' })] });
-      t.world.startCombat({ campaignId: t.id, mapTitle: 'Capela', enemies: [{ name: foe, hp: 14 }] });
+      let answers = false;
+      const t = table({ judge: () => { if (!answers) throw new Error('sem resposta'); return [judged('Brida', 'ataca', { h_opposed: 'coisa', h_opposed_is: 'coisa' })]; }, rules: () => (answers ? [] : [['start_combat', { mapTitle: 'Capela', enemies: [{ name: foe, hp: 14 }] }]]) });
+      // O árbitro não respondeu, e a luta abriu sem ninguém saber contra o quê.
+      t.act('Brida', `Avanço para ${foe}`);
+      await t.turn();
+      expect(t.foes()).toHaveLength(1);
+      for (const d of t.pending()) db.saveDiceRequest({ ...d, resolved: true });
+      answers = true;
       t.act('Brida', 'Ataco a porta de novo');
       await t.turn();
       expect(Boolean(db.getCombat(t.id)?.active), foe).toBe(foe === 'Guarda');
@@ -2483,6 +2489,20 @@ describe('Onde cada um está', () => {
     expect(db.getCampaignById(t.id)!.currentScene).toBe('Farol de Sal-Gema');
   });
 
+  it('o árbitro leu que foi, e a cena só fala na porta: a ida e a volta contam na hora', async () => {
+    let text = 'Brida chega à porta e encosta a mão na madeira.';
+    const t = table({ judge: () => [judged('Brida', 'vai', { k_can_fail: false })], brief: () => ({ a_place: db.getCampaignById(t.id)!.currentScene, beats: [{ cause: 'Brida', text }] }) });
+    db.updateCampaignMeta(t.id, { currentScene: 'O Cais de Sal-Gema' });
+    t.world.updateWorldMap({ campaignId: t.id, addOrUpdateNodes: [{ id: 'farol', name: 'Farol de Sal-Gema', type: 'ruins', x: 300, y: 300, discovered: true, description: '' }] });
+    t.act('Brida', 'Sigo sozinha até a porta do farol');
+    await t.turn();
+    expect(where(t).place).toBe('Farol de Sal-Gema');
+    text = 'Brida desce as tábuas molhadas.';
+    t.act('Brida', 'Volto ao cais');
+    await t.turn();
+    expect(where(t).place).toBe('O Cais de Sal-Gema');
+  });
+
   it('o Mestre não troca o golpe do jogador por uma volta ao lugar de antes', async () => {
     let brief: Row = { a_place: 'Portaria de Tuco' };
     let judge: Row[] = [judged('Brida', 'vai', { k_can_fail: false })];
@@ -2651,6 +2671,35 @@ describe('Magia e sussurro', () => {
     await t.turn();
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').hpCurrent).toBe(t.hero('Brida').hpMax - 3);
+  });
+  /** A luta 1 da prova no PC: o árbitro leu o Vulto de Pedra como objeto, e o golpe do dado errou. */
+  it.each(['coisa', 'nada'])('criatura de pedra que já luta não vira objeto: a luta continua e a magia é cobrada uma vez (%s)', async (h_opposed_is) => {
+    const t = table({ target: 'objeto_ou_construcao', judge: () => [judged('Brida', 'ataca', { h_opposed: h_opposed_is === 'coisa' ? 'Vulto de Pedra' : '', h_opposed_is })] });
+    mage(t);
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Escada', enemies: [{ name: 'Vulto de Pedra', hp: 30, defense: 40 }] });
+    const c = db.getCombat(t.id)!;
+    db.saveCombat(t.id, { ...c, currentTurnIndex: c.initiativeOrder.findIndex((e) => e.name === 'Brida') });
+    t.act('Brida', 'Lanço Mísseis Mágicos no vulto de pedra');
+    await t.turn();
+    expect(t.pending()).toMatchObject([{ attack: { targetName: 'Vulto de Pedra', abilityName: 'Mísseis Mágicos' } }]);
+    t.world.executePlayerRoll({ campaignId: t.id, playerId: t.players.Brida, requestId: t.pending()[0].id });
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').peCurrent).toBe(8);
+    expect(db.getCombat(t.id)?.active).toBe(true);
+  });
+  it('a magia paga no dado não é cobrada de novo, mesmo que a luta tenha sumido, e outra fala lança outra', async () => {
+    let roll = true;
+    const t = table({ judgeMs: 60, judge: () => [judged('Brida', 'faz', { k_can_fail: false })], rules: () => { if (roll) { roll = false; db.addEvent({ campaignId: t.id, type: 'roll_result', visibility: 'public', actorName: 'Brida', content: 'Brida atacou Vulto com Mísseis Mágicos: Errou.', metadata: { ability: 'Mísseis Mágicos' } }); } return []; } });
+    mage(t);
+    t.act('Brida', 'Lanço Mísseis Mágicos no vulto');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').peCurrent).toBe(10);
+    t.act('Brida', 'Lanço Mísseis Mágicos na parede');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').peCurrent).toBe(8);
   });
   it('na luta, magia que o jogador não pediu não sai, nem na vez do inimigo nem junto de um golpe', async () => {
     let rules: Tool[] = [use('Escudo Mágico'), use('Premonição & Telepatia')];

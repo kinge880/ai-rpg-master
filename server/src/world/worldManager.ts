@@ -1641,6 +1641,13 @@ export class WorldManager {
     }
   }
 
+  /** O último inimigo caiu: a luta acaba antes da cena, para a vitória ser contada nela. */
+  public closeWonFight(campaignId: string): void {
+    if (!this.db.getCombat(campaignId)?.active) return;
+    const enemies = this.db.getTacticalMap(campaignId)?.tokens.filter((t) => t.kind === 'enemy') ?? [];
+    if (enemies.length > 0 && enemies.every((t) => t.hpCurrent <= 0)) this.endCombat(campaignId);
+  }
+
   public endCombat(campaignId: string) {
     const combat = this.db.getCombat(campaignId);
     if (!combat?.active) return combat;

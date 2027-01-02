@@ -17,7 +17,7 @@ const SCENE_TOOL: AIToolDefinition = {
   parameters: {
     type: 'object',
     properties: {
-      deal: { type: 'string', enum: ['sem_oferta', 'aceita', 'recusada', 'em_aberto'], description: 'Alguém do grupo ofereceu moedas ou objeto a outra pessoa? O que ela fez com a oferta. Recusada ou em aberto: nada muda de mãos.' },
+      deal: { type: 'string', enum: ['sem_oferta', 'aceita', 'recusada', 'em_aberto'], description: 'Alguém do grupo ofereceu moedas ou objeto a outra pessoa? O que ela fez com a oferta de AGORA; as recusas de antes não contam. Quem recebe um pagamento justo por algo simples, como contar o que viu, costuma aceitar. Recusada ou em aberto: nada muda de mãos.' },
       beats: {
         type: 'array',
         maxItems: 3,
@@ -42,7 +42,7 @@ const SCENE_TOOL: AIToolDefinition = {
             name: { type: 'string' },
             cause: CAUSE,
             reaction: { type: 'string', description: 'O que faz de novo e o tom, em até 15 palavras, conforme o temperamento, o que quer e o que já viveu com o grupo.' },
-            says: { type: 'string', description: 'O que afirma em voz alta. Pode ser mentira: não avise que é.' },
+            says: { type: 'string', description: 'O que afirma em voz alta. Pode ser mentira: não avise que é. Se alguém pagou por uma resposta e foi aceito, a resposta vem aqui, completa.' },
           },
           required: ['name', 'cause', 'reaction'],
         },
@@ -276,6 +276,19 @@ export function dropDeeds(brief: SceneBrief, idle: string[], strikers: string[])
   };
   const kept = brief.beats.map((text, i) => ({ text, cause: brief.causes?.[i] ?? '' })).filter((b) => !byIdle(b.cause) && !blow(`${b.cause} ${b.text}`));
   return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !byIdle(n.cause) && !blow(n.name)) };
+}
+
+/** Golpe de inimigo que o combate não resolveu não aconteceu, mesmo que o Mestre o tenha escrito. */
+export function dropPhantomBlows(brief: SceneBrief, foes: string[], heroes: string[]): SceneBrief {
+  const has = (said: string, names: string[]) => {
+    const words = contentStems(said);
+    return names.some((n) => [...contentStems(n)].length > 0 && [...contentStems(n)].every((w) => words.has(w)));
+  };
+  const firsts = heroes.map((h) => normalizeText(h).split(' ')[0]);
+  const onHero = (said: string) => normalizeText(said).split(' ').some((w) => firsts.includes(w));
+  const byHero = (cause: string) => onHero(cause);
+  const kept = brief.beats.map((text, i) => ({ text, cause: brief.causes?.[i] ?? '' })).filter((b) => byHero(b.cause) || !(has(`${b.cause} ${b.text}`, foes) && onHero(b.text)));
+  return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !(has(n.name, foes) && onHero(n.reaction))) };
 }
 
 /** Quase tudo o que o trecho diz já estava em uma das cenas anteriores. */

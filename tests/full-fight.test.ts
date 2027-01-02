@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AIOrchestrator, SCENE_CUT } from '../server/src/ai/orchestrator.js';
+import { parseOffers } from '../server/src/ai/arbiter.js';
+import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../server/src/ai/orchestrator.js';
 import { repeatedSentences } from '../server/src/ai/sceneBrief.js';
 import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
@@ -653,5 +654,104 @@ describe('Quinta medição na mesa de verdade', () => {
     t.act('Teodoro', 'Fico ao lado de Brida');
     await t.turn();
     expect(['Brida', 'Teodoro'].map((n, i) => before[i] - t.hero(n).gold)).toEqual([5, 0]);
+  });
+});
+
+describe('Sexta medição na mesa de verdade', () => {
+  const fight = (t: ReturnType<typeof table>, turn: string, enemies = [{ name: 'Guarda', hp: 14 }]) => {
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies });
+    db.saveCombat(t.id, { ...db.getCombat(t.id)!, currentTurnIndex: db.getCombat(t.id)!.initiativeOrder.findIndex((e) => e.name === turn) });
+  };
+  const blows = (id: string) => db.listStoryEvents(id, 100).filter((e) => e.content.startsWith('Guarda atacou'));
+
+  it('na vez do inimigo ele ataca, mesmo que o Mestre só escreva o golpe, e o texto segue o resultado', async () => {
+    const t = table({ brief: () => ({ beats: [{ cause: 'Guarda', text: 'O guarda corta o braço de Teodoro.' }, { cause: 'mundo', text: 'A chuva aperta.' }] }) });
+    fight(t, 'Guarda');
+    await t.ai.runGMTurn(t.id, `${ENEMY_TURN} É a vez de "Guarda".`);
+    expect(blows(t.id)).toHaveLength(1);
+    expect(blows(t.id)[0].content).toContain('Guarda atacou Teodoro');
+    expect(t.told.at(-1)).not.toContain('corta o braço');
+    expect(t.told.at(-1)).toMatch(/Guarda atacou Teodoro e (?:ERROU|ACERTOU)/);
+  });
+
+  it('quem se rende não ataca', async () => {
+    const t = table({ rules: () => [['end_combat', { how: 'rendicao' }]] });
+    fight(t, 'Guarda');
+    await t.ai.runGMTurn(t.id, `${ENEMY_TURN} É a vez de "Guarda".`);
+    expect(blows(t.id)).toHaveLength(0);
+    expect(db.getCombat(t.id)!.active).toBe(false);
+  });
+
+  it('fora da vez dele, golpe de inimigo que não foi resolvido não chega ao narrador', async () => {
+    const t = table({ brief: () => ({ beats: [{ cause: 'Guarda', text: 'O guarda abre o braço de Teodoro.' }, { cause: 'Brida', text: 'Brida recua até o poste.' }] }) });
+    fight(t, 'Brida');
+    t.act('Brida', 'Recuo até o poste');
+    await t.turn();
+    expect(t.told.at(-1)).not.toContain('abre o braço');
+    expect(t.told.at(-1)).toContain('Brida recua');
+  });
+
+  it('sem ação declarada, a luta não rola dado por ninguém, e a conferência não fere inimigo', async () => {
+    const t = table({
+      rules: () => [['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda' }], ['request_roll', { targetCharacterName: 'Teodoro', reason: 'Golpear', dc: 12 }]],
+      story: () => 'O guarda secundário leva um corte fundo na perna.',
+      read: () => ({ changes: [wound('Guarda', 'ambiente', 'leva um corte fundo na perna')] }),
+    });
+    fight(t, 'Brida');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.pending()).toHaveLength(0);
+    expect(t.foes()[0].hpCurrent).toBe(14);
+  });
+
+  it('o golpe que derruba o último inimigo encerra a luta antes da cena', async () => {
+    const t = table({ brief: () => ({ beats: [{ cause: 'Guarda', text: 'O guarda se levanta.' }] }) });
+    fight(t, 'Brida');
+    const map = db.getTacticalMap(t.id)!;
+    db.saveTacticalMap(t.id, { ...map, tokens: map.tokens.map((x) => (x.characterId ? x : { ...x, hpCurrent: 0 })) });
+    db.addEvent({ campaignId: t.id, type: 'roll_result', visibility: 'public', actorName: 'Brida', content: 'Brida atacou Guarda: Acertou.', metadata: { degree: 'success', reason: 'Atacar Guarda', attack: {}, registered: { toolName: 'resolve_attack', args: { attackerName: 'Brida', targetName: 'Guarda' } } } });
+    await t.turn();
+    expect(db.getCombat(t.id)!.active).toBe(false);
+    expect(t.told.at(-1)).toContain('A luta ACABOU: Vitória');
+    expect(t.told.at(-1)).not.toContain('se levanta');
+  });
+
+  it('com um inimigo só, qualquer jeito de falar dele serve de alvo', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'ataca', { h_opposed: 'a ameaça mais próxima' })],
+      rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Golpear', dc: 12 }]],
+    });
+    fight(t, 'Brida');
+    t.act('Brida', 'Ataco a ameaça mais próxima');
+    await t.turn();
+    expect(t.pending()[0]?.attack?.targetName).toBe('Guarda');
+  });
+
+  it('errar um golpe não deixa o herói abalado', async () => {
+    const t = table({ rules: () => [['apply_consequences', { cause: 'O golpe errou', effects: [{ who: 'Brida', what: 'condition', change: 'gain', name: 'Abalado' }] }]] });
+    fight(t, 'Brida');
+    t.act('Brida', 'Respiro fundo');
+    await t.turn();
+    expect(t.hero('Brida').conditions).toEqual([]);
+  });
+
+  it('o Mestre marcou recusada, mas a cena responde: quem pagou pela informação paga', async () => {
+    for (const [reply, paid] of [['aceita', 5], ['recusada', 0]] as const) {
+      const t = table({ reply, getsIs: 'informacao', judge: () => [judged('Brida', 'procura', { f_gold_spent: 5 })], brief: () => ({ deal: 'recusada' }) });
+      const { gold } = t.hero('Brida');
+      t.act('Brida', 'Pago cinco moedas para saber da luz');
+      await t.turn();
+      expect(gold - t.hero('Brida').gold).toBe(paid);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('pedido negado junto de um pedido aceito não desfaz a venda', () => {
+    db = new GameDatabase(':memory:');
+    const brida = createCharacterFromInput({ campaignId: 'c', playerId: 'p', name: 'Brida', archetypeId: 'vanguard', race: 'Humano' });
+    const offers = ['recusada', 'aceita'].map((c_result) => ({ a_character: 'Brida', b_reply: '', c_result, d_gets: '', e_gets_is: 'nada' }));
+    const res = { text: '', inputTokens: 1, outputTokens: 1, toolCalls: [{ id: 't', name: 'judge_offers', arguments: { offers } }] };
+    expect(parseOffers(res, [brida], [])!.refused).toEqual([]);
   });
 });

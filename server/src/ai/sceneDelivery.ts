@@ -116,7 +116,7 @@ export class SceneDelivery {
       this.db,
       this.imageGen,
       this.campaignId,
-      () => buildScenePrompt(this.db, this.campaignId, text, this.llm),
+      () => buildScenePrompt(this.db, this.campaignId, text, this.llm, this.imageGen),
       () => version === this.version && this.isCurrent()
     )
       .then((image) => {

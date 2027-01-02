@@ -5,7 +5,7 @@ import { archetypesFor, ATTRIBUTE_KEYS, isCompanion } from '@rpg/shared';
 import { createCharacterFromInput } from '../engine/rules.js';
 import { endingDetail, MAX_FATE, oneLine } from '../ai/epilogue.js';
 import { askMaster } from '../ai/askMaster.js';
-import { buildFaithfulPortraitPrompt } from '../media/portraitPrompt.js';
+import { buildFaithfulPortraitPrompt, lookIn } from '../media/portraitPrompt.js';
 import type { ImageGenerator } from '../media/imageGenerator.js';
 import { resolveVisualStyle } from '../media/visualStyle.js';
 import type { AIOrchestrator } from '../ai/orchestrator.js';
@@ -194,14 +194,14 @@ export function registerPlayerTools(ctx: PlayerToolsContext): void {
       // Se uma cena já mostrou esta pessoa, o retrato segue o mesmo rosto; senão, as cenas passam a seguir o retrato.
       const prompt = seen
         ? `upper-body RPG character portrait, ${seen}`
-        : await buildFaithfulPortraitPrompt({ appearance: npc.publicSummary, race: ' ', archetype: npc.role, theme: camp?.theme }, ctx.ai, cfg);
+        : await buildFaithfulPortraitPrompt({ name: npc.name, appearance: npc.publicSummary, race: ' ', archetype: npc.role, theme: camp?.theme }, ctx.ai, cfg);
       const portraitUrl = await ctx.imageGen.generateCharacterPortrait(prompt, cfg, { style: resolveVisualStyle(camp?.visualStyle, camp?.theme) });
       const latest = find();
       if (!portraitUrl || !latest) return reply({ error: 'O retrato não ficou pronto. Tente de novo em instantes.' });
       db.saveNPC({ ...latest, portraitUrl });
       if (!seen) {
         const canon = db.getVisualCanon(campaignId);
-        db.saveVisualCanon(campaignId, { ...canon, others: { ...canon.others, [npc.name]: prompt.replace(/^[^,]*portrait,\s*/i, '').slice(0, 180) } });
+        db.saveVisualCanon(campaignId, { ...canon, others: { ...canon.others, [npc.name]: lookIn(prompt).slice(0, 180) } });
       }
       reply({});
       ctx.sync();

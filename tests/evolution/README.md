@@ -80,3 +80,15 @@ Inclua também a cena boa que foi barrada por engano, com `"erro": null`.
 ## Notas de pessoas
 
 Coloque em `datasets/human-reviews.json`. A comparação mostra a distância média entre o juiz e as pessoas; se for grande, não confie na nota do juiz.
+
+## Comparar modelos de imagem
+
+`node tests/evolution/imagens.mjs --mesa "Título da mesa" --cenas 8,11,15 --modelos modelo-atual.safetensors,flux-2-klein-4b-fp8.safetensors` redesenha cenas já jogadas com cada modelo, numa cópia do banco, e mostra lado a lado o pedido, a imagem e o tempo.
+
+O FLUX.2 klein 4B (Apache 2.0) aceita o retrato do herói como referência. Arquivos, dentro da pasta `models` do ComfyUI:
+
+- `diffusion_models/flux-2-klein-4b-fp8.safetensors` (4,1 GB), de `black-forest-labs/FLUX.2-klein-4b-fp8`
+- `text_encoders/qwen_3_4b_fp4_flux2.safetensors` (3,8 GB), de `Comfy-Org/flux2-klein-4B`
+- `vae/flux2-vae.safetensors` (0,3 GB), de `Comfy-Org/flux2-klein-4B` (o de `flux2-dev` tem outra licença)
+
+Para usar no jogo, escreva o nome do primeiro arquivo em **Checkpoint**, no painel.

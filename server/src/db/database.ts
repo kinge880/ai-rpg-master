@@ -131,10 +131,16 @@ export interface InternalAIConfig {
   liveText: boolean;
 }
 
+const VISUAL_CANON_VERSION = 4;
+
 export interface VisualCanon {
   characters: Record<string, { source: string; look: string }>;
   places: Record<string, string>;
   others: Record<string, string>;
+  /** Muda quando as regras das descrições mudam: as guardadas antes são refeitas. */
+  version?: number;
+  /** Enquadramento da última imagem, para a próxima não repetir. */
+  lastShot?: string;
 }
 
 import type { Whereabouts } from '../world/whereabouts.js';
@@ -655,11 +661,12 @@ export class GameDatabase {
 
   /** Aparência já definida de personagens, lugares e NPCs, para as ilustrações se manterem iguais. */
   public getVisualCanon(campaignId: string): VisualCanon {
-    return this.getCampaignSettings(assertCampaignId(campaignId)).visualCanon ?? { characters: {}, places: {}, others: {} };
+    const saved = this.getCampaignSettings(assertCampaignId(campaignId)).visualCanon;
+    return saved?.version === VISUAL_CANON_VERSION ? saved : { characters: {}, places: {}, others: {} };
   }
 
   public saveVisualCanon(campaignId: string, visualCanon: VisualCanon): void {
-    this.saveCampaignSettings(assertCampaignId(campaignId), { visualCanon });
+    this.saveCampaignSettings(assertCampaignId(campaignId), { visualCanon: { ...visualCanon, version: VISUAL_CANON_VERSION } });
   }
 
   /** Nomes das classes nesta mesa; vazio volta aos do livro de regras. */
@@ -1140,7 +1147,7 @@ export class GameDatabase {
       this.db.prepare('DELETE FROM dice_requests WHERE campaign_id = ?').run(cid);
       this.db.prepare('DELETE FROM campaign_secrets WHERE campaign_id = ?').run(cid);
       const { characters } = this.getVisualCanon(cid);
-      this.saveCampaignSettings(cid, { quests: [], worldFacts: [], ending: undefined, visualCanon: { characters, places: {}, others: {} }, storySince: since });
+      this.saveCampaignSettings(cid, { quests: [], worldFacts: [], ending: undefined, visualCanon: { characters, places: {}, others: {}, version: VISUAL_CANON_VERSION }, storySince: since });
     });
   }
 

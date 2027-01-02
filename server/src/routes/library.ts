@@ -203,7 +203,7 @@ export function registerLibraryRoutes(
         db,
         imageGen,
         campaign.id,
-        async () => ({ prompt: story.imagePrompt, seedKey: campaign.id }),
+        async () => ({ prompt: story.imagePrompt }),
         () => rooms.broadcastStateSync(campaign.id)
       ).catch(() => {});
     }

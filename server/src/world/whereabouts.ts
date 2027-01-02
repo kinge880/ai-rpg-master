@@ -38,7 +38,7 @@ const MAX_PLACES = 10;
 
 /** "Capítulo I · O Cais" é título de cena: o lugar é o Cais. */
 const unlabeled = (s: string) => s.replace(/^cap[ií]tulo\s+\S+\s*·\s*(?=\S)/i, '');
-const same = (a: string, b: string) => {
+export const same = (a: string, b: string) => {
   const key = (s: string) => normalizeText(unlabeled(s)).replace(/^(?:o|a|os|as) (?=\S)/, '');
   return key(a) === key(b);
 };

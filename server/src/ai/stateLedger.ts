@@ -691,6 +691,8 @@ export async function applyNarratedChanges(params: {
         break;
       }
       case 'heal':
+        // Na luta, curar é habilidade, poção ou socorro, e cada um já registrou a sua. Uma frase da cena não devolve vida.
+        if (fight) break;
         if (char.hpCurrent < char.hpMax && pending('heal', `${char.name} não recuperou PV.`)) {
           await run('update_character', {
             characterName: char.name,

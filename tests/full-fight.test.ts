@@ -62,6 +62,30 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Ro
 const judged = (who: string, b_kind: string, extra: Row = {}): Row => ({ a_character: who, b_kind, c_body: '', d_harm: 'none', e_fall_meters: 0, f_gold_spent: 0, g_item_lost: '', h_opposed: '', k_can_fail: true, ...extra });
 const wound = (character: string, hitBy: string, evidence: string): Row => ({ a_status: 'concluido', b_nature: 'numero_da_ficha', c_wound: 'ferimento_novo', d_hit_by: hitBy, kind: 'damage', character, severity: 'severe', evidence });
 
+/** A mesa na NVIDIA, com a falha que o teste mandar em cada etapa. */
+const nvidia = (t: ReturnType<typeof table>, fail: (stage: string, nth: number) => string | undefined) => {
+  const { customProviders: all } = t.ai as unknown as { customProviders: Map<string, { generate: (r: AIGenerateParams) => Promise<AIGenerateResult> }> };
+  const mine = all.get('teste')!;
+  const seen: Record<string, number> = {};
+  all.set('nvidia', {
+    name: 'nvidia',
+    generate: async (r: AIGenerateParams) => {
+      const stage = r.toolChoice ?? 'texto';
+      seen[stage] = (seen[stage] ?? 0) + 1;
+      const error = fail(stage, seen[stage]);
+      if (error) throw new Error(error);
+      return mine.generate(r);
+    },
+  } as never);
+  db.updateAIConfig({ defaultProvider: 'nvidia' });
+  return seen;
+};
+/** As pausas longas entre tentativas passam depressa, na mesma ordem. */
+const hurry = () => {
+  const real = globalThis.setTimeout;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((f: () => void, ms = 0) => real(f, ms >= 4000 ? ms / 50 : ms)) as never);
+};
+
 describe('Luta completa', () => {
   it('do primeiro golpe à vitória, cada um só perde a vida que o combate tirou', async () => {
     for (let game = 0; game < 12; game++) {
@@ -1264,25 +1288,6 @@ describe('Décima segunda medição na mesa de verdade', () => {
     expect(t.hero('Brida').gold).toBe(gold);
   });
 
-  /** A mesa na NVIDIA, com a falha que o teste mandar em cada etapa. */
-  const nvidia = (t: ReturnType<typeof table>, fail: (stage: string, nth: number) => string | undefined) => {
-    const { customProviders: all } = t.ai as unknown as { customProviders: Map<string, { generate: (r: AIGenerateParams) => Promise<AIGenerateResult> }> };
-    const mine = all.get('teste')!;
-    const seen: Record<string, number> = {};
-    all.set('nvidia', {
-      name: 'nvidia',
-      generate: async (r: AIGenerateParams) => {
-        const stage = r.toolChoice ?? 'texto';
-        seen[stage] = (seen[stage] ?? 0) + 1;
-        const error = fail(stage, seen[stage]);
-        if (error) throw new Error(error);
-        return mine.generate(r);
-      },
-    } as never);
-    db.updateAIConfig({ defaultProvider: 'nvidia' });
-    return seen;
-  };
-
   it('a oferta que a NVIDIA recusou ler é cobrada depois, mesmo que já haja outra compra', async () => {
     const t = table({ reply: 'aceita', getsIs: 'informacao', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })] });
     const seen = nvidia(t, (stage, nth) => (stage === 'judge_offers' && nth === 1 ? 'NVIDIA NIM (429): limite' : undefined));
@@ -1311,4 +1316,83 @@ describe('Décima segunda medição na mesa de verdade', () => {
     }
     db = new GameDatabase(':memory:');
   }, 40000);
+});
+
+describe('Décima terceira medição na mesa de verdade', () => {
+  it('na luta a arma não some da mochila, a menos que o jogador a largue', async () => {
+    const weapon = (t: ReturnType<typeof table>) => t.hero('Brida').inventory.filter((i) => i.name === 'Espada Longa').reduce((n, i) => n + i.quantity, 0);
+    const line = 'A espada longa de Brida some na escuridão.';
+    const lost: Tool = ['apply_consequences', { cause: 'Golpe', effects: [{ who: 'Brida', what: 'item', change: 'lose', name: 'Espada Longa' }] }];
+    const noted = () => ({ changes: [{ a_status: 'concluido', b_nature: 'coisa_que_se_guarda', kind: 'item_loss', character: 'Brida', item: 'Espada Longa', evidence: line }] });
+    for (const by of ['Mestre', 'conferência'])
+      for (const drops of [false, true]) {
+        const t = table({ judge: () => [judged('Brida', 'faz', drops ? { g_item_lost: 'Espada Longa', g_item_to: 'ninguém' } : { c_body: 'corre', h_opposed: 'Guarda' })], ...(by === 'Mestre' ? { rules: () => [lost] } : { story: () => line, read: noted }) });
+        t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 14, defense: 12 }] });
+        const had = weapon(t);
+        t.act('Brida', drops ? 'Jogo a espada longa no rio' : 'Corro até a ponte');
+        await t.turn();
+        await t.ai.backstageDone(t.id);
+        expect(had - weapon(t), `${by} ${drops}`).toBe(drops ? 1 : 0);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('se a NVIDIA nunca consegue ler a resposta, a cobrança do Mestre não sai', async () => {
+    hurry();
+    const t = table({ reply: 'recusada', rules: () => [['apply_consequences', { cause: 'Pagamento', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }] }]] });
+    const seen = nvidia(t, (stage) => (stage === 'judge_offers' || stage === 'judge_actions' ? 'NVIDIA NIM (429): limite' : undefined));
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Ofereço cinco moedas a Iracema');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(seen.judge_offers).toBe(4);
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+
+  it('a cobrança não espera os bastidores da cena anterior', async () => {
+    const t = table({ reply: 'aceita', getsIs: 'informacao', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })] });
+    hurry();
+    nvidia(t, (stage, nth) => (stage === 'judge_offers' && nth === 1 ? 'NVIDIA NIM (429): limite' : undefined));
+    let free = () => {};
+    (t.ai as unknown as { backstage: Map<string, Promise<void>> }).backstage.set(t.id, new Promise((r) => (free = r)));
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Pago cinco moedas a Iracema pela história');
+    await t.turn();
+    await vi.waitFor(() => expect(gold - t.hero('Brida').gold).toBe(5), { timeout: 3000 });
+    free();
+    await t.ai.backstageDone(t.id);
+    expect(gold - t.hero('Brida').gold).toBe(5);
+  });
+
+  it('o golpe que abre a luta traz a fila inteira, e "o segundo guarda" é o segundo', async () => {
+    const tools: Tool[] = [['resolve_attack', { attackerName: 'Brida', targetName: 'Guarda 1' }], ['request_roll', { targetCharacterName: 'Brida', reason: 'Acertar o guarda', dc: 13 }]];
+    for (const tool of [...tools, undefined])
+      for (const h_opposed of ['guarda2', 'segundo guarda']) {
+        const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed })], rules: () => (tool ? [tool] : []), brief: () => ({ beats: [{ cause: 'Guarda 1', text: 'O guarda ergue a lança.' }] }) });
+        t.act('Brida', 'Ataco o segundo guarda!');
+        await t.turn();
+        expect(t.foes().map((f) => f.name), `${tool?.[0]} ${h_opposed}`).toEqual(['Guarda 1', 'Guarda 2']);
+        expect(t.pending().map((d) => d.attack?.targetName)).toEqual(['Guarda 2']);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('o árbitro que aponta um conhecido não citado não deixa o ataque sem dano', async () => {
+    const t = table({ judge: () => [judged('Brida', 'ataca', { h_opposed: 'Anselmo' })], rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Acertar a ameaça na água', dc: 13 }]] });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Anselmo' } as never);
+    t.act('Brida', 'Ataco a ameaça mais próxima!');
+    await t.turn();
+    expect(t.foes().map((f) => f.name)).toEqual(['Ameaça']);
+    expect(t.pending().map((d) => d.attack?.targetName)).toEqual(['Ameaça']);
+  });
+
+  it('quem só fez uma oferta não perde vida por um aviso sem dado', async () => {
+    const t = table({ judge: () => [judged('Brida', 'faz', { f_gold_spent: 1 })], reply: 'recusada', rules: () => [['apply_consequences', { cause: 'Empurrão de Iracema', effects: [{ who: 'Brida', what: 'hp', change: 'lose', amount: 2 }] }]] });
+    const { hpCurrent } = t.hero('Brida');
+    t.act('Brida', 'Ofereço uma moeda pelo farol');
+    await t.turn();
+    expect(t.hero('Brida').hpCurrent).toBe(hpCurrent);
+  });
 });

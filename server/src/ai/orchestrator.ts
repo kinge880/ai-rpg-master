@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readWhereabouts, whereLines } from '../world/whereabouts.js';
+import { absentIn, afterScene, isStalled, mentions, MOVES, nodeAhead, nodeAt, placeAfter, placesKnown, type Whereabouts, readWhereabouts, same as samePlace, whereLines } from '../world/whereabouts.js';
 import { readChange } from '../engine/consequences.js';
 import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, parseTargets, untypedBlows, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
@@ -1835,7 +1835,7 @@ export class AIOrchestrator {
       /** O que só este lugar tem no nome, e não o lugar atual. */
       const mark = (p: string) => [...contentStems(p)].filter((w) => !contentStems(where.place).has(w));
       const heroBeats = (hero: string) => (brief?.beats ?? []).filter((_, i) => heroOf(brief?.causes?.[i]) === heroOf(hero)).join(' ');
-      const headed = safe !== where.place ? [] : choices.filter((p) => mark(p).length > 0 && walkers.some((r) => [speechOf(r.character), heroBeats(r.character)].every((t) => mark(p).every((w) => contentStems(t).has(w)))));
+      const headed = safe !== where.place ? [] : choices.filter((p) => mark(p).length > 0 && walkers.some((r) => [speechOf(r.character), heroBeats(r.character)].filter((t, i) => i === 0 || t).every((t) => mark(p).every((w) => contentStems(t).has(w)))));
       const onlyStrikes = roundActions.length > 0 && roundActions.every((e) => rulings?.some((r) => heroOf(r.character) === heroOf(e.actorName) && r.strikes));
       // O jogador disse aonde ia, e a cena mostra que foi: a IA só esqueceu de mudar o lugar. E quem ficou golpeando não voltou a um lugar antigo.
       // Quem só examina continua onde está, a não ser que tenha dito que ia para lá.
@@ -1860,8 +1860,11 @@ export class AIOrchestrator {
       if (place !== where.place && choices.includes(place)) {
         for (const name of called_) if ((brief?.npcs ?? []).some((n) => asNpc(n.name).includes(name))) moves.push({ name, does: MOVES[1], proof: '' });
       }
+      const met = (brief?.npcs ?? []).flatMap((n) => asNpc(n.name));
+      /** O Mestre escreveu a cena no lugar de partida, e o grupo saiu dele: quem ele pôs ali ficou, a não ser que more aonde o grupo foi. */
+      const leftBehind = target !== safe ? met.filter((name) => !samePlace(this.db.listNPCs(campaignId).find((n) => n.name === name)?.location ?? '', target)) : [];
       const stands: Whereabouts = audience.mode === 'public' && !open
-        ? afterScene(where, place, { moves, met: (brief?.npcs ?? []).flatMap((n) => asNpc(n.name)), seen: npcNames.map((n) => n.name).filter((n) => everTold.length > 0 && mentions(everTold[everTold.length - 1], n, choices)), apart: brief?.apart?.flatMap((a) => (heroOf(a.who) ? [{ who: heroName(a.who), where: a.where }] : [])), heroes: characters.map((c) => c.name) })
+        ? afterScene(where, place, { moves, met, seen: [...leftBehind, ...npcNames.map((n) => n.name).filter((n) => everTold.length > 0 && mentions(everTold[everTold.length - 1], n, choices))], apart: brief?.apart?.flatMap((a) => (heroOf(a.who) ? [{ who: heroName(a.who), where: a.where }] : [])), heroes: characters.map((c) => c.name) })
         : where;
       absent = audience.mode === 'public' ? Object.keys(stands.away).filter((n) => !called_.includes(n) && !heroOf(n)) : [];
       const tries = waiting.map((name) => `${name}${roundActions.filter((e) => e.actorName === name).map((e) => `: ${e.content}`).join(' ')} (${pending.filter((d) => heroName(d.targetCharacterName) === name).map((d) => d.reason).join('; ')})`);

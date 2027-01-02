@@ -2475,6 +2475,24 @@ describe('Onde cada um está', () => {
     expect(db.getWhereabouts(t.id)!.place).toBe('O Cais de Sal-Gema');
   });
 
+  /** Respostas reais da IA no PC: na ida ela não mudou o lugar, e na volta a decisão veio cortada, sem acontecimento nenhum. */
+  it.each([['mora no cais', 'Cais', { Iracema: 'O Cais de Sal-Gema' }], ['mora no farol', 'Farol de Sal-Gema', {}]])('quem o Mestre descreveu no lugar de partida fica lá: %s', async (_n, home, away) => {
+    let brief: Row = { a_place: 'O Cais de Sal-Gema', beats: [{ cause: 'Brida', text: 'Iracema fica no píer com a lanterna apagada; Brida caminha sozinha até a porta do farol.' }], npcs: [{ name: 'Iracema', cause: 'Brida', reaction: 'Fica no píer, lanterna na mão, não se move.', says: 'Não diga que eu avisei.' }] };
+    const t = table({ brief: () => brief, judge: () => [judged('Brida', 'vai', { k_can_fail: false })], story: () => 'Brida caminha sozinha, e o vento sopra forte sobre as tábuas molhadas do caminho.' });
+    db.updateCampaignMeta(t.id, { currentScene: 'Capítulo I · O Cais de Sal-Gema' });
+    t.world.updateWorldMap({ campaignId: t.id, addOrUpdateNodes: [{ id: 'farol', name: 'Farol de Sal-Gema', type: 'ruins', x: 300, y: 300, discovered: true, description: '' }] });
+    npc(t, 'Iracema', home);
+    t.act('Brida', 'Sigo sozinha até a porta do farol');
+    await t.turn();
+    expect(where(t).place).toBe('Farol de Sal-Gema');
+    expect(where(t).away).toEqual(away);
+    brief = { a_place: 'Farol de Sal-Gema', beats: [], npcs: [], hook: '' };
+    t.act('Brida', 'Volto ao cais para falar com Iracema');
+    await t.turn();
+    expect(where(t).place).toBe('O Cais de Sal-Gema');
+    if (home === 'Cais') expect(where(t)).toMatchObject({ here: ['Iracema'], away: {} });
+  });
+
   it('o dado segura o passo, e o caminho que se abriu não se perde', async () => {
     let brief: Row = { a_place: 'Portaria de Tuco' };
     let rules: Tool[] = [['request_roll', { targetCharacterName: 'Brida', reason: 'Passar pelo vão', attribute: 'DES', dc: 12 }]];
@@ -2576,6 +2594,15 @@ describe('Magia e sussurro', () => {
     await t.ai.backstageDone(t.id);
     expect(t.hero('Brida').peCurrent).toBe(8);
     expect(t.hero('Brida').effects).toMatchObject([{ name: 'Escudo Mágico', reflexos: 4 }]);
+  });
+  it('na luta, uma frase da cena não devolve a vida perdida', async () => {
+    const t = table({ story: () => 'O braço de pedra desce, mas não chega a tocar o corpo de Brida, que recupera o fôlego e ergue a espada.', read: () => ({ changes: [{ a_status: 'concluido', b_nature: 'numero_da_ficha', c_wound: 'nenhum_ferimento', kind: 'heal', character: 'Brida', amount: 3, evidence: 'não chega a tocar o corpo de Brida, que recupera o fôlego' }] }) });
+    battle(t);
+    db.saveCharacter({ ...t.hero('Brida'), hpCurrent: t.hero('Brida').hpMax - 3 });
+    t.act('Brida', 'Ergo a espada e espero');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').hpCurrent).toBe(t.hero('Brida').hpMax - 3);
   });
   it('na luta, magia que o jogador não pediu não sai, nem na vez do inimigo nem junto de um golpe', async () => {
     let rules: Tool[] = [use('Escudo Mágico'), use('Premonição & Telepatia')];

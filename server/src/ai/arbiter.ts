@@ -184,7 +184,7 @@ export const OFFER_TOOL: AIToolDefinition = {
             b_reply: { type: 'string', description: 'O que a outra pessoa fez com a oferta, segundo a cena. Até 10 palavras.' },
             c_result: { type: 'string', enum: ['aceita', 'recusada', 'em_aberto'], description: 'aceita: pegou, vendeu, serviu ou respondeu o que foi pago, mesmo que tenha negado outro pedido, ou a cena não mostra objeção. recusada: disse não a esta oferta, devolveu, ignorou o dinheiro ou se ofendeu. em_aberto: pediu mais, ainda pensa, ou o jogador pagou por uma resposta que não veio.' },
             d_gets: { type: 'string', description: 'O que quem ofereceu recebeu em troca, só o nome. Vazio se nada.' },
-            e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila.' },
+            e_gets_is: { type: 'string', enum: ['objeto_na_mao', 'informacao', 'servico_ou_favor', 'lugar_ou_coisa_enorme', 'nada'], description: 'O que é aquilo que foi recebido. objeto_na_mao: dá para guardar na mochila. lugar_ou_coisa_enorme: casa, torre, navio.' },
           },
           required: ['a_character', 'b_reply', 'c_result', 'd_gets', 'e_gets_is'],
         },
@@ -201,12 +201,14 @@ export interface OfferReplies {
   refused: string[];
   /** O objeto comprado que mudou de mãos, por quem pagou. */
   gets: Record<string, string>;
+  /** Quem comprou algo que não cabe em mochila nenhuma. */
+  tooBig: string[];
 }
 /** undefined quando não houve resposta. */
 export function parseOffers(res: AIGenerateResult, characters: Character[], offers: Action[]): OfferReplies | undefined {
   const raw = res.toolCalls.find((t) => t.name === OFFER_TOOL.name)?.arguments?.offers;
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const out: OfferReplies = { refused: [], gets: {} };
+  const out: OfferReplies = { refused: [], gets: {}, tooBig: [] };
   const accepted = new Set<string>();
   for (const r of raw as Array<Record<string, unknown>>) {
     const found = findByName(characters, str(r?.a_character));
@@ -214,6 +216,7 @@ export function parseOffers(res: AIGenerateResult, characters: Character[], offe
     const name = found.entry.name;
     if (r.c_result === 'aceita') accepted.add(name);
     else if (r.c_result === 'recusada' || r.c_result === 'em_aberto') out.refused.push(name);
+    if (r.e_gets_is === 'lugar_ou_coisa_enorme') out.tooBig.push(name);
     // Só vale o objeto que o jogador disse querer: o resto é a conferência quem lê no texto.
     const said = contentStems(offers.filter((o) => o.actor === name).map((o) => o.text).join(' '));
     const gets = r.e_gets_is === 'objeto_na_mao' ? named(r.d_gets) : undefined;

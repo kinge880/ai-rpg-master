@@ -17,7 +17,7 @@ const SCENE_TOOL: AIToolDefinition = {
   parameters: {
     type: 'object',
     properties: {
-      deal: { type: 'string', enum: ['sem_oferta', 'aceita', 'recusada', 'em_aberto'], description: 'Alguém do grupo ofereceu moedas ou objeto a outra pessoa? O que ela fez com a oferta de AGORA; as recusas de antes não contam. Quem recebe um pagamento justo por algo simples, como contar o que viu, costuma aceitar. Recusada ou em aberto: nada muda de mãos.' },
+      deal: { type: 'string', enum: ['sem_oferta', 'aceita', 'recusada', 'em_aberto'], description: 'Alguém do grupo ofereceu moedas ou objeto a outra pessoa? O que ela fez com a oferta de AGORA; as recusas de antes não contam. Quem recebe um pagamento justo por algo simples, como contar o que viu, costuma aceitar. Preço irrisório por algo valioso, ou pedir o que não é dela para vender, é recusada. Recusada ou em aberto: nada muda de mãos.' },
       beats: {
         type: 'array',
         maxItems: 3,
@@ -347,9 +347,10 @@ export const instructionsIn = (script: string): string[] => script.split('\n').f
 /** O registro da ficha dito como na mesa: quem escreve a cena não vê números de regra, então não os copia. */
 export const inWords = (line: string): string =>
   line
+    .replace(/^Combate iniciado! Ordem de iniciativa: .*$/, 'A luta começa')
     .replace(/ \(d20 [^)]*\): (?:CRÍTICO! )?ACERTO \([^)]*\)/g, ' e ACERTOU um golpe')
     .replace(/ \(d20 [^)]*\): ERROU/g, ' e ERROU: a arma não chega a tocar o corpo, e ninguém se fere')
-    .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave e continua de pé' : 'leva um ferimento e continua de pé'))
+    .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave, que não mata, e continua de pé' : 'leva um ferimento leve e continua de pé'))
     .replace(/HP \+\d+ \([^)]*\)/g, 'recupera parte das forças')
     .replace(/HP -?\d+\/\d+/g, 'morre')
     .replace(/PE -\d+ \([^)]*\)/g, 'gasta energia')
@@ -383,10 +384,10 @@ export function briefLines(brief: SceneBrief, results: string[], refused: string
     ...(results.length ? [`RESULTADO OFICIAL (vale mais que o roteiro; cada linha aparece na cena com a causa, sem números):\n${results.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(refused.length ? [`NÃO ACONTECEU (o servidor recusou):\n${refused.map((r) => `- ${inWords(r)}`).join('\n')}`] : []),
     ...(rolled ? ['O dado já caiu e a tentativa já foi contada: comece pelo resultado, sem contar de novo o lugar nem o que levou até ele.'] : []),
-    ...(blow ? ['Tamanho: de 60 a 100 palavras, com a arma, o chão, o som e o rosto de quem recebeu o golpe ou escapou. Outro movimento e outra parte do corpo, diferentes das cenas anteriores. Só os golpes do resultado oficial existem.'] : []),
+    ...(blow ? ['Tamanho: de quatro a seis frases, de 60 a 100 palavras, com a arma, o chão, o som e o rosto de quem recebeu o golpe ou escapou. Outro movimento e outra parte do corpo, diferentes das cenas anteriores. Só os golpes do resultado oficial existem.'] : []),
     ...(brief.hook ? [`Termine em: ${brief.hook}`] : []),
     ...(waiting.length
-      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina antes do contato, com a distância ainda aberta: mostre o lugar e como os outros reagem ao primeiro movimento. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]
+      ? [`AINDA NÃO ACONTECEU, o dado vai decidir:\n${waiting.map((w) => `- ${w}`).join('\n')}\nA cena termina antes do contato: mostre o lugar e como os outros reagem ao primeiro movimento. O leitor ainda não sabe se dará certo, e o texto não comenta isso.`]
       : []),
     waiting.length ? 'Cena curta: de 30 a 50 palavras.' : blow ? '' : pace,
     ...(silent.length ? [`${silent.join(' e ')} não agiu: não escreva o que faz, olha, pensa ou sente.`] : []),

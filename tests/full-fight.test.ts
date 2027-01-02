@@ -7,6 +7,7 @@ import { dropSentences, sentences } from '../server/src/ai/secrets.js';
 import type { AIGenerateParams, AIGenerateResult } from '../server/src/ai/types.js';
 import { GameDatabase } from '../server/src/db/database.js';
 import { createCharacterFromInput } from '../server/src/engine/rules.js';
+import { changeQuest } from '../server/src/play/quests.js';
 import { WorldManager } from '../server/src/world/worldManager.js';
 
 type Tool = [string, Record<string, unknown>];
@@ -16,7 +17,7 @@ beforeEach(() => void vi.spyOn(console, 'log').mockImplementation(() => {}));
 afterEach(() => (vi.restoreAllMocks(), db.close()));
 
 /** Uma mesa com IA roteirizada: cada etapa responde o que o teste mandar, inclusive os erros vistos com a IA de verdade. */
-function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number }) {
+function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Row; story?: () => string; brief?: () => Row; late?: boolean; reply?: string; gets?: string; getsIs?: string; replyMs?: number; judgeMs?: number }) {
   db = new GameDatabase(':memory:');
   const world = new WorldManager(db);
   const ai = new AIOrchestrator(db, world);
@@ -37,6 +38,7 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; read?: () => Ro
     async generate(req: AIGenerateParams): Promise<AIGenerateResult> {
       const base = { text: '', toolCalls: [], inputTokens: 1, outputTokens: 1 };
       const call = (args: Row) => ({ ...base, toolCalls: [{ id: 't', name: req.toolChoice!, arguments: args }] });
+      if (req.toolChoice === 'judge_actions' && ai_.judgeMs) await new Promise((r) => setTimeout(r, ai_.judgeMs));
       if (req.toolChoice === 'judge_actions') return ai_.judge ? call({ actions: ai_.judge() }) : base;
       if (req.toolChoice === 'judge_offers') {
         if (ai_.replyMs) await new Promise((r) => setTimeout(r, ai_.replyMs));
@@ -943,5 +945,84 @@ describe('Oitava medição na mesa de verdade', () => {
     const bad = (extra: object) => evaluateGMResponse({ ...scene, npcs: [npc('Guarda da Ponte 1', 'dead')], ...extra }).violations.filter((v) => v.includes('Continuidade de NPC'));
     expect(bad({})).toHaveLength(1);
     expect(bad({ standing: ['Guarda da Ponte 2'] })).toHaveLength(0);
+  });
+});
+
+describe('Nona medição na mesa de verdade', () => {
+  const pay = (cause: string, extra: Row[] = []): Tool => ['apply_consequences', { cause, effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }, ...extra] }];
+
+  it('atacar a ameaça mais próxima não procura um conhecido que não está na luta', async () => {
+    const t = table({
+      judge: () => [judged('Brida', 'ataca', { h_opposed: 'Tenente Brás Coutinho' })],
+      rules: () => [['start_combat', { mapTitle: 'Recife', enemies: [{ name: 'Sombra da Torre', hp: 12 }] }], ['resolve_attack', { attackerName: 'Brida', targetName: 'Tenente Brás Coutinho' }]],
+    });
+    t.world.upsertNPC({ campaignId: t.id, name: 'Tenente Brás Coutinho', role: 'oficial', publicSummary: '' });
+    t.act('Brida', 'Ataco a ameaça mais próxima com a minha arma!');
+    await t.turn();
+    expect(t.pending().map((d) => d.attack?.targetName)).toEqual(['Sombra da Torre']);
+  });
+
+  it('o árbitro que se atrasa ainda faz a oferta aceita ser cobrada, e só ela', async () => {
+    for (const [reply, paid] of [['aceita', 5], ['recusada', 0]] as const) {
+      const t = table({ reply, getsIs: 'informacao', judgeMs: 1500, judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })] });
+      const { gold } = t.hero('Brida');
+      t.act('Brida', 'Pago cinco moedas a Iracema pela história');
+      await t.turn();
+      expect(t.hero('Brida').gold).toBe(gold);
+      await t.ai.backstageDone(t.id);
+      expect(gold - t.hero('Brida').gold).toBe(paid);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a cobrança que ainda está a caminho não sai de novo na cena seguinte', async () => {
+    let scene = 0;
+    const t = table({ reply: 'aceita', getsIs: 'informacao', replyMs: 700, judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })], rules: () => [pay(scene++ ? 'Pagamento de moedas a Iracema' : 'Pagamento')] });
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Pago cinco moedas a Iracema pela história');
+    await t.turn();
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(gold - t.hero('Brida').gold).toBe(5);
+  });
+
+  it('um farol não cabe na mochila, e a corda de antes não vem junto', async () => {
+    const t = table({ reply: 'aceita', getsIs: 'lugar_ou_coisa_enorme', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })], rules: () => [pay('Compra', [{ who: 'Brida', what: 'item', change: 'gain', name: 'Farol', nature: 'coisa_que_se_guarda' }, { who: 'Brida', what: 'item', change: 'gain', name: 'Corda', nature: 'coisa_que_se_guarda' }])] });
+    const bag = () => t.hero('Brida').inventory.map((i) => `${i.name} ${i.quantity}`);
+    t.world.applyConsequences({ campaignId: t.id, effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Corda' }] });
+    db.addEvent({ campaignId: t.id, type: 'narration', visibility: 'public', content: 'O mar bate nas pedras.' });
+    const before = bag();
+    t.act('Brida', 'Ofereço cinco moedas pelo farol');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(bag()).toEqual(before);
+  });
+
+  it('a missão só termina depois da luta, e o prêmio que o grupo já carrega não se repete', () => {
+    const t = table({});
+    changeQuest(db, t.world, t.id, { action: 'start', title: 'Sair da ponte', reward: { item: 'Selo Real' } });
+    t.world.startCombat({ campaignId: t.id, mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 14 }] });
+    const end = () => changeQuest(db, t.world, t.id, { action: 'complete', title: 'Sair da ponte' }).ok;
+    expect(end()).toBe(false);
+    t.world.endCombat(t.id);
+    t.world.applyConsequences({ campaignId: t.id, effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Selo Real' }] });
+    expect(end()).toBe(true);
+    expect(['Brida', 'Teodoro'].map((n) => t.hero(n).inventory.filter((i) => i.name === 'Selo Real').map((i) => i.quantity))).toEqual([[1], []]);
+  });
+
+  it('o narrador recebe escrito quem escapou ileso, e nenhum resto do sistema', async () => {
+    const t = table({ rules: () => [['start_combat', { mapTitle: 'Ponte', enemies: [{ name: 'Guarda', hp: 14 }] }]] });
+    t.act('Brida', 'Olho em volta');
+    await t.turn();
+    expect(t.told.at(-1)).toContain('A luta começa');
+    expect(t.told.at(-1)).not.toMatch(/iniciativa/i);
+    const register = (hit: boolean) => db.addEvent({ campaignId: t.id, type: 'state_change', visibility: 'public', content: `Guarda atacou Brida (d20 5+3=8 vs Defesa 15): ${hit ? 'ACERTO (4 de dano)' : 'ERROU'}`, metadata: { registered: { toolName: 'resolve_attack', args: { attackerName: 'Guarda', targetName: 'Brida' }, missed: !hit } } });
+    register(false);
+    await t.turn();
+    expect(t.told.at(-1)).toContain('Nenhum golpe toca Brida');
+    register(true);
+    await t.turn();
+    expect(t.told.at(-1)).not.toContain('Nenhum golpe toca Brida');
   });
 });

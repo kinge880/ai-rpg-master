@@ -214,7 +214,18 @@ export function parseLedgerNews(
   scene: { narration: string; playerActions: string[]; facts: WorldFact[]; npcs: NPCEntity[] }
 ): { news: WorldNews; leaks: string[] } {
   const payload = readPayload(res) ?? {};
-  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object') : []);
+  const list = (given: unknown) => {
+    // Às vezes a lista vem escrita como texto.
+    let v = given;
+    if (typeof v === 'string') {
+      try {
+        v = JSON.parse(v);
+      } catch {
+        return [];
+      }
+    }
+    return (Array.isArray(v) ? v : []).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object');
+  };
   const names = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []);
   const told = [scene.narration, ...scene.playerActions].join(' ');
   const facts = list(payload.facts)
@@ -230,10 +241,13 @@ export function parseLedgerNews(
   // Um fato só se encerra com a cena que o encerra: o trecho existe e fala da mesma coisa, além do nome das pessoas.
   const settled = list(payload.settled).flatMap((s) => {
     const fact = scene.facts[Number(s.number) - 1];
-    const evidence = String(s.evidence ?? '');
-    if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito') || !isGrounded(evidence, scene.narration)) return [];
+    if (!fact || (s.outcome !== 'cumprido' && s.outcome !== 'desfeito')) return [];
     const who = contentStems([...fact.people, ...scene.npcs.map((n) => n.name)].join(' '));
     const about = [...contentStems(fact.text)].filter((w) => !who.has(w));
+    // No lugar do trecho, a IA às vezes copia a própria promessa. Vale a frase da cena que mostra quase tudo que foi prometido.
+    const covers = (text: string) => about.filter((w) => contentStems(text).has(w)).length / about.length >= 0.6;
+    const quoted = String(s.evidence ?? '');
+    const evidence = isGrounded(quoted, scene.narration) ? quoted : s.outcome === 'cumprido' && about.length >= 3 ? sentences(scene.narration).find(covers) ?? '' : '';
     if (!about.some((w) => contentStems(evidence).has(w))) return [];
     // Quem prometeu é quem cumpre: uma vela que se acende sozinha não paga a promessa de ninguém.
     const first = (n: string) => normalizeText(n).split(' ')[0];

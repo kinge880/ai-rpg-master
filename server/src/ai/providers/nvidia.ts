@@ -95,7 +95,7 @@ export class RotatingNvidiaProvider implements AIProvider {
     const startIdx = this.cursor % pool.length;
     this.cursor = (this.cursor + 1) % pool.length;
     const ordered = [...pool.slice(startIdx), ...pool.slice(0, startIdx)];
-    const maxAttempts = Math.min(ordered.length, 6);
+    const maxAttempts = Math.min(ordered.length, params.maxKeys ?? 6);
 
     const model = normalizeNvidiaModelId(params.model || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     const configuredBase = this.db.getInternalAIConfig().nvidiaBaseUrl || this.baseUrl;

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { analyzeTurnDirectives } from '../server/src/ai/intentAnalyzer.js';
 import { parseOffers } from '../server/src/ai/arbiter.js';
 import { AIOrchestrator, ENEMY_TURN, SCENE_CUT } from '../server/src/ai/orchestrator.js';
+import { parseLedgerNews } from '../server/src/ai/stateLedger.js';
 import { evaluateGMResponse } from '../server/src/ai/responseEvaluator.js';
 import { repeatedSentences } from '../server/src/ai/sceneBrief.js';
 import { dropSentences, sentences } from '../server/src/ai/secrets.js';
@@ -46,7 +47,7 @@ function table(ai_: { rules?: () => Tool[]; judge?: () => Row[]; recall?: () => 
       if (req.toolChoice === 'read_memories') return ai_.recall ? call({ speeches: [{ a_character: 'Brida', b_old_thing: '', c_to_remember: '', ...ai_.recall() }] }) : base;
       if (req.toolChoice === 'judge_offers') {
         if (ai_.replyMs) await new Promise((r) => setTimeout(r, ai_.replyMs));
-        return ai_.reply ? call({ offers: [{ a_character: 'Brida', b_reply: '', c_result: ai_.reply, d_gets: ai_.gets ?? '', e_gets_is: ai_.getsIs ?? 'objeto_na_mao' }] }) : base;
+        return ai_.reply ? call({ offers: [{ a_character: 'Brida', b_reply: '', c_payment: ai_.reply === 'recusada' ? 'nao_quis_ou_devolveu' : 'pegou', c_request: ai_.reply === 'em_aberto' ? 'ainda_nao_respondeu' : ai_.reply === 'recusada' ? 'negou' : 'atendeu', d_gets: ai_.gets ?? '', e_gets_is: ai_.getsIs ?? 'objeto_na_mao' }] }) : base;
       }
       if (req.toolChoice === 'direct_scene') return call({ a_rules: (ai_.rules?.() ?? []).map(([tool, args]) => ({ tool, args })), beats: [{ cause: 'mundo', text: 'A areia range.' }], hook: 'A luta segue.', ...ai_.brief?.() });
       // A conferência lenta: falha dentro do prazo da cena e responde depois dela.
@@ -781,7 +782,7 @@ describe('Sexta medição na mesa de verdade', () => {
   it('pedido negado junto de um pedido aceito não desfaz a venda', () => {
     db = new GameDatabase(':memory:');
     const brida = createCharacterFromInput({ campaignId: 'c', playerId: 'p', name: 'Brida', archetypeId: 'vanguard', race: 'Humano' });
-    const offers = ['recusada', 'aceita'].map((c_result) => ({ a_character: 'Brida', b_reply: '', c_result, d_gets: '', e_gets_is: 'nada' }));
+    const offers = ['negou', 'atendeu'].map((c_request) => ({ a_character: 'Brida', b_reply: '', c_payment: 'pegou', c_request, d_gets: '', e_gets_is: 'nada' }));
     const res = { text: '', inputTokens: 1, outputTokens: 1, toolCalls: [{ id: 't', name: 'judge_offers', arguments: { offers } }] };
     expect(parseOffers(res, [brida], [])!.refused).toEqual([]);
   });
@@ -1547,7 +1548,7 @@ describe('Memória longa, segunda volta', () => {
     t.act('Brida', 'Confesso a Teodoro que tenho medo de sinos');
     await t.turn();
     await t.ai.backstageDone(t.id);
-    expect(db.getWorldFacts(t.id)).toMatchObject([{ kind: 'note', text: note, status: 'open' }]);
+    expect(db.getWorldFacts(t.id)).toMatchObject([{ kind: 'note', text: 'Brida: Confesso a Teodoro que tenho medo de sinos', status: 'open' }]);
     note = 'Brida é filha do rei do norte';
     t.act('Brida', 'Olho o mar');
     await t.turn();
@@ -1689,7 +1690,7 @@ describe('Memória longa, terceira volta', () => {
     await slow.turn();
     expect(Date.now() - began).toBeLessThan(1500);
     await slow.ai.backstageDone(slow.id);
-    expect(db.getWorldFacts(slow.id).map((f) => f.text)).toEqual(['Brida escondeu a corda atrás do barril de sal']);
+    expect(db.getWorldFacts(slow.id).map((f) => f.text)).toEqual(['Brida: Escondo a corda atrás do barril de sal']);
   });
 
   it('o que se entrega ao colega chega a ele, mesmo que a IA troque quem recebe', async () => {
@@ -1796,5 +1797,110 @@ describe('Décima sexta medição na mesa de verdade', () => {
       db.close();
     }
     db = new GameDatabase(':memory:');
+  });
+});
+
+describe('Décima sétima medição na mesa de verdade', () => {
+  it('largar a espada no chão ou tirar a armadura tira da ficha, mesmo com o Mestre cuidando de outra coisa da pessoa', async () => {
+    for (const [item, to, is] of [['Espada Longa', 'chão do cais', 'lugar'], ['Armadura de Anéis', 'ninguém', 'ninguem']])
+      for (const busy of [false, true]) {
+        const t = table({
+          reply: 'recusada',
+          judge: () => [judged('Brida', 'faz', { g_item_lost: item, g_item_to: to, g_item_to_is: is, k_can_fail: false })],
+          rules: () => (busy ? [['apply_consequences', { cause: 'Achado', effects: [{ who: 'Brida', what: 'item', change: 'gain', name: 'Concha', nature: 'coisa_que_se_guarda' }] }]] : []),
+        });
+        db.saveCharacter({ ...withItem(t.hero('Brida'), { name: item, type: item.startsWith('Esp') ? 'weapon' : 'armor' }), });
+        const b = t.hero('Brida');
+        db.saveCharacter({ ...b, inventory: [...b.inventory.filter((i) => i.name !== item), { ...b.inventory.find((i) => i.name === item)!, quantity: 1, equipped: true }] });
+        t.act('Brida', `Largo minha ${item} no chão do cais e sigo sem ela`);
+        await t.turn();
+        await t.ai.backstageDone(t.id);
+        expect(t.hero('Brida').inventory.map((i) => i.name), `${item} ${busy}`).not.toContain(item);
+        db.close();
+      }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a memória guarda as palavras do jogador: uma senha que ninguém disse não entra', async () => {
+    const t = table({ recall: () => ({ c_kind: 'senha_ou_nome', c_to_remember: "A senha combinada com Brida é 'Lira'" }) });
+    t.act('Brida', 'Lembro da senha que Teodoro combinou comigo e digo a resposta certa');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(JSON.stringify(db.getWorldFacts(t.id))).not.toMatch(/Lira/);
+  });
+
+  it('só se estranha o objeto que o jogador afirma ter recebido: examinar o altar ou perguntar pelo remédio, não', async () => {
+    const cases: Array<[string, string, string, boolean]> = [
+      ['Mostro o anel que Iracema me deu', 'anel', 'alguem_deu', true],
+      ['Examino o altar e o livro', 'altar', 'nao_diz', false],
+      ['Apago nossas pegadas com um galho', 'galho', 'nao_diz', false],
+      ['Com quem ficou o remédio que eu trazia?', 'remédio', 'alguem_deu', false],
+    ];
+    for (const [speech, b_old_thing, b_thing_past, strange] of cases) {
+      const t = table({ recall: () => ({ b_old_thing, b_thing_is: 'objeto_dela_de_antes', b_thing_past, c_kind: 'gesto_comum' }) });
+      t.act('Brida', speech);
+      await t.turn();
+      expect(/a mão está vazia/.test(t.told.at(-1)!), speech).toBe(strange);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('perguntar com quem está a poção não dá outra ao colega; entregar dá', async () => {
+    for (const gives of [false, true]) {
+      const t = table({
+        judge: () => [judged('Brida', gives ? 'faz' : 'pergunta', gives ? { g_item_lost: 'Poção de Cura', g_item_to: 'Teodoro', g_item_to_is: 'pessoa' } : {})],
+        recall: () => ({ b_old_thing: 'poção', b_thing_is: 'objeto_dela_de_antes', b_thing_past: 'nao_diz', c_kind: 'pergunta_ou_lembranca' }),
+        rules: () => [['apply_consequences', { cause: 'Poção', effects: [{ who: 'Teodoro', what: 'item', change: 'gain', name: 'Poção de Cura', nature: 'coisa_que_se_guarda' }] }]],
+      });
+      db.saveCharacter(withItem(t.hero('Brida'), { name: 'Poção de Cura', type: 'consumable' }));
+      const count = () => t.hero('Teodoro').inventory.filter((i) => i.name === 'Poção de Cura').reduce((n, i) => n + i.quantity, 0);
+      const had = count();
+      t.act('Brida', gives ? 'Entrego minha Poção de Cura a Teodoro' : 'Confiro nossas mochilas: quem está com a minha Poção de Cura?');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      expect(count() - had, String(gives)).toBe(gives ? 1 : 0);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  });
+
+  it('a oferta é lida em duas perguntas: pegar com desdém e responder é aceitar; recusar e ficar com as moedas, não', () => {
+    db = new GameDatabase(':memory:');
+    const brida = { id: 'b', name: 'Brida', inventory: [] } as never;
+    const read = (c_payment: string, c_request: string) =>
+      parseOffers({ text: '', inputTokens: 0, outputTokens: 0, toolCalls: [{ id: 'x', name: 'judge_offers', arguments: { offers: [{ a_character: 'Brida', b_reply: '', c_payment, c_request, d_gets: '', e_gets_is: 'nada' }] } }] }, [brida], [{ actor: 'Brida', text: 'Pago 2 moedas' }])!.refused;
+    expect(read('pegou', 'atendeu')).toEqual([]);
+    expect(read('pegou', 'nada_foi_pedido')).toEqual([]);
+    expect(read('nao_mostra', 'atendeu')).toEqual([]);
+    expect(read('pegou', 'negou')).toEqual(['Brida']);
+    expect(read('pegou', 'ainda_nao_respondeu')).toEqual(['Brida']);
+    expect(read('nao_quis_ou_devolveu', 'atendeu')).toEqual(['Brida']);
+  });
+
+  it('a promessa cumprida se encerra mesmo quando a IA copia a promessa no lugar do trecho; só citada, continua', () => {
+    db = new GameDatabase(':memory:');
+    const fact = { id: 'f', kind: 'promise', status: 'open', createdAt: '', people: ['Teodoro', 'Iracema'], text: 'Teodoro promete a Iracema acender uma vela azul por Anselmo na capela antes da lua nova' } as never;
+    const npcs = ['Iracema', 'Anselmo'].map((name) => ({ name })) as never;
+    const close = (narration: string, outcome = 'cumprido') =>
+      parseLedgerNews({ text: '', inputTokens: 0, outputTokens: 0, toolCalls: [{ id: 'x', name: 'update_backstage', arguments: { settled: JSON.stringify([{ number: 1, outcome, evidence: 'Teodoro promete a Iracema acender uma vela azul por Anselmo na capela antes da lua nova' }]) } }] }, { narration, playerActions: [], facts: [fact], npcs }).news.settled;
+    expect(close('Teodoro acende uma vela azul por Anselmo na capela, como prometeu a Iracema. Ela arde firme.')).toEqual(['f']);
+    expect(close('Teodoro acende uma vela azul por Anselmo na capela, como prometeu a Iracema.', 'so_citado')).toEqual([]);
+    expect(close('Brida acende uma vela azul na capela.')).toEqual([]);
+    expect(close('Uma vela azul se acende sozinha na capela.')).toEqual([]);
+    expect(close('Teodoro olha a capela de longe.')).toEqual([]);
+  });
+
+  it('sem vaga, a leitura das lembranças cede a vez à cena e guarda o que foi dito depois dela', async () => {
+    const t = table({ recall: () => ({ c_kind: 'marca_ou_esconderijo', c_to_remember: 'Escondo a corda atrás do barril de sal' }) });
+    const seen = nvidia(t, (stage, nth) => (stage === 'read_memories' && nth === 1 ? 'NVIDIA NIM recusou (429)' : undefined));
+    t.act('Brida', 'Escondo a corda atrás do barril de sal');
+    hurry();
+    await t.turn();
+    expect(seen.read_memories).toBe(1);
+    await t.ai.backstageDone(t.id);
+    vi.restoreAllMocks();
+    expect(seen.read_memories).toBe(2);
+    expect(db.getWorldFacts(t.id).map((f) => f.text)).toEqual(['Brida: Escondo a corda atrás do barril de sal']);
   });
 });

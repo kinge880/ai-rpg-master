@@ -89,6 +89,6 @@ O FLUX.2 klein 4B (Apache 2.0) aceita o retrato do herói como referência. Arqu
 
 - `diffusion_models/flux-2-klein-4b-fp8.safetensors` (4,1 GB), de `black-forest-labs/FLUX.2-klein-4b-fp8`
 - `text_encoders/qwen_3_4b_fp4_flux2.safetensors` (3,8 GB), de `Comfy-Org/flux2-klein-4B`
-- `vae/flux2-vae.safetensors` (0,3 GB), de `Comfy-Org/flux2-dev`
+- `vae/flux2-vae.safetensors` (0,3 GB), de `Comfy-Org/flux2-klein-4B` (o de `flux2-dev` tem outra licença)
 
 Para usar no jogo, escreva o nome do primeiro arquivo em **Checkpoint**, no painel.

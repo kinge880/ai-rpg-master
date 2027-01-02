@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import type { TurnOutcome, TurnTrace, TurnTraceStep } from '@rpg/shared';
 import { analyzeIntent, analyzeTurnDirectives, parseFallHeightMeters, readIntents } from './intentAnalyzer.js';
 import { findByName, isMoney, normalizeText } from '../engine/transactions.js';
-import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, type Ruling } from './arbiter.js';
+import { ANY_FOE, ARBITER_TOOL, buildArbiterMessages, effectsOfRuling, parseRulings, OFFER_TOOL, buildOfferMessages, type OfferReplies, parseCertain, parseOffers, parseSeekers, MEMORY_TOOL, buildMemoryMessages, parseMemories, type Memories, TARGET_TOOL, buildTargetMessages, untypedBlows, withTargets, type Ruling } from './arbiter.js';
 import { factsIn, isGrounded, type SceneFacts } from './sceneFacts.js';
 import { evaluateGMResponse, trimNarration, type EvaluationResult } from './responseEvaluator.js';
 import { NARRATOR_SYSTEM_PROMPT, SUMMARIZER_SYSTEM_PROMPT, buildGMSystemPrompt } from './prompts.js';
@@ -134,7 +134,7 @@ const LATE_ARBITER_MS = 3000;
  * A NVIDIA conta pedidos por minuto: quando todas as chaves recusam, uma vaga abre em segundos. A cena espera por ela em vez de cair,
  * e o árbitro tenta de novo por conta própria, sem segurar a cena.
  */
-const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [1500, 3000, 6000], arbitro: [1500, 5000], lembranca: [5000] };
+const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [700, 1500, 3000, 6000], arbitro: [1500, 5000], lembranca: [5000] };
 /** Quanto a cena espera por quem lê as lembranças, depois de tudo o mais estar pronto. */
 const MEMORY_GRACE_MS = 400;
 /** Esperas entre as releituras da oferta: as chaves costumam voltar antes do minuto de descanso. */
@@ -197,8 +197,8 @@ const isHarm = (e: Record<string, unknown>) => e?.what === 'hp' && e.change === 
 export const ENEMY_TURN = '[VEZ DO INIMIGO]';
 const ORDINALS = ['primeir', 'segund', 'terceir', 'quart', 'quint', 'sext'];
 /** "Dois guardas", "3 guardas": quantos são. */
-const CARDINALS = ['um', 'do', 'tres', 'quatro', 'cinco', 'seis'];
-const counted = (word: string): number => (Number(word) >= 2 && Number(word) <= CARDINALS.length ? Number(word) : CARDINALS.indexOf(word.replace(/^(?:dois|duas)$/, 'do')) + 1);
+const CARDINALS = ['um', 'dois', 'tres', 'quatro', 'cinco', 'seis'];
+const counted = (word: string): number => (Number(word) >= 2 && Number(word) <= CARDINALS.length ? Number(word) : CARDINALS.indexOf(word === 'duas' ? 'dois' : word) + 1);
 /** Arma ou armadura. */
 const isGear = (i: { type?: string }) => i.type === 'weapon' || i.type === 'armor';
 /** Energia que alguém gasta. */
@@ -294,7 +294,9 @@ export class AIOrchestrator {
     req: Parameters<AIProvider['generate']>[0],
     timeoutMs = 25000,
     hedgeMs?: number,
-    attempts = 2
+    attempts = 2,
+    /** Recebe qual pedido respondeu, quando um segundo saiu porque o primeiro demorava. */
+    race?: (winner: 'primeiro' | 'segundo') => void
   ): Promise<ReturnType<AIProvider['generate']>> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < attempts; attempt++) {
@@ -329,8 +331,9 @@ export class AIOrchestrator {
             new Promise<Awaited<typeof first>>((resolve, reject) => {
               hedge = setTimeout(() => {
                 doubled = true;
-                send().then(resolve, reject);
+                send().then((res) => (race?.('segundo'), resolve(res)), reject);
               }, hedgeMs);
+              first.then(() => doubled && race?.('primeiro'), () => undefined);
               // Uma recusa rápida é erro de verdade: não há por que esperar o segundo pedido.
               first.catch((err) => {
                 clearTimeout(hedge);
@@ -597,11 +600,12 @@ export class AIOrchestrator {
       const started = Date.now();
       const role = stage === 'conferencia' || stage === 'arbitro' || stage === 'lembranca' ? ('fast' as const) : ('master' as const);
       const usage = { campaignId, provider: providerName, model: req.model, role };
+      let winner: 'primeiro' | 'segundo' | undefined;
       try {
-        const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined, attempts);
+        const res = await this.generateWithTimeout(provider, req, timeoutMs, providerName === 'nvidia' ? HEDGE_MS[stage] : undefined, attempts, (w) => (winner ??= w));
         const ms = Date.now() - started;
         this.db.logAIUsage({ ...usage, inputTokens: res.inputTokens, outputTokens: res.outputTokens, latencyMs: ms });
-        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : (role === 'fast' || stage === 'bastidores') && res.toolCalls.length ? { text: JSON.stringify(res.toolCalls.map((t) => t.arguments)).slice(0, 4000) } : {}) });
+        trace.steps.push({ stage, at: started - turnStarted, ms, model: req.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens, ...(winner ? { notes: [`Demorou, e um segundo pedido saiu. Respondeu o ${winner}.`] } : {}), ...(res.text.trim() ? { text: res.text.trim().slice(0, 4000) } : (role === 'fast' || stage === 'bastidores' || stage === 'direcao') && res.toolCalls.length ? { text: JSON.stringify(res.toolCalls.map((t) => t.arguments)).slice(0, 4000) } : {}) });
         return res;
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
@@ -718,6 +722,12 @@ export class AIOrchestrator {
             toolChoice: ARBITER_TOOL.name,
             temperature: 0,
           }, 20000)
+            .then(async (answer) => {
+              const unsure = untypedBlows(answer, declared);
+              if (unsure.length === 0) return answer;
+              const typed = await askOnce('arbitro', { model: cfg.fastModel || model, messages: buildTargetMessages(unsure), tools: [TARGET_TOOL], toolChoice: TARGET_TOOL.name, temperature: 0 }, 4000, 1).catch(() => undefined);
+              return typed ? withTargets(answer, typed) : answer;
+            })
             .then((res) => {
               const rulings = parseRulings(res, declared, this.db.listCharacters(campaignId));
               for (const r of rulings ?? []) if (r.goldSpent > 0) spenders.add(heroName(r.character));
@@ -1049,6 +1059,8 @@ export class AIOrchestrator {
       for (const e of effectsOf(args)) if (isLoss(e) && e.what === 'item' && !(e.to && cited(e.who, e.name)) && (await keepsGear(e.who, e.name))) kept.add(e);
       const effects = effectsOf(args).filter((e) => !kept.has(e)).flatMap((given) => {
         // Moeda é dinheiro, mesmo anotada como objeto.
+        // "Espada Longa (cravada no guarda)" é a mesma espada: o estado do objeto não faz parte do nome.
+        if (given?.what === 'item' && /\S\s*\(.*\)\s*$/.test(String(given.name ?? ''))) given = { ...given, name: String(given.name).replace(/\s*\(.*\)\s*$/, '') };
         let e = given?.what === 'item' && isMoney(String(given.name ?? '')) ? { ...given, what: 'gold', amount: Number(given.amount ?? given.quantity) || 1 } : given;
         if (isHarm(e) && !fought() && named.length === 1 && heroOf(e.who) && named[0].id !== heroOf(e.who) && heroOf(e.by) !== named[0].id) e = { ...e, who: named[0].name };
         const hero = heroOf(e?.who);
@@ -1945,7 +1957,8 @@ export class AIOrchestrator {
           toolsExecuted,
           toolExecutions: toolExecutions.filter((t) => !isClerical(t.output)),
           failedTools: failedTools.filter((t) => !isClerical(t.output)),
-          directives,
+          // O árbitro leu a fala: golpear uma porta não exige combate.
+          directives: rulings ? directives.filter((d) => !d.startsWith('[COMBATE HOSTIL') || rulings.some((r) => r.attacks && d.includes(`(${r.character})`))) : directives,
           characters: this.db.listCharacters(campaignId),
           npcs: this.db.listNPCs(campaignId),
           standing: foesUp().map((f) => f.name),
@@ -2071,7 +2084,9 @@ export class AIOrchestrator {
       }
     }
 
+    const textReady = Date.now();
     const ready = cleanNarration ? await delivery.wait() : undefined;
+    if (Date.now() - textReady > 50) trace.steps.push({ stage: 'avaliacao', at: textReady - turnStarted, ms: Date.now() - textReady, notes: ['O texto estava pronto e esperou a imagem ou a voz.'] });
     let narrationEvent: GameEvent | undefined;
     if (cleanNarration) {
       narrationEvent = this.db.addEvent({

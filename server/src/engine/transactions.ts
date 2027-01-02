@@ -54,7 +54,7 @@ export type NameLookup<T> = { status: 'found'; entry: T } | { status: 'ambiguous
  * nome parcial só vale por palavras inteiras e quando corresponde a uma única entrada.
  */
 /** A moeda do jogo é um número da ficha. Moeda de outro material ou com história própria continua sendo um objeto. */
-export const isMoney = (name: string): boolean => /^(?:\d+ )?(?:(?:moedas?|po)(?: de ouro)?|pecas? de ouro)$/.test(normalizeText(name));
+export const isMoney = (name: string): boolean => /^(?:\d+ )?(?:ouro|(?:moedas?|po)(?: de ouro)?|pecas? de ouro)$/.test(normalizeText(name));
 
 /** Cada palavra no singular, para comparar nomes já sem acento. */
 const singular = (text: string): string =>

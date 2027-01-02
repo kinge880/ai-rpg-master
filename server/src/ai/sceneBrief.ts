@@ -263,6 +263,21 @@ export function withholdOutcomes(brief: SceneBrief, unsettled: string[]): SceneB
   };
 }
 
+/**
+ * Tira o que o Mestre decidiu no lugar de outro: feitos de quem o jogador não mandou agir, e golpes escritos antes de o
+ * dado do combate dizer se acertaram.
+ */
+export function dropDeeds(brief: SceneBrief, idle: string[], strikers: string[]): SceneBrief {
+  const first = (s: string) => normalizeText(s).split(' ')[0];
+  const byIdle = (cause = '') => idle.some((n) => normalizeText(cause).split(' ').includes(first(n)));
+  const blow = (said: string) => {
+    const words = contentStems(said);
+    return strikers.some((n) => [...contentStems(n)].length > 0 && [...contentStems(n)].every((w) => words.has(w)));
+  };
+  const kept = brief.beats.map((text, i) => ({ text, cause: brief.causes?.[i] ?? '' })).filter((b) => !byIdle(b.cause) && !blow(`${b.cause} ${b.text}`));
+  return { ...brief, beats: kept.map((b) => b.text), causes: kept.map((b) => b.cause), npcs: brief.npcs.filter((n) => !byIdle(n.cause) && !blow(n.name)) };
+}
+
 /** Quase tudo o que o trecho diz já estava em uma das cenas anteriores. */
 const wasShown = (said: string, before: Array<Set<string>>): boolean => {
   const ideas = [...contentStems(said)];
@@ -302,6 +317,8 @@ export const instructionsIn = (script: string): string[] => script.split('\n').f
 /** O registro da ficha dito como na mesa: quem escreve a cena não vê números de regra, então não os copia. */
 export const inWords = (line: string): string =>
   line
+    .replace(/ \(d20 [^)]*\): (?:CRÍTICO! )?ACERTO \([^)]*\)/g, ' e ACERTOU')
+    .replace(/ \(d20 [^)]*\): ERROU/g, ' e ERROU: o golpe não toca em ninguém')
     .replace(/HP -(\d+) \((-?\d+)\/(\d+)\)/g, (_, lost, now, max) => (Number(now) <= 0 ? 'cai com o ferimento' : Number(lost) * 3 >= Number(max) ? 'leva um ferimento grave' : 'leva um ferimento'))
     .replace(/HP \+\d+ \([^)]*\)/g, 'recupera parte das forças')
     .replace(/HP -?\d+\/\d+/g, 'morre')

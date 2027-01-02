@@ -158,8 +158,8 @@ describe('O que não muda a cena não segura a cena', () => {
     const started = Date.now();
     await t.act();
     expect(Date.now() - started).toBeLessThan(4500);
-    expect(t.asked.filter((a) => a.stage === 'report_narrated_changes')).toHaveLength(2);
     await t.ai.backstageDone(t.id);
+    expect(t.asked.filter((a) => a.stage === 'report_narrated_changes')).toHaveLength(2);
   }, 10000);
 });
 

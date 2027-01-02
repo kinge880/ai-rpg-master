@@ -119,6 +119,7 @@ export const PlayerApp: React.FC<{ roomCode: string }> = ({ roomCode }) => {
       draft={game.draft}
       lastRoll={game.lastRoll}
       errorMsg={game.errorMsg}
+      returned={game.returned}
       actions={game}
       onLeave={leave}
       onNewHero={() => setNewHero(true)}

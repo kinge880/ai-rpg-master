@@ -83,7 +83,7 @@ export function addWorldFact(
     (f.people.length === 0 || fact.people.length === 0 || samePeople(f)) &&
     ([...contentStems(f.text)].some((x) => now.has(x) && !names.has(x)) || f.people.filter((p) => fact.people.some((q) => normalizeText(p) === normalizeText(q))).length >= 2);
   const over = (f: WorldFact) =>
-    ids.includes(f.id) && f.playerId === fact.playerId && f.status === 'open' && !f.pinned && !f.edited && f.kind !== 'death' && (f.kind !== 'promise' || fact.kind === 'promise') && aboutSame(f);
+    ids.includes(f.id) && f.playerId === fact.playerId && f.status === 'open' && !f.price && !f.pinned && !f.edited && f.kind !== 'death' && (f.kind !== 'promise' || fact.kind === 'promise') && aboutSame(f);
   facts = facts.map((f) => (over(f) ? { ...f, status: 'closed' as const } : f));
   const made: WorldFact = {
     id: crypto.randomUUID(),

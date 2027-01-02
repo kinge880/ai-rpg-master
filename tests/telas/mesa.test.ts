@@ -237,6 +237,10 @@ it('no modo história dá para contar um trecho, e a cena mostra no que deu', as
   await page.getByText('O que Beto faz é de quem joga com Beto.').waitFor();
   expect(app.db.listEvents(t.c.id, 50).some((e) => e.type === 'player_action')).toBe(false);
   await page.getByRole('button', { name: 'Contar', exact: true }).click();
+  // O que só o Mestre percebeu volta inteiro para a caixa.
+  app.io.to(`player:${t.p.id}`).emit('action:returned', { text: 'Faço Beto ir embora', reason: 'O que Beto faz é de quem joga com Beto. De novo.' });
+  await page.getByText('De novo.').waitFor();
+  expect(await page.locator('textarea').inputValue()).toBe('Faço Beto ir embora');
   await page.locator('textarea').fill('A ponte desaba atrás dela');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });

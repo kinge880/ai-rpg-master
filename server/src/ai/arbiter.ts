@@ -103,12 +103,17 @@ export function parseRulings(res: AIGenerateResult, actions: Action[], character
   if (!Array.isArray(raw)) return undefined;
   const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
   return raw.flatMap((r: Record<string, unknown>): Ruling[] => {
-    if (!r || typeof r !== 'object' || !['faz', 'ataca', 'procura'].includes(kindOf(r))) return [];
+    if (!r || typeof r !== 'object') return [];
     const found = findByName(characters, str(r.a_character));
     if (found.status !== 'found') return [];
     const mine = actions.filter((a) => a.actor === found.entry.name).map((a) => a.text).join(' ');
-    // Fala que termina em pergunta é dúvida do jogador, mesmo que o árbitro a leia como feito.
-    if (!mine || /\?\s*$/.test(mine.replace(/["“”][^"“”]*["“”]/g, ''))) return [];
+    // Fala que termina em pergunta é dúvida do jogador, mesmo que o árbitro a leia como feito. "Pago duas moedas. Quantos barcos
+    // sumiram?" é um pagamento com uma pergunta depois: o que vem antes dela foi afirmado.
+    const plain = mine.replace(/["“”][^"“”]*["“”]/g, '');
+    const stated = plain.replace(/[^.!?…:;]*\?/g, '').trim();
+    const pays = num(r.f_gold_spent) > 0 && /\p{L}/u.test(stated);
+    if (!mine || (!['faz', 'ataca', 'procura'].includes(kindOf(r)) && !(pays && ['pergunta', 'so_fala'].includes(kindOf(r))))) return [];
+    if (/\?\s*$/.test(plain) && !pays) return [];
     const item = findByName(found.entry.inventory, str(r.g_item_lost));
     const said = contentStems(mine);
     const fall = num(r.e_fall_meters);

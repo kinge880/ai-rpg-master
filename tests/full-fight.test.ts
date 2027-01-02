@@ -1303,14 +1303,14 @@ describe('Décima segunda medição na mesa de verdade', () => {
     expect(seen.judge_offers).toBe(3);
   }, 40000);
 
-  it('a queda da NVIDIA no meio da cena ganha outra tentativa; o excesso de pedidos, não', async () => {
-    for (const [error, asked] of [['NVIDIA NIM (502): Bad Gateway', 2], ['NVIDIA NIM (429): limite', 1]] as const) {
+  it('a queda da NVIDIA no meio da cena ganha outra tentativa, e o excesso de pedidos espera por uma vaga', async () => {
+    for (const [error, asked] of [['NVIDIA NIM (502): Bad Gateway', 2], ['NVIDIA NIM (429): limite', 2]] as const) {
       const t = table({});
       const seen = nvidia(t, (stage, nth) => (stage === 'direct_scene' && nth === 1 ? error : undefined));
       t.act('Brida', 'Olho para o mar');
       const { narrationEvent } = await t.turn();
       expect(seen.direct_scene).toBe(asked);
-      if (asked === 2) expect(narrationEvent?.content).toContain('areia');
+      expect(narrationEvent?.content).toContain('areia');
       await t.ai.backstageDone(t.id);
       db.close();
     }
@@ -1441,5 +1441,77 @@ describe('Memória longa na mesa de verdade', () => {
       }
     }
     db = new GameDatabase(':memory:');
+  });
+});
+
+describe('NVIDIA sem vaga', () => {
+  const busy = 'Todas as 3 chave(s) NVIDIA NIM falharam. Último erro: NVIDIA NIM (429): limite';
+  const quick = () => {
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((f: () => void, ms = 0) => real(f, ms >= 1500 && ms <= 20000 && ms !== 8500 && ms !== 9000 ? ms / 20 : ms)) as never);
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('direção e narração recusadas várias vezes ainda viram cena; sem vaga nenhuma, a cena falha', async () => {
+    quick();
+    for (const refusals of [3, 99]) {
+      const t = table({});
+      nvidia(t, (stage, nth) => (['direct_scene', 'texto'].includes(stage) && nth <= refusals ? busy : undefined));
+      t.act('Brida', 'Olho para o mar');
+      const { narrationEvent } = await t.turn();
+      if (refusals === 3) expect(narrationEvent?.content).toContain('areia');
+      else expect(narrationEvent).toBeUndefined();
+      await t.ai.backstageDone(t.id);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  }, 40000);
+
+  it('o pagamento não sai de graça quando o árbitro é recusado uma vez, nem quando a fala acaba em pergunta', async () => {
+    quick();
+    for (const kind of ['procura', 'pergunta']) {
+      const t = table({ reply: 'aceita', getsIs: 'informacao', judge: () => [judged('Brida', kind, { f_gold_spent: 2 })] });
+      nvidia(t, (stage, nth) => (stage === 'judge_actions' && nth === 1 ? busy : undefined));
+      const { gold } = t.hero('Brida');
+      t.act('Brida', 'Pago duas moedas a Iracema. Quantos barcos sumiram?');
+      await t.turn();
+      await t.ai.backstageDone(t.id);
+      await vi.waitFor(() => expect(t.hero('Brida').gold).toBe(gold - 2), 5000);
+      db.close();
+    }
+    db = new GameDatabase(':memory:');
+  }, 40000);
+
+  it('perguntar o preço não paga', async () => {
+    const t = table({ reply: 'aceita', judge: () => [judged('Brida', 'pergunta', { f_gold_spent: 2 })] });
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Se eu pagar duas moedas, você conta?');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    expect(t.hero('Brida').gold).toBe(gold);
+  });
+
+  it('o pagamento da cena anterior não é cobrado de novo de quem não ofereceu nada, mesmo sem árbitro', async () => {
+    quick();
+    let scene = 0;
+    const t = table({ reply: 'aceita', judge: () => [judged('Brida', 'faz', { f_gold_spent: 5 })], rules: () => [['apply_consequences', { cause: 'Pagamento a Iracema', effects: [{ who: 'Brida', what: 'gold', change: 'lose', amount: 5 }] }]] });
+    nvidia(t, (stage) => (stage === 'judge_actions' && scene === 1 ? busy : undefined));
+    const { gold } = t.hero('Brida');
+    t.act('Brida', 'Dou cinco moedas a Iracema');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    scene = 1;
+    t.act('Brida', 'Entro no lugar perigoso');
+    await t.turn();
+    await t.ai.backstageDone(t.id);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(t.hero('Brida').gold).toBe(gold - 5);
+  }, 40000);
+
+  it('ficar parado não abre um dado que fere', async () => {
+    const t = table({ judge: () => [judged('Brida', 'so_fala')], rules: () => [['request_roll', { targetCharacterName: 'Brida', reason: 'Ficar em silêncio', dc: 12, failHarm: 'minor' }]] });
+    t.act('Brida', 'Fico parada, em silêncio');
+    await t.turn();
+    expect(t.pending().flatMap((p) => p.stakes?.failure ?? [])).toEqual([]);
   });
 });

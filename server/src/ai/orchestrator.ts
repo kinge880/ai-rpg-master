@@ -128,6 +128,11 @@ const OFFER_GRACE_MS = 300;
 const BUSY_MS = 4000;
 /** Sem saber contra quem é o golpe, vale esperar um pouco mais pelo árbitro do que deixar o ataque sem dano. */
 const LATE_ARBITER_MS = 3000;
+/**
+ * A NVIDIA conta pedidos por minuto: quando todas as chaves recusam, uma vaga abre em segundos. A cena espera por ela em vez de cair,
+ * e o árbitro tenta de novo por conta própria, sem segurar a cena.
+ */
+const ROOM_MS: Partial<Record<TurnTraceStep['stage'], number[]>> = { direcao: [1500, 3000, 6000, 10000], narracao: [1500, 3000, 6000], arbitro: [1500, 5000] };
 /** Esperas entre as releituras da oferta: as chaves costumam voltar antes do minuto de descanso. */
 const RETRY_OFFER_MS = [BUSY_MS, 11000, 20000];
 /** Cobrança do que o próprio jogador ofereceu, e não uma que o Mestre decidiu. */
@@ -356,6 +361,9 @@ export class AIOrchestrator {
     throw lastErr;
   }
 
+  /** Cenas, de qualquer mesa, à espera de uma vaga no provedor. */
+  private scenesWaiting = 0;
+
   public registerCustomProvider(name: string, provider: AIProvider): void {
     this.customProviders.set(name, provider);
   }
@@ -557,8 +565,26 @@ export class AIOrchestrator {
         // O registro nunca derruba a cena.
       }
     };
-    /** Pede ao modelo, mede e registra. Toda ida à IA deste turno passa por aqui. */
-    const ask = async (stage: TurnTraceStep['stage'], req: Parameters<AIProvider['generate']>[0], timeoutMs: number, attempts = 2) => {
+    /** Pede ao modelo e, se o provedor está sem vaga, espera por uma. O que arruma a mesa depois da cena cede a vez a quem está escrevendo uma. */
+    const ask = async (stage: TurnTraceStep['stage'], req: Parameters<AIProvider['generate']>[0], timeoutMs: number, attempts = 2): Promise<AIGenerateResult> => {
+      if (providerName !== 'nvidia') return askOnce(stage, req, timeoutMs, attempts);
+      if (stage === 'conferencia' || stage === 'bastidores') for (let i = 0; i < 40 && this.scenesWaiting > 0; i++) await new Promise((r) => setTimeout(r, 500).unref());
+      // A leitura da oferta já tem as suas próprias tentativas.
+      const waits = req.toolChoice === OFFER_TOOL.name ? [] : ROOM_MS[stage] ?? [];
+      for (let i = 0; ; i++) {
+        try {
+          return await askOnce(stage, req, timeoutMs, attempts);
+        } catch (err) {
+          if (i >= waits.length || !/\(429\)/.test(err instanceof Error ? err.message : String(err))) throw err;
+        }
+        const scene = stage !== 'arbitro';
+        if (scene) this.scenesWaiting += 1;
+        await new Promise((r) => setTimeout(r, waits[i]));
+        if (scene) this.scenesWaiting -= 1;
+      }
+    };
+    /** Um pedido só, medido e registrado. Toda ida à IA deste turno passa por aqui. */
+    const askOnce = async (stage: TurnTraceStep['stage'], req: Parameters<AIProvider['generate']>[0], timeoutMs: number, attempts = 2) => {
       const started = Date.now();
       const role = stage === 'conferencia' || stage === 'arbitro' ? ('fast' as const) : ('master' as const);
       const usage = { campaignId, provider: providerName, model: req.model, role };
@@ -900,7 +926,8 @@ export class AIOrchestrator {
         return { name, args: { ...args, targetName: fight || audience.mode !== 'public' ? aim(aimedAt, args.attackerName) : muster(aimedAt, args.attackerName, script) } };
       }
       if (name === 'request_roll') {
-        const r = rulingOf(await judgment(), args.targetCharacterName);
+        const rulingsRead = await judgment();
+        const r = rulingOf(rulingsRead, args.targetCharacterName);
         const struckFoe = r?.attacks && audience.mode === 'public' ? prey(r.attacks, r.character, script) ?? (await threat(r.character)) : undefined;
         if (struckFoe) return { name: 'resolve_attack', args: { attackerName: r!.character, targetName: struckFoe } };
         const who = heroName(String(args.targetCharacterName ?? ''));
@@ -911,8 +938,10 @@ export class AIOrchestrator {
           const foe = audience.mode === 'public' ? prey(foesUp().length > 0 ? speechOf(who) : ANY_FOE, who, script) ?? (await threat(who)) : undefined;
           if (foe) return { name: 'resolve_attack', args: { attackerName: who, targetName: foe } };
         }
+        // Ficar parado, falar ou pensar não é arriscado por si: um risco leve aí seria inventado.
         // Não achar ou não entender algo não machuca ninguém, e na luta só o golpe machuca. No resto, falhar custa pouco, a menos que a ação já fosse perigosa.
-        const failHarm = !args.failHarm || attacking || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
+        const idleTalk = Boolean(rulingsRead) && !r && args.failHarm === 'minor';
+        const failHarm = !args.failHarm || attacking || idleTalk || fought() || (r && !r.harm && seekers?.includes(who)) ? undefined : r && !r.harm ? 'minor' : args.failHarm;
         if (!certain.includes(who)) return { name, args: { ...args, failHarm } };
         sure.push(...roundActions.filter((e) => e.actorName === who).map((e) => `${who} consegue, sem dificuldade: ${e.content}`));
         return undefined;
@@ -1187,7 +1216,7 @@ export class AIOrchestrator {
         break;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        // O provedor caiu de repente: vale pedir mais uma vez. Recusa por excesso de pedidos não melhora insistindo.
+        // O provedor caiu de repente: vale pedir mais uma vez. Recusa por excesso de pedidos já esperou por vaga.
         if (hurried && !retried && !/^Timeout da IA|\(4\d\d\)|Nenhuma chave/.test(message) && Date.now() - turnStarted < DIRECTION_LIMIT_MS) {
           retried = true;
           continue;

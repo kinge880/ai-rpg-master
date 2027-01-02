@@ -4,7 +4,7 @@ import type { AttributeKey, CombatStance, DieType, ExplorationRoundState, ThemeV
 import { ATTRIBUTE_KEYS, SKILLS, abilityEffect, itemUse, type Character } from '@rpg/shared';
 import { GameDatabase } from '../db/database.js';
 import { WorldManager } from '../world/worldManager.js';
-import { AIOrchestrator } from '../ai/orchestrator.js';
+import { AIOrchestrator, SCENE_CUT } from '../ai/orchestrator.js';
 import { generateCampaignPremise } from '../ai/premiseGenerator.js';
 import { analyzeIntent } from '../ai/intentAnalyzer.js';
 import { createCharacterFromInput } from '../engine/rules.js';
@@ -1191,7 +1191,7 @@ export class RoomManager {
       this.db.updateCampaignMeta(campaignId, { sceneImageUrl: '' });
       await this.narrate(
         campaignId,
-        '[CORTE DE CENA] A mesa pediu para mudar de assunto. Encerre a cena atual em uma frase neutra, sem descrever o que estava acontecendo, e nunca volte a esse tema. Se houver combate, chame end_combat. Passe o tempo ou mude de lugar e abra uma situação diferente, com todos a salvo. Não comente o pedido e não pergunte o motivo.'
+        `${SCENE_CUT} A mesa pediu para mudar de assunto. Encerre a cena atual em uma frase neutra, sem descrever o que estava acontecendo, e nunca volte a esse tema. Se houver combate, chame end_combat. Passe o tempo ou mude de lugar e abra uma situação diferente, com todos a salvo. Não comente o pedido e não pergunte o motivo.`
       );
       await this.settleCombat(campaignId);
     });

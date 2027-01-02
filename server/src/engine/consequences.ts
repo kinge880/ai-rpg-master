@@ -155,7 +155,8 @@ const HANDLERS: Record<Stat, Handler> = {
     const tx = consumeInventoryItem(sheet, name, quantity);
     if (!tx.ok || !tx.character) return tx.reason;
     const real = tx.consumedItem?.name ?? name;
-    return { sheet: tx.character, name: real, amount: quantity, moved: { what: 'item', name: real, amount: quantity, item: tx.consumedItem }, text: `-Item: ${real}${count}` };
+    const left = tx.character.inventory.find((i) => i.name === real)?.quantity ?? 0;
+    return { sheet: tx.character, name: real, amount: quantity, moved: { what: 'item', name: real, amount: quantity, item: tx.consumedItem }, text: `-Item: ${real}${count}${left ? ` (resta ${left})` : ''}` };
   },
   condition(sheet, e) {
     const name = readCondition(e.name ?? '') ?? (e.change === 'lose' ? e.name?.trim() : undefined);
@@ -228,7 +229,10 @@ export function applyEffects(party: Character[], effects: Effect[]): EffectsResu
     const found = findByName([...sheets.values()], name);
     return found.status === 'found' ? found.entry : undefined;
   };
-  const queue = [...effects];
+  // "Brida entrega a Teodoro" e "Teodoro recebe": é a mesma entrega contada dos dois lados.
+  const queue = effects.filter((e) => e.change !== 'gain' || (e.what !== 'item' && e.what !== 'gold') || !effects.some((g) =>
+    g !== e && g.change === 'lose' && g.what === e.what && g.to && find(g.to) && find(g.to)?.id === find(e.who)?.id && find(g.who)?.id !== find(e.who)?.id &&
+    (e.what === 'gold' ? g.amount === e.amount : findByName([{ name: g.name ?? '' }], e.name ?? '').status === 'found' || findByName([{ name: e.name ?? '' }], g.name ?? '').status === 'found')));
   for (let i = 0; i < queue.length; i++) {
     let e = queue[i];
     // "Teodoro recebe a poção, para Teodoro": quem ganha já é o destino. Se ele "entrega" a si mesmo, quem entrega é o único que tem o item.

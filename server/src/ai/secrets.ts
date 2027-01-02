@@ -9,7 +9,40 @@ export interface Secret {
 }
 
 export const sentences = (text: string): string[] =>
-  (text.match(/[^.!?…\n]+(?:[.!?…]+["”»)*]*|\n|$)/g) ?? []).map((s) => s.trim()).filter(Boolean);
+  (text.match(/[^.!?…\n]+(?:[.!?…]+["”»)*]*|\n|$)/g) ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+    // "Parem!", grita ele: a fala e quem falou são uma frase só.
+    .reduce<string[]>((all, s) => {
+      const last = all.at(-1);
+      if (last && /["”»]$/.test(last) && /^(?:[,;:—–-]|\p{Ll})/u.test(s)) all[all.length - 1] = `${last}${/^[,;:]/.test(s) ? '' : ' '}${s}`;
+      else all.push(s);
+      return all;
+    }, []);
+
+/** Uma fala que perdeu uma frase no meio continua com as aspas abertas e fechadas no lugar. */
+function joinQuoted(parts: string[], keep: (s: string) => boolean): string {
+  const opens = (open: boolean, s: string) => [...s].reduce((o, c) => (c === '"' ? !o : c === '“' || c === '«' ? true : c === '”' || c === '»' ? false : o), open);
+  const [start, end] = parts.join(' ').includes('“') ? ['“', '”'] : parts.join(' ').includes('«') ? ['«', '»'] : ['"', '"'];
+  const out: string[] = [];
+  let was = false;
+  let now = false;
+  const close = () => {
+    if (now && out.length > 0) out[out.length - 1] += end;
+    now = false;
+  };
+  for (const s of parts) {
+    if (keep(s)) {
+      if (now && !was) close();
+      const piece = was && !now ? start + s : s;
+      out.push(piece);
+      now = opens(was, s);
+    }
+    was = opens(was, s);
+  }
+  if (!was) close();
+  return out.join(' ');
+}
 
 /** "Aldric diz que viajaram, mas estão nas catacumbas": a mentira é para ser dita em cena, a verdade é que é segredo. */
 function hiddenTruth(lie: string): string {
@@ -75,7 +108,7 @@ export function dropSentences(text: string, bad: string[]): string {
       if (!parts.some((s) => gone.has(s))) return line;
       // "Ele se abaixa" logo depois da frase cortada fala da mesma pessoa e ficaria solto.
       let after = false;
-      return parts.filter((s) => (after = gone.has(s) || (after && /^(?:el[ea]s?|seus?|suas?)\s/i.test(s)), !after)).join(' ');
+      return joinQuoted(parts, (s) => (after = gone.has(s) || (after && /^(?:el[ea]s?|seus?|suas?)\s/i.test(s)), !after));
     })
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')

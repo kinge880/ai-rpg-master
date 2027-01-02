@@ -70,8 +70,8 @@ export function findByName<T extends { name: string }>(entries: T[], query: stri
   const written = has((s) => s);
   // "Adaga" também acha "Adagas Gêmeas", e "poções" acha "Poção de Cura".
   const partial = written.length > 0 ? written : has(singular);
-  // "Adaga Gêmea (x1)": a quantidade não faz parte do nome.
-  const bare = target.replace(/^(?:\d+x?|x\d+) | (?:x\d+|\d+x)$/g, '');
+  // "Adaga Gêmea (x1)", "o guarda": quantidade e artigo não fazem parte do nome.
+  const bare = target.replace(/^(?:\d+x?|x\d+|[oa]s?|uma?) | (?:x\d+|\d+x)$/g, '');
   if (partial.length === 0 && bare !== target) return findByName(entries, bare);
   if (partial.length === 1) return { status: 'found', entry: partial[0] };
   return partial.length > 1 ? { status: 'ambiguous', options: partial } : { status: 'missing' };
